@@ -503,6 +503,7 @@ func (d *Driver) PrintReshard(last int) {
 		return
 	}
 	h := reshard.Build(edges, cur, cfg.Clusters)
+	h.Sizes = shardSizes(cfg)
 	before := reshard.Cut(h, h.Part)
 	next := reshard.Partition(h)
 	after := reshard.Cut(h, next)
@@ -523,6 +524,20 @@ func (d *Driver) PrintReshard(last int) {
 		return
 	}
 	d.printf("  %d record(s) relocated and the shard mapping updated on every node\n", len(moves))
+}
+
+// shardSizes counts how many data items each cluster currently holds under
+// the active mapping.  The partitioner keeps these within a tolerance so the
+// shards stay balanced.
+func shardSizes(cfg msg.Config) []int {
+	out := make([]int, cfg.Clusters)
+	for id := 1; id <= cfg.Items; id++ {
+		cl := cfg.ClusterOf(id)
+		if cl >= 1 && cl <= cfg.Clusters {
+			out[cl-1]++
+		}
+	}
+	return out
 }
 
 // Move carries out the physical relocation of items between clusters: read the

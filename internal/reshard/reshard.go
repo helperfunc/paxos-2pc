@@ -20,9 +20,17 @@ type Hypergraph struct {
 	Edges   [][]int     // each edge lists the item ids it touches
 	Part    map[int]int // current cluster (1-based) of every touched item
 	K       int         // number of clusters
-	Tol     float64     // allowed overshoot of the average part size, e.g. 0.1
+	Tol     float64     // allowed overshoot of the average shard size, e.g. 0.1
 	Passes  int         // refinement passes (default 8)
 	Weights []int       // optional per-edge weight, defaults to 1
+
+	// Sizes is the number of data items each cluster currently holds,
+	// including the items no transaction touched.  The balance constraint is
+	// applied to these full shard sizes: relocating a handful of hot records
+	// must not be blocked just because the touched vertices happen to be
+	// concentrated in one shard.  When it is nil the constraint falls back to
+	// the number of touched vertices per cluster.
+	Sizes []int
 }
 
 // Move records the relocation of one item.
@@ -93,7 +101,18 @@ func newState(h Hypergraph) *state {
 			p = 1
 		}
 		s.part[v] = p
-		s.sizes[p]++
+	}
+	total := 0
+	if len(h.Sizes) >= h.K {
+		for i := 0; i < h.K; i++ {
+			s.sizes[i+1] = h.Sizes[i]
+			total += h.Sizes[i]
+		}
+	} else {
+		for _, p := range s.part {
+			s.sizes[p]++
+		}
+		total = len(s.part)
 	}
 	s.counts = make([]map[int]int, len(h.Edges))
 	s.weights = make([]int, len(h.Edges))
@@ -109,8 +128,7 @@ func newState(h Hypergraph) *state {
 			s.weights[i] = h.Weights[i]
 		}
 	}
-	n := len(s.part)
-	avg := (n + h.K - 1) / h.K
+	avg := (total + h.K - 1) / h.K
 	s.cap = int(float64(avg) * (1 + h.Tol))
 	if s.cap < avg {
 		s.cap = avg
