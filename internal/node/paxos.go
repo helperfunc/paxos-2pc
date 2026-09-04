@@ -248,6 +248,7 @@ func (n *Node) propose(e msg.Entry) {
 	k := msg.Key{Seq: e.Seq, Phase: e.Phase, Second: e.Second}
 	n.votes[k] = map[string]bool{n.id: true}
 	n.sent[k] = time.Now()
+	n.vlog("propose seq=%d phase=%v second=%v txn=%s", e.Seq, e.Phase, e.Second, e.Txn.ID)
 	n.broadcast(&msg.Message{Kind: msg.Accept, Ballot: n.ballot, Seq: e.Seq, Phase: e.Phase, Second: e.Second, Entries: []msg.Entry{e}})
 	n.checkAcceptQuorum(k)
 }
@@ -306,6 +307,7 @@ func (n *Node) checkAcceptQuorum(k msg.Key) {
 		return
 	}
 	e.Committed = true
+	n.vlog("commit seq=%d phase=%v second=%v", k.Seq, k.Phase, k.Second)
 	delete(n.votes, k)
 	delete(n.sent, k)
 	c := *e

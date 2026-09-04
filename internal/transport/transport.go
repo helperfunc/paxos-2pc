@@ -56,6 +56,7 @@ type TCP struct {
 
 	mu     sync.Mutex
 	peers  map[string]*peer
+	conns  map[net.Conn]struct{} // accepted connections, closed on shutdown
 	closed bool
 	wg     sync.WaitGroup
 }
@@ -67,7 +68,8 @@ func NewTCP(id, listenAddr string, addrs map[string]string, h Handler) (*TCP, er
 	if err != nil {
 		return nil, err
 	}
-	t := &TCP{id: id, ln: ln, addrs: copyAddrs(addrs), h: h, peers: map[string]*peer{}}
+	t := &TCP{id: id, ln: ln, addrs: copyAddrs(addrs), h: h,
+		peers: map[string]*peer{}, conns: map[net.Conn]struct{}{}}
 	t.wg.Add(1)
 	go t.accept()
 	return t, nil
@@ -106,7 +108,20 @@ func (t *TCP) accept() {
 
 func (t *TCP) reader(c net.Conn) {
 	defer t.wg.Done()
-	defer c.Close()
+	t.mu.Lock()
+	if t.closed {
+		t.mu.Unlock()
+		c.Close()
+		return
+	}
+	t.conns[c] = struct{}{}
+	t.mu.Unlock()
+	defer func() {
+		t.mu.Lock()
+		delete(t.conns, c)
+		t.mu.Unlock()
+		c.Close()
+	}()
 	if tc, ok := c.(*net.TCPConn); ok {
 		_ = tc.SetNoDelay(true)
 	}
@@ -220,6 +235,9 @@ func (t *TCP) Close() error {
 	t.closed = true
 	for _, p := range t.peers {
 		p.once.Do(func() { close(p.done) })
+	}
+	for c := range t.conns {
+		_ = c.Close() // unblocks the reader goroutine
 	}
 	t.mu.Unlock()
 	err := t.ln.Close()

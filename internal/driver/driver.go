@@ -88,6 +88,7 @@ func (d *Driver) Flush(live map[string]bool) error {
 	cfg.Overrides = nil
 	cfg.Live = live
 	d.cl.SetConfig(cfg)
+	d.cl.SetLive(live)
 	d.cl.ResetStats()
 	d.cl.ClearHistory()
 	reps := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
@@ -121,9 +122,44 @@ func (d *Driver) RunSet(s testcase.Set) (*SetResult, error) {
 	}
 	res.Wall = time.Since(start)
 	res.Stats = d.cl.Snapshot(res.Wall)
+	d.settle(4 * time.Second)
 	d.last = res
 	d.reportSet(res)
 	return res, nil
+}
+
+// settle waits for the replicas to finish resolving transactions the client
+// has already given up on.  A client that exhausts its retry budget while a
+// two-phase commit is still in flight would otherwise observe a shard in which
+// the coordinator has debited the sender but has not yet run its abort round.
+// It also verifies the "no lock is left held" property: every lock is released
+// when the transaction that took it commits or aborts.
+func (d *Driver) settle(timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for {
+		reps := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
+			return &msg.Message{Kind: msg.AdminStatus}
+		})
+		held := 0
+		for _, r := range reps {
+			held += len(r.Items)
+		}
+		if held == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			var stuck []string
+			for n, r := range reps {
+				if len(r.Items) > 0 {
+					stuck = append(stuck, fmt.Sprintf("%s%v", n, r.Items))
+				}
+			}
+			sort.Strings(stuck)
+			d.printf("  note: locks still held after the set: %s\n", strings.Join(stuck, " "))
+			return
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
 }
 
 func sortedLive(live map[string]bool) []string {
@@ -267,14 +303,12 @@ func (d *Driver) PrintDB() {
 	}
 	d.printf("PrintDB: %d modified item(s)\n", len(ids))
 	cfg := d.cl.Config()
-	var total int64
 	for _, n := range nodes {
 		r, ok := reps[n]
 		if !ok {
 			d.printf("  %s: no reply\n", n)
 			continue
 		}
-		total += r.Balance
 		vals := map[int]int64{}
 		for i, id := range r.Items {
 			if i < len(r.Values) {
@@ -300,8 +334,41 @@ func (d *Driver) PrintDB() {
 		}
 		d.printf("  %s: %s\n", n, b.String())
 	}
-	d.printf("  total units held by all nodes: %d (expected %d)\n",
-		total, int64(cfg.Items)*cfg.Start*int64(cfg.PerCluster))
+	sum, per := d.clusterTotals()
+	var parts []string
+	for cl := 1; cl <= cfg.Clusters; cl++ {
+		parts = append(parts, fmt.Sprintf("c%d=%d", cl, per[cl]))
+	}
+	d.printf("  shard totals from the most up-to-date replica of each cluster: %s\n",
+		strings.Join(parts, " "))
+	d.printf("  system total: %d (expected %d)\n", sum, int64(cfg.Items)*cfg.Start)
+}
+
+// clusterTotals asks every node for its shard total and keeps, per cluster,
+// the answer of the replica that has executed the most log entries.  A
+// disconnected replica is stale by construction, so it must not be used to
+// check the global balance invariant.
+func (d *Driver) clusterTotals() (int64, map[int]int64) {
+	cfg := d.cl.Config()
+	reps := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
+		return &msg.Message{Kind: msg.AdminStatus}
+	})
+	per := map[int]int64{}
+	best := map[int]int{}
+	seen := map[int]bool{}
+	for n, r := range reps {
+		cl := msg.ClusterOfNode(msg.NodeIndex(n), cfg.PerCluster)
+		if !seen[cl] || r.Seq > best[cl] || (r.Seq == best[cl] && r.OK) {
+			seen[cl] = true
+			best[cl] = r.Seq
+			per[cl] = r.Balance
+		}
+	}
+	var sum int64
+	for cl := 1; cl <= cfg.Clusters; cl++ {
+		sum += per[cl]
+	}
+	return sum, per
 }
 
 // PrintView prints every NEW-VIEW message exchanged since the start of the
@@ -632,72 +699,57 @@ func (d *Driver) warmLeaders() {
 	d.cl.ResetStats()
 }
 
-// Verify checks the two global invariants after a set: the sum of all
-// balances is unchanged, and every live replica of a cluster agrees on every
-// item modified in the set.
+// Verify checks the global invariants after a set: the sum of all balances is
+// unchanged, and every up-to-date replica of a cluster agrees on every item
+// modified in the set.
 func (d *Driver) Verify() bool {
 	cfg := d.cl.Config()
-	reps := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
-		return &msg.Message{Kind: msg.AdminPrintDB}
-	})
-	ok := true
-	perCluster := map[int]map[int]map[string]int64{}
-	for n, r := range reps {
-		cl := msg.ClusterOfNode(msg.NodeIndex(n), cfg.PerCluster)
-		if perCluster[cl] == nil {
-			perCluster[cl] = map[int]map[string]int64{}
-		}
-		for i, id := range r.Items {
-			if i >= len(r.Values) {
-				continue
-			}
-			if perCluster[cl][id] == nil {
-				perCluster[cl][id] = map[string]int64{}
-			}
-			perCluster[cl][id][n] = r.Values[i]
-		}
-	}
-	var sum int64
-	leaders := d.leaderOfEachCluster()
-	for cl, ldr := range leaders {
-		if r, okr := reps[ldr]; okr {
-			sum += r.Balance
-		} else {
-			ok = false
-			d.printf("  invariant: cluster c%d has no reachable node\n", cl)
-		}
-	}
+	sum, _ := d.clusterTotals()
 	want := int64(cfg.Items) * cfg.Start
+	ok := true
 	if sum != want {
-		ok = false
 		d.printf("  invariant VIOLATED: total balance %d, expected %d\n", sum, want)
+		ok = false
 	}
-	return ok
-}
-
-func (d *Driver) leaderOfEachCluster() map[int]string {
-	cfg := d.cl.Config()
 	reps := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
 		return &msg.Message{Kind: msg.AdminStatus}
 	})
-	out := map[int]string{}
-	for cl := 1; cl <= cfg.Clusters; cl++ {
-		for _, n := range msg.NodesOf(cl, cfg.PerCluster) {
-			if r, ok := reps[n]; ok && r.OK {
-				out[cl] = n
-				break
-			}
-		}
-		if _, ok := out[cl]; !ok {
-			for _, n := range msg.NodesOf(cl, cfg.PerCluster) {
-				if _, ok := reps[n]; ok {
-					out[cl] = n
-					break
-				}
-			}
+	dbs := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
+		return &msg.Message{Kind: msg.AdminPrintDB}
+	})
+	best := map[int]int{}
+	for n, r := range reps {
+		cl := msg.ClusterOfNode(msg.NodeIndex(n), cfg.PerCluster)
+		if r.Seq > best[cl] {
+			best[cl] = r.Seq
 		}
 	}
-	return out
+	vals := map[int]map[int]int64{}
+	for n, r := range reps {
+		cl := msg.ClusterOfNode(msg.NodeIndex(n), cfg.PerCluster)
+		if r.Seq != best[cl] {
+			continue // legitimately behind: disconnected or still catching up
+		}
+		db, has := dbs[n]
+		if !has {
+			continue
+		}
+		if vals[cl] == nil {
+			vals[cl] = map[int]int64{}
+		}
+		for i, id := range db.Items {
+			if i >= len(db.Values) {
+				continue
+			}
+			if prev, seen := vals[cl][id]; seen && prev != db.Values[i] {
+				d.printf("  invariant VIOLATED: replicas of c%d disagree on item %d (%d vs %d on %s)\n",
+					cl, id, prev, db.Values[i], n)
+				ok = false
+			}
+			vals[cl][id] = db.Values[i]
+		}
+	}
+	return ok
 }
 
 // Status prints a one-line summary of every node, for debugging.

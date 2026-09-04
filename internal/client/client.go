@@ -53,8 +53,9 @@ type Client struct {
 
 	mu      sync.Mutex
 	cfg     msg.Config
-	leaders map[int]string // cluster -> believed leader
-	rr      map[int]int    // cluster -> round-robin cursor for retries
+	live    map[string]bool // nodes connected for this set, nil means all
+	leaders map[int]string  // cluster -> believed leader
+	rr      map[int]int     // cluster -> round-robin cursor for retries
 	pends   map[string]*pend
 	admins  map[int64]chan *msg.Message
 
@@ -119,6 +120,42 @@ func (c *Client) AddOverrides(ov map[int]int) {
 	for k, v := range ov {
 		c.cfg.Overrides[k] = v
 	}
+}
+
+// SetLive records which nodes are connected for the current test set.  The
+// Live Nodes column of the test file is public knowledge, so the client does
+// not waste retries on nodes that were never connected.  Nodes that fail
+// mid-set through F(ni) are *not* recorded here: discovering those is the
+// retry mechanism's job.
+func (c *Client) SetLive(live map[string]bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if live == nil {
+		c.live = nil
+		return
+	}
+	c.live = make(map[string]bool, len(live))
+	for k, v := range live {
+		c.live[k] = v
+	}
+}
+
+// candidates lists the nodes of a cluster the client is willing to talk to.
+func (c *Client) candidates(cl int) []string {
+	all := msg.NodesOf(cl, c.cfg.PerCluster)
+	if c.live == nil {
+		return all
+	}
+	out := all[:0:0]
+	for _, n := range all {
+		if c.live[n] {
+			out = append(out, n)
+		}
+	}
+	if len(out) == 0 {
+		return all
+	}
+	return out
 }
 
 // resetLeaders points every cluster back at its first node, which is where the
@@ -256,7 +293,7 @@ func (c *Client) Do(t msg.Txn) Result {
 			attempt++
 			c.mu.Lock()
 			c.rr[cl]++
-			nodes := msg.NodesOf(cl, c.cfg.PerCluster)
+			nodes := c.candidates(cl)
 			target = nodes[c.rr[cl]%len(nodes)]
 			c.leaders[cl] = target
 			c.mu.Unlock()

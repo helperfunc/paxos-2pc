@@ -43,7 +43,7 @@ func DefaultTimers() Timers {
 		Retransmit:  200 * time.Millisecond,
 		Prepared:    2 * time.Second,
 		Resend:      500 * time.Millisecond,
-		ReadWait:    1500 * time.Millisecond,
+		ReadWait:    800 * time.Millisecond,
 		InquireWait: 3 * time.Second,
 	}
 }
@@ -451,8 +451,8 @@ func (n *Node) handleAdmin(m *msg.Message) {
 		rep.OK = n.isLeader
 		rep.Balance = n.db.Total()
 		rep.Items = n.lockedItems()
-		rep.Text = fmt.Sprintf("failed=%v leader=%v ballot=(%d,%d) lastExec=%d locks=%d",
-			n.failed, n.isLeader, n.ballot.Round, n.ballot.Node, n.lastExec, len(n.locks))
+		rep.Text = fmt.Sprintf("failed=%v leader=%v ballot=(%d,%d) lastExec=%d maxSeq=%d locks=%v",
+			n.failed, n.isLeader, n.ballot.Round, n.ballot.Node, n.lastExec, n.maxSeq, n.locks)
 	case msg.AdminExport:
 		vals := make([]int64, 0, len(m.Items))
 		items := make([]int, 0, len(m.Items))

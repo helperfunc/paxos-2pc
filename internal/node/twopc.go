@@ -33,6 +33,7 @@ func (c *coordState) sendDecision(n *Node, now time.Time) {
 	}
 	c.lastSend = now
 	c.sends++
+	n.vlog("2pc decision %v for %s to c%d", k, c.txn.ID, c.part)
 	n.broadcastCluster(c.part, &msg.Message{Kind: k, Txn: c.txn, Seq: c.seq})
 }
 
@@ -176,6 +177,7 @@ func (n *Node) onPrepareRequest(t msg.Txn) {
 // onDecision is the participant leader's reaction to the 2PC outcome.
 func (n *Node) onDecision(m *msg.Message) {
 	t := m.Txn
+	n.vlog("2pc decision %v received for %s", m.Kind, t.ID)
 	sc := n.cfg.ClusterOf(t.Sender)
 	p := n.parts[t.ID]
 	if p == nil {

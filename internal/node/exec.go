@@ -13,6 +13,7 @@ func (n *Node) locked(id int) bool { _, ok := n.locks[id]; return ok }
 func (n *Node) lock(id int, txn string) {
 	if id > 0 && n.owns(id) {
 		n.locks[id] = txn
+		n.vlog("lock %d by %s", id, txn)
 	}
 }
 
@@ -20,6 +21,7 @@ func (n *Node) release(txn string) {
 	for id, holder := range n.locks {
 		if holder == txn {
 			delete(n.locks, id)
+			n.vlog("unlock %d by %s", id, txn)
 		}
 	}
 }
