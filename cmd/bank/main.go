@@ -1,7 +1,8 @@
-// Command bank is the single binary of the project.  It has two subcommands:
+// Command shardbank is the single binary of the project.  It has two
+// subcommands:
 //
-//	bank node ...   run one replica
-//	bank run  ...   run the driver: spawn the replicas, execute a test file
+//	shardbank node ...   run one replica
+//	shardbank run  ...   run the driver: spawn the replicas, execute a test file
 //
 // See README.md for the full option list.
 package main
@@ -43,16 +44,16 @@ func main() {
 		os.Exit(2)
 	}
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "bank:", err)
+		fmt.Fprintln(os.Stderr, "shardbank:", err)
 		os.Exit(1)
 	}
 }
 
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
-  bank node --id nI --listen HOST:PORT --peers n1=addr,... --client addr [options]
-  bank run  --tests FILE [--clusters K] [--per-cluster M] [--auto] [--sets 1,2]
-            [--window N] [--serial] [--retry-locked N] [--verbose]
+  shardbank node --id nI --listen HOST:PORT --peers n1=addr,... --client addr [options]
+  shardbank run  --tests FILE [--clusters K] [--per-cluster M] [--auto] [--sets 1,2]
+                 [--window N] [--serial] [--retry-locked N] [--verbose]
 `)
 }
 

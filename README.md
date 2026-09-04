@@ -15,7 +15,7 @@ directory:
 
 ```
 set PATH=C:\Users\huixu3\tools\go\bin;%PATH%
-go build -o bank.exe ./cmd/bank
+go build -o shardbank.exe ./cmd/bank
 ```
 
 The only third-party dependency is `go.etcd.io/bbolt` (the embedded key-value
@@ -24,7 +24,7 @@ DBMS each replica stores its shard in). Everything else is the standard library.
 ### Running a test file
 
 ```
-bank.exe run --tests tests\testcases.csv
+shardbank.exe run --tests tests\testcases.csv
 ```
 
 This spawns the nine replica processes, hosts the single client process, and
@@ -65,18 +65,18 @@ the driver exits (also on Ctrl+C).
 Examples used while developing:
 
 ```
-bank.exe run --tests tests\testcases.csv     --auto
-bank.exe run --tests tests\demo.csv          --auto
-bank.exe run --tests tests\testcases_new.csv --auto --sets 1,2,3,4,5,6,7,8,9,10
-bank.exe run --tests tests\testcases_new.csv --auto --sets 15 --clusters 5 --per-cluster 5
-bank.exe run --tests tests\testcases.csv     --auto --serial --sets 4,9
-bank.exe run --tests tests\testcases.csv     --auto --sets 9 --retry-locked 0
+shardbank.exe run --tests tests\testcases.csv     --auto
+shardbank.exe run --tests tests\demo.csv          --auto
+shardbank.exe run --tests tests\testcases_new.csv --auto --sets 1,2,3,4,5,6,7,8,9,10
+shardbank.exe run --tests tests\testcases_new.csv --auto --sets 15 --clusters 5 --per-cluster 5
+shardbank.exe run --tests tests\testcases.csv     --auto --serial --sets 4,9
+shardbank.exe run --tests tests\testcases.csv     --auto --sets 9 --retry-locked 0
 ```
 
 A replica can also be started by hand:
 
 ```
-bank.exe node --id n4 --clusters 3 --per-cluster 3 --items 9000 ^
+shardbank.exe node --id n4 --clusters 3 --per-cluster 3 --items 9000 ^
   --listen 127.0.0.1:9204 --peers n1=127.0.0.1:9201,...,n9=127.0.0.1:9209 ^
   --client 127.0.0.1:9200 --data data
 ```
@@ -197,7 +197,7 @@ channel-guarded.
 | `internal/bench` | YCSB-style workload generator with a zipfian distribution |
 | `internal/reshard` | hypergraph partitioner |
 | `internal/driver` | set execution, F/R handling, the print functions, resharding movement, the prompt |
-| `cmd/bank` | `bank node` and `bank run` |
+| `cmd/bank` | `shardbank node` and `shardbank run` |
 
 ### Message format
 
@@ -512,7 +512,7 @@ deployment would either turn `NoSync` off or group-commit with an explicit
 
 ## 9. Results of the supplied test files
 
-`bank.exe run --tests tests\testcases.csv --auto` — every set preserves the
+`shardbank.exe run --tests tests\testcases.csv --auto` — every set preserves the
 global balance invariant (90 000 units) and every up-to-date replica of a
 cluster agrees on every modified item.
 
@@ -529,7 +529,7 @@ cluster agrees on every modified item.
 | 9 | seven transfers crowded onto a handful of records: 7/7 commit in both modes; 1=11 2=12 3=9 4=9 5=9 6=9 on n1–n3 and 3001=11 on n4–n6. Each concurrent transfer needs at most one re-submission; with `--retry-locked 0` typically only one to three of the seven get through |
 | 10 | 300 intra-shard transfers, 300/300 committed in 0.063 s |
 
-`bank.exe run --tests tests\demo.csv --auto`
+`shardbank.exe run --tests tests\demo.csv --auto`
 
 | set | outcome |
 |---|---|
@@ -538,7 +538,7 @@ cluster agrees on every modified item.
 | 3 | `F(n2)`, `R(n2)` — n2 catches up and agrees with n3 on every touched item; 9/9 transfers commit; the new view after `F(n1)` shows the mixed `I`/`P`/`C` log |
 | 4 | single transfer, commits |
 
-`bank.exe run --tests tests\testcases_new.csv --auto` (sets 1-10; the `-1002`
+`shardbank.exe run --tests tests\testcases_new.csv --auto` (sets 1-10; the `-1002`
 spelling of a read-only request is accepted throughout):
 
 | set | outcome |
@@ -552,7 +552,7 @@ spelling of a read-only request is accepted throughout):
 Set 15 needs the 5×5 layout:
 
 ```
-bank.exe run --tests tests\testcases_new.csv --auto --sets 15 --clusters 5 --per-cluster 5
+shardbank.exe run --tests tests\testcases_new.csv --auto --sets 15 --clusters 5 --per-cluster 5
 ```
 
 All ten cross-shard transfers commit with exactly three of five replicas live in
