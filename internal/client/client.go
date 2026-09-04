@@ -72,12 +72,15 @@ func New(cfg Config) *Set {
 		inbox:  make(map[string]chan msg.Envelope),
 		queues: make(map[string]chan job),
 	}
+	// Build both maps completely before starting any goroutine, so nothing
+	// reads a map that is still being written.
 	for _, c := range cfg.Clients {
 		s.inbox[c] = make(chan msg.Envelope, 256)
-		q := make(chan job, 256)
-		s.queues[c] = q
+		s.queues[c] = make(chan job, 256)
+	}
+	for _, c := range cfg.Clients {
 		s.wg.Add(1)
-		go s.run(c, q)
+		go s.run(c, s.queues[c])
 	}
 	return s
 }
