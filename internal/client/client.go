@@ -116,22 +116,64 @@ func New(o Options) *Client {
 	return c
 }
 
-// SetTransport wires the client to the network.
-func (c *Client) SetTransport(tr transport.Transport) { c.tr = tr }
+// SetTransport wires the client to the network.  Like the replica's, the
+// field is mutex-guarded: the transport is already listening when this runs.
+func (c *Client) SetTransport(tr transport.Transport) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.tr = tr
+}
 
-// Config returns a copy of the current shard mapping.
+// transport reports the wired transport.
+func (c *Client) transport() transport.Transport {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.tr
+}
+
+// Config returns a copy of the current shard mapping.  The maps inside it are
+// copied too: a caller that keeps the result must not share storage with the
+// mapping AddOverrides writes to.
 func (c *Client) Config() msg.Config {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.cfg
+	return cloneConfig(c.cfg)
 }
 
 // SetConfig installs a new layout (used on flush and after resharding).
 func (c *Client) SetConfig(cfg msg.Config) {
 	c.mu.Lock()
-	c.cfg = cfg
+	c.cfg = cloneConfig(cfg)
 	c.mu.Unlock()
 	c.resetLeaders()
+}
+
+// cloneConfig deep-copies the maps of a layout so that the client's own
+// mapping is never read by another goroutine while AddOverrides writes it.
+func cloneConfig(cfg msg.Config) msg.Config {
+	out := cfg
+	out.Overrides = nil
+	out.Addrs = nil
+	out.Live = nil
+	if cfg.Overrides != nil {
+		out.Overrides = make(map[int]int, len(cfg.Overrides))
+		for k, v := range cfg.Overrides {
+			out.Overrides[k] = v
+		}
+	}
+	if cfg.Addrs != nil {
+		out.Addrs = make(map[string]string, len(cfg.Addrs))
+		for k, v := range cfg.Addrs {
+			out.Addrs[k] = v
+		}
+	}
+	if cfg.Live != nil {
+		out.Live = make(map[string]bool, len(cfg.Live))
+		for k, v := range cfg.Live {
+			out.Live[k] = v
+		}
+	}
+	return out
 }
 
 // AddOverrides records item relocations produced by resharding.
@@ -321,6 +363,7 @@ func (c *Client) attempt(t msg.Txn) Result {
 	c.mu.Lock()
 	c.pends[t.ID] = p
 	cl := c.cfg.ClusterOf(t.Sender)
+	first := msg.NodeID((cl-1)*c.cfg.PerCluster + 1)
 	target := c.leaders[cl]
 	c.mu.Unlock()
 	defer func() {
@@ -335,9 +378,9 @@ func (c *Client) attempt(t msg.Txn) Result {
 	hints := 0
 	for attempt := 0; attempt < budget; {
 		if target == "" {
-			target = msg.NodeID((cl-1)*c.cfg.PerCluster + 1)
+			target = first
 		}
-		c.tr.Send(target, &msg.Message{Kind: msg.Request, From: Endpoint, To: target, Txn: t})
+		c.transport().Send(target, &msg.Message{Kind: msg.Request, From: Endpoint, To: target, Txn: t})
 		select {
 		case m := <-p.ch:
 			res.Status = m.Status
@@ -465,7 +508,7 @@ func (c *Client) Admin(node string, m *msg.Message) (*msg.Message, error) {
 	m.ReqID = id
 	m.From = Endpoint
 	m.To = node
-	c.tr.Send(node, m)
+	c.transport().Send(node, m)
 	select {
 	case r := <-ch:
 		return r, nil

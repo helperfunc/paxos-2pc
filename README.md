@@ -162,11 +162,26 @@ go test ./...
 go test -run TestOverRealSockets ./internal/driver   (loopback TCP smoke test)
 ```
 
-`go test -race ./...` needs cgo and a C compiler; no gcc/clang is installed on
-this machine, so the suite was validated with repeated `go test -count=2 ./...`
-runs instead. The replica is a single-mutex state machine (see section 3), and
-every shared structure in the client and the transport is mutex- or
-channel-guarded.
+The suite is **race-clean**: `CGO_ENABLED=1 go test -race -count=3 ./...`
+passes with no report from the detector, and so does a `-race` build of the
+binary running every set of `tests\testcases.csv` and `tests\demo.csv`. The
+race detector needs cgo and a C compiler; on this machine that is the
+MinGW-w64 GCC under `C:\Users\huixu3\tools\mingw64\bin`, which has to be on
+`PATH` next to Go:
+
+```
+set PATH=C:\Users\huixu3\tools\go\bin;C:\Users\huixu3\tools\mingw64\bin;%PATH%
+set CGO_ENABLED=1
+go test -race -count=3 ./...
+go build -race -o bin\shardbank.exe ./cmd/bank
+```
+
+The replica is a single-mutex state machine (see section 3): its message
+handlers and its tick both take that mutex, so the timers, the two-phase
+commit deadlines and the Paxos state never touch each other unguarded. The
+transport gives each destination one writer goroutine fed by a channel, the
+store has its own `RWMutex`, and the client keeps its leader table, its
+pending requests and its latency statistics behind two mutexes.
 
 ---
 
@@ -638,8 +653,6 @@ request as required.
   the project is disconnection, and `R(ni)` is handled correctly.
 * **Only exclusive locks.** Read-only transactions do not take locks; they wait
   for the record to be unlocked instead.
-* **`go test -race` was not run** because this machine has no C compiler (see
-  section 1).
 * **The resharding movement is offline.** It assumes no transaction is in
   flight, exactly as the assignment permits.
 

@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"shardbank/internal/msg"
@@ -28,8 +29,11 @@ func Addrs(nodes int) map[string]string {
 	return m
 }
 
-// Fleet supervises the node processes started by the driver.
+// Fleet supervises the node processes started by the driver.  Kill may be
+// called from the signal handler and from the driver's deferred cleanup at the
+// same time, so the process list is mutex-guarded.
 type Fleet struct {
+	mu      sync.Mutex
 	procs   []*exec.Cmd
 	verbose bool
 }
@@ -73,11 +77,14 @@ func Spawn(exe, dataDir string, clusters, perCluster, items int, verbose bool) (
 	return f, nil
 }
 
-// Kill terminates every node process.
+// Kill terminates every node process.  It is idempotent and safe to call
+// concurrently.
 func (f *Fleet) Kill() {
 	if f == nil {
 		return
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	for _, c := range f.procs {
 		if c.Process != nil {
 			_ = c.Process.Kill()

@@ -156,8 +156,16 @@ func New(o Options) (*Node, error) {
 	return n, nil
 }
 
-// SetTransport wires the replica to the network.
-func (n *Node) SetTransport(tr transport.Transport) { n.tr = tr }
+// SetTransport wires the replica to the network.  It takes the state lock: a
+// TCP transport starts accepting the moment it is created, so a peer's first
+// message -- or the driver's first administrative ping -- can reach Handle
+// before this returns.  Every send happens under the same lock, so the field
+// is guarded like the rest of the state machine.
+func (n *Node) SetTransport(tr transport.Transport) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.tr = tr
+}
 
 // ID reports the replica's name.
 func (n *Node) ID() string { return n.id }
