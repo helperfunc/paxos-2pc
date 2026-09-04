@@ -1,4 +1,5 @@
 data/
-bank.exe
-bank
+bin/
+/bank
+/bank.exe
 *.db
