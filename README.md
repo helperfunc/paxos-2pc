@@ -89,7 +89,37 @@ C:\Users\huixu3\tools\go\bin\go.exe test ./...
 C:\Users\huixu3\tools\go\bin\go.exe test -short ./...   # skips the long sets
 ```
 
-`gofmt -l .` is empty. See §10 for a note on `go test -race`.
+`gofmt -l .` is empty.
+
+### The race detector
+
+**The suite is race-clean.** The detector needs cgo and a C compiler; on this
+machine that is the MinGW-w64 GCC in `C:\Users\huixu3\tools\mingw64\bin`, which
+has to be on `PATH` for `CGO_ENABLED=1` to find it:
+
+```powershell
+$env:PATH = "C:\Users\huixu3\tools\mingw64\bin;" + $env:PATH
+$env:CGO_ENABLED = "1"
+C:\Users\huixu3\tools\go\bin\go.exe test -race -count=3 ./...
+```
+
+The integration tests stretch every protocol timer by a constant factor when
+they are built with the detector (`internal/driver/timescale_race_test.go`).
+The detector instruments every memory access, and the in-process cluster runs
+all seven replicas and all ten clients inside one instrumented process, so
+without that factor set 10's fifty concurrent transfers trip the view-change
+timer while the leader is still working through the burst. All the timers move
+together, so the ratios in §7 — and with them the behaviour each set exercises
+— are unchanged.
+
+The real binary can be built with the detector as well, which instruments the
+seven replica processes too:
+
+```powershell
+$env:CGO_ENABLED = "1"
+C:\Users\huixu3\tools\go\bin\go.exe build -race -o bin\bank.exe .\cmd\bank
+bin\bank.exe run --tests tests\testcases.csv --auto
+```
 
 ---
 
@@ -428,13 +458,6 @@ going away, and it must never stop without saying why.
   change re-ordered the same requests at 1–4.
 * **No threshold signatures.** Certificates carry `2f+1` individual signatures,
   so a certificate is `O(n)` bytes rather than constant.
-* **`go test -race` cannot be run on this machine**: the race detector needs
-  cgo and no C toolchain is installed here (`CGO_ENABLED=0`, no gcc/clang on
-  `PATH`). With a C compiler present,
-  `CGO_ENABLED=1 go test -race ./...` is the intended command. As a substitute
-  the suite was run repeatedly (`go test ./... -count=2`) and passes
-  deterministically; all replica state is guarded by one mutex per replica and
-  all client state by one mutex in the hub.
 * **Client faults are not modelled.** The spec only asks for faulty replicas,
   and says explicitly that no access control is needed. Replicas do verify every
   client signature and reject bad ones.

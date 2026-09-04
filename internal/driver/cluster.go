@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"time"
 
 	"pbftbank/internal/msg"
@@ -87,6 +88,7 @@ type ProcCluster struct {
 	alive  []io.Closer // write ends of the pipes that tell the replicas we are still here
 	ctrl   map[string]*rpc.Client
 	client *transport.RPCTransport
+	closed sync.Once
 }
 
 // StartProcCluster spawns the seven replica processes and waits until each of
@@ -176,24 +178,28 @@ func (c *ProcCluster) Control(id string, req msg.ControlReq) (msg.ControlResp, e
 // ClientTransport implements Cluster.
 func (c *ProcCluster) ClientTransport() transport.Transport { return c.client }
 
-// Close implements Cluster.
+// Close implements Cluster. 'bank run' closes the cluster from its signal
+// handler, from its panic handler and on the way out of the normal path, so
+// this can be entered more than once and from more than one goroutine.
 func (c *ProcCluster) Close() {
-	for _, cl := range c.ctrl {
-		_ = cl.Close()
-	}
-	// Closing the write ends asks the replicas to leave on their own; the kill
-	// below is the backstop for one that is wedged.
-	for _, a := range c.alive {
-		_ = a.Close()
-	}
-	c.alive = nil
-	for _, cmd := range c.cmds {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-			_, _ = cmd.Process.Wait()
+	c.closed.Do(func() {
+		for _, cl := range c.ctrl {
+			_ = cl.Close()
 		}
-	}
-	if c.client != nil {
-		c.client.Close()
-	}
+		// Closing the write ends asks the replicas to leave on their own; the
+		// kill below is the backstop for one that is wedged.
+		for _, a := range c.alive {
+			_ = a.Close()
+		}
+		c.alive = nil
+		for _, cmd := range c.cmds {
+			if cmd.Process != nil {
+				_ = cmd.Process.Kill()
+				_, _ = cmd.Process.Wait()
+			}
+		}
+		if c.client != nil {
+			c.client.Close()
+		}
+	})
 }

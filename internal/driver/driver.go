@@ -109,10 +109,14 @@ func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
 	if err := d.Flush(s); err != nil {
 		return SetResult{}, err
 	}
-	res := SetResult{Set: s, Outcomes: make([]client.Outcome, len(s.Txns))}
-	// The submission goroutines write into res.Outcomes while the set runs. If
-	// the set deadline fires we read the slice before they are all finished, so
-	// the writes are guarded.
+	res := SetResult{Set: s}
+	// The submission goroutines write into outcomes while the set runs. If the
+	// set deadline fires we read the slice before they are all finished, and a
+	// goroutine that is still blocked in Submit keeps writing after we have
+	// read it, so every access is guarded. They write into this local slice
+	// rather than into res so that publishing the result below is not itself a
+	// race with a goroutine that outlived the deadline.
+	outcomes := make([]client.Outcome, len(s.Txns))
 	var outMu sync.Mutex
 	start := time.Now()
 
@@ -151,7 +155,7 @@ func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
 					t := s.Txns[idx]
 					o := d.hub.Submit(cl, t.Type, t.Sender, t.Receiver, t.Amount)
 					outMu.Lock()
-					res.Outcomes[idx] = o
+					outcomes[idx] = o
 					outMu.Unlock()
 				}
 			}(c, idxs)
@@ -166,9 +170,8 @@ func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
 	}
 	res.Elapsed = time.Since(start)
 	outMu.Lock()
-	outcomes := append([]client.Outcome(nil), res.Outcomes...)
+	res.Outcomes = append([]client.Outcome(nil), outcomes...)
 	outMu.Unlock()
-	res.Outcomes = outcomes
 
 	// Let any last replies and certificates settle, then stop the replicas so
 	// that the inspection commands see a stable state.

@@ -51,10 +51,11 @@ type RPCTransport struct {
 	hmu sync.RWMutex
 	h   Handler
 
-	omu  sync.Mutex
-	out  map[string]*sender
-	done chan struct{}
-	wg   sync.WaitGroup
+	omu    sync.Mutex
+	out    map[string]*sender
+	done   chan struct{}
+	wg     sync.WaitGroup
+	closed sync.Once
 }
 
 // NewRPC starts a listener on addr and returns the endpoint. peers maps peer
@@ -103,6 +104,17 @@ func (t *RPCTransport) Send(to string, env *msg.Envelope) {
 		return
 	}
 	t.omu.Lock()
+	// A message can arrive while the endpoint is shutting down: a replica is
+	// still serving inbound calls when its parent pipe closes. Close signals
+	// done before it takes this lock, so checking here is what keeps a new
+	// sender goroutine from being added to the wait group after Close has
+	// started waiting on it.
+	select {
+	case <-t.done:
+		t.omu.Unlock()
+		return
+	default:
+	}
 	s, ok := t.out[to]
 	if !ok {
 		s = &sender{addr: addr, q: newQueue(), done: t.done}
@@ -114,21 +126,20 @@ func (t *RPCTransport) Send(to string, env *msg.Envelope) {
 	s.q.push(env)
 }
 
-// Close implements Transport.
+// Close implements Transport. It may be called more than once and from more
+// than one goroutine: 'bank run' closes the cluster from its signal
+// handler as well as on the way out of the normal path.
 func (t *RPCTransport) Close() {
-	select {
-	case <-t.done:
-		return
-	default:
-	}
-	close(t.done)
-	_ = t.ln.Close()
-	t.omu.Lock()
-	for _, s := range t.out {
-		s.q.close()
-	}
-	t.omu.Unlock()
-	t.wg.Wait()
+	t.closed.Do(func() {
+		close(t.done)
+		_ = t.ln.Close()
+		t.omu.Lock()
+		for _, s := range t.out {
+			s.q.close()
+		}
+		t.omu.Unlock()
+		t.wg.Wait()
+	})
 }
 
 func (t *RPCTransport) accept() {

@@ -29,12 +29,12 @@ var (
 	all      = []string{"n1", "n2", "n3", "n4", "n5", "n6", "n7"}
 	testTune = func() Config {
 		c := DefaultConfig()
-		c.ReplicaTimeout = 700 * time.Millisecond
-		c.ClientTimeout = 1200 * time.Millisecond
-		c.Delay = 80 * time.Millisecond
+		c.ReplicaTimeout = timeScale * 700 * time.Millisecond
+		c.ClientTimeout = timeScale * 1200 * time.Millisecond
+		c.Delay = timeScale * 80 * time.Millisecond
 		c.MaxRetries = 3
-		c.Stagger = 15 * time.Millisecond
-		c.SetDeadline = 60 * time.Second
+		c.Stagger = timeScale * 15 * time.Millisecond
+		c.SetDeadline = timeScale * 60 * time.Second
 		return c
 	}
 )
