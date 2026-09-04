@@ -127,7 +127,7 @@ func (t *RPCTransport) Send(to string, env *msg.Envelope) {
 }
 
 // Close implements Transport. It may be called more than once and from more
-// than one goroutine: 'bank run' closes the cluster from its signal
+// than one goroutine: 'pbftbank run' closes the cluster from its signal
 // handler as well as on the way out of the normal path.
 func (t *RPCTransport) Close() {
 	t.closed.Do(func() {

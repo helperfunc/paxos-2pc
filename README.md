@@ -17,13 +17,20 @@ Go 1.25 is required. On this machine the toolchain lives at
 
 ```powershell
 cd C:\Users\huixu3\code\distributed_systems\project2
-C:\Users\huixu3\tools\go\bin\go.exe build -o bank.exe .\cmd\bank
+C:\Users\huixu3\tools\go\bin\go.exe build -o pbftbank.exe .\cmd\bank
 ```
+
+The binary is called `pbftbank.exe`, not `bank.exe`: the neighbouring projects
+build their own binaries from a package that is also called `cmd/bank`, and a
+name shared by all three is one `taskkill /IM` away from stopping a run that
+belongs to somebody else. Nothing in the code depends on the name — `run`
+locates the replica executable with `os.Executable()`, so the seven children
+are always the same binary as the driver, whatever it is called.
 
 ### Run the official test file, prompting between sets (the default)
 
 ```powershell
-.\bank.exe run --tests tests\testcases.csv
+.\pbftbank.exe run --tests tests\testcases.csv
 ```
 
 `run` starts the seven replica processes itself, hosts the ten clients in its
@@ -42,8 +49,8 @@ own process, and after each set drops into a prompt:
 ### Run everything without prompting
 
 ```powershell
-.\bank.exe run --tests tests\testcases.csv --auto
-.\bank.exe run --tests tests\demo.csv      --auto
+.\pbftbank.exe run --tests tests\testcases.csv --auto
+.\pbftbank.exe run --tests tests\demo.csv      --auto
 ```
 
 In `--auto` mode every set is followed by `PrintDB`, `PrintStatus` for every
@@ -69,7 +76,7 @@ sequence number seen, `PrintView`, and `PrintLog` for all seven replicas.
 `run` normally spawns these itself, but a replica can be started directly:
 
 ```powershell
-.\bank.exe node --id n3 --listen 127.0.0.1:9103 `
+.\pbftbank.exe node --id n3 --listen 127.0.0.1:9103 `
   --peers n1=127.0.0.1:9101,n2=127.0.0.1:9102,n3=127.0.0.1:9103,n4=127.0.0.1:9104,n5=127.0.0.1:9105,n6=127.0.0.1:9106,n7=127.0.0.1:9107 `
   --client 127.0.0.1:9100 --verbose
 ```
@@ -117,16 +124,16 @@ seven replica processes too:
 
 ```powershell
 $env:CGO_ENABLED = "1"
-C:\Users\huixu3\tools\go\bin\go.exe build -race -o bin\bank.exe .\cmd\bank
-bin\bank.exe run --tests tests\testcases.csv --auto
+C:\Users\huixu3\tools\go\bin\go.exe build -race -o bin\pbftbank.exe .\cmd\bank
+bin\pbftbank.exe run --tests tests\testcases.csv --auto
 ```
 
 ---
 
 ## 2. Architecture
 
-Single module `pbftbank`, single binary `cmd/bank` with two subcommands
-(`node` and `run`).
+Single module `pbftbank`, single binary built from `cmd/bank` and installed as
+`pbftbank.exe`, with two subcommands (`node` and `run`).
 
 | package | responsibility |
 | --- | --- |
@@ -138,10 +145,10 @@ Single module `pbftbank`, single binary `cmd/bank` with two subcommands
 | `internal/testcase` | the CSV parser, including the attack grammar |
 | `internal/driver` | starts the cluster, flushes and configures it per set, dispatches the transactions, and renders the print functions |
 
-Replicas are **processes**, not threads: `bank run` spawns seven `bank node`
-children with `os/exec`, kills them when it exits or on Ctrl+C, and never shares
-memory with them. Everything, including the administrative "flush" and "print"
-commands, travels over TCP.
+Replicas are **processes**, not threads: `pbftbank run` spawns seven
+`pbftbank node` children with `os/exec`, kills them when it exits or on Ctrl+C,
+and never shares memory with them. Everything, including the administrative
+"flush" and "print" commands, travels over TCP.
 
 Each replica holds all of its state behind one mutex and its transport delivers
 inbound messages on a single goroutine per endpoint, so a message is processed
@@ -357,7 +364,7 @@ change — confirmed by set 4 and demo set 2, which finish in view 1.
 | client retry bound | 4 timeouts | bounds sets that can never reach a quorum (set 7) so the run terminates |
 | submission stagger | 10 ms | see below |
 
-All of these are flags on `bank run`.
+All of these are flags on `pbftbank run`.
 
 ### How transactions are submitted
 
@@ -429,7 +436,7 @@ The seven replicas are separate processes, so the run has to survive one of them
 going away, and it must never stop without saying why.
 
 * **Replicas leave with their driver.** `run` hands every replica it spawns a
-  pipe on standard input and holds the write end; `bank node --exit-with-parent`
+  pipe on standard input and holds the write end; `pbftbank node --exit-with-parent`
   shuts the replica down as soon as that pipe reports end of file, which happens
   the moment the driver is gone, however it died. Without this a driver that is
   killed rather than shut down leaves seven replicas holding `9101`..`9107`, and
@@ -443,7 +450,7 @@ going away, and it must never stop without saying why.
   the start of a set fails, the driver prints
   `!! set N could not be run: ...` where the report would have been, runs the
   remaining sets, and only then exits non-zero naming the sets it skipped.
-* **No silent exit.** Every path out of `bank run` prints why first, panics
+* **No silent exit.** Every path out of `pbftbank run` prints why first, panics
   included, and every one of them stops the replicas on the way out.
 
 ---
@@ -475,7 +482,7 @@ going away, and it must never stop without saying why.
 
 ## 11. Results on the supplied test files
 
-`bank run --tests tests/testcases.csv --auto` (seven real processes over TCP):
+`pbftbank run --tests tests/testcases.csv --auto` (seven real processes over TCP):
 
 | set | attack | outcome | view changes | final balances (A..J) |
 | --- | --- | --- | --- | --- |

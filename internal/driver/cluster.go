@@ -102,7 +102,7 @@ func StartProcCluster(exe string, verbose bool) (*ProcCluster, error) {
 	clientTr, err := transport.NewRPC(msg.ClientEndpoint, ClientAddr, peers, nil)
 	if err != nil {
 		return nil, fmt.Errorf("client endpoint on %s: %w (another run may still be going, "+
-			"or an earlier one left its replicas behind: stop every 'bank node' process and try again)",
+			"or an earlier one left its replicas behind: stop every 'pbftbank node' process and try again)",
 			ClientAddr, err)
 	}
 	c := &ProcCluster{ctrl: map[string]*rpc.Client{}, client: clientTr}
@@ -178,7 +178,7 @@ func (c *ProcCluster) Control(id string, req msg.ControlReq) (msg.ControlResp, e
 // ClientTransport implements Cluster.
 func (c *ProcCluster) ClientTransport() transport.Transport { return c.client }
 
-// Close implements Cluster. 'bank run' closes the cluster from its signal
+// Close implements Cluster. 'pbftbank run' closes the cluster from its signal
 // handler, from its panic handler and on the way out of the normal path, so
 // this can be entered more than once and from more than one goroutine.
 func (c *ProcCluster) Close() {

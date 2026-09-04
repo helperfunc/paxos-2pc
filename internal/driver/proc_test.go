@@ -50,7 +50,7 @@ func TestProcessDeployment(t *testing.T) {
 	if !portsFree(t) {
 		t.Skip("the loopback ports 9100-9107 are in use; skipping")
 	}
-	exe := filepath.Join(t.TempDir(), "bank")
+	exe := filepath.Join(t.TempDir(), "pbftbank")
 	if runtime.GOOS == "windows" {
 		exe += ".exe"
 	}
@@ -134,7 +134,7 @@ func TestReplicasLeaveWithTheirDriver(t *testing.T) {
 	if !portsFree(t) {
 		t.Skip("the loopback ports 9100-9107 are in use; skipping")
 	}
-	exe := filepath.Join(t.TempDir(), "bank")
+	exe := filepath.Join(t.TempDir(), "pbftbank")
 	if runtime.GOOS == "windows" {
 		exe += ".exe"
 	}

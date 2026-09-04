@@ -1,7 +1,9 @@
-// Command bank is the entry point for the linear-PBFT banking application.
+// Command pbftbank is the entry point for the linear-PBFT banking application.
+// It is built as pbftbank.exe rather than bank.exe so that it cannot be
+// mistaken for the binary of a neighbouring project.
 //
-//	bank node --id n3 --listen 127.0.0.1:9103 --peers n1=...,n7=... --client 127.0.0.1:9100
-//	bank run  --tests tests/testcases.csv [--auto] [--sets 1,5] [--verbose]
+//	pbftbank node --id n3 --listen 127.0.0.1:9103 --peers n1=...,n7=... --client 127.0.0.1:9100
+//	pbftbank run  --tests tests/testcases.csv [--auto] [--sets 1,5] [--verbose]
 package main
 
 import (
@@ -47,12 +49,12 @@ func usage() {
 	fmt.Fprint(os.Stderr, `linear-PBFT banking application
 
 usage:
-  bank node --id <nX> --listen <addr> --peers n1=addr,...,n7=addr --client <addr> [--verbose]
-            [--exit-with-parent]
-  bank run  --tests <file.csv> [--auto] [--sets 1,5] [--verbose] [--in-process]
+  pbftbank node --id <nX> --listen <addr> --peers n1=addr,...,n7=addr --client <addr>
+                [--verbose] [--exit-with-parent]
+  pbftbank run  --tests <file.csv> [--auto] [--sets 1,5] [--verbose] [--in-process]
 
-'bank run' spawns the seven replica processes itself; 'bank node' is what it
-spawns and is rarely started by hand.
+'pbftbank run' spawns the seven replica processes itself; 'pbftbank node' is
+what it spawns and is rarely started by hand.
 `)
 }
 
@@ -64,7 +66,7 @@ func runNode(args []string) {
 	clientAddr := fs.String("client", driver.ClientAddr, "address of the client process")
 	verbose := fs.Bool("verbose", false, "log protocol events")
 	withParent := fs.Bool("exit-with-parent", false,
-		"shut down as soon as standard input reports end of file; 'bank run' passes this and holds the write end of the pipe")
+		"shut down as soon as standard input reports end of file; 'pbftbank run' passes this and holds the write end of the pipe")
 	_ = fs.Parse(args)
 	if *id == "" || *listen == "" || *peers == "" {
 		fs.Usage()
@@ -82,7 +84,7 @@ func runNode(args []string) {
 	table[msg.ClientEndpoint] = *clientAddr
 
 	// The listener starts accepting inside NewRPC, before the replica itself
-	// exists, and 'bank run' probes every replica with a control call the
+	// exists, and 'pbftbank run' probes every replica with a control call the
 	// moment its port answers. The handler therefore has to cope with that
 	// window instead of dereferencing a nil replica; the empty response leaves
 	// the Node field blank, which is how the probe tells "not ready yet" from
@@ -107,7 +109,7 @@ func runNode(args []string) {
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt)
 
-	// Leave with the driver. 'bank run' hands every replica a pipe on standard
+	// Leave with the driver. 'pbftbank run' hands every replica a pipe on standard
 	// input and keeps the write end for as long as it lives, so the read below
 	// returns as soon as the driver is gone however it died. Without this a
 	// driver that is killed rather than shut down leaves seven replicas holding
@@ -189,7 +191,7 @@ func runDriver(args []string) {
 	defer func() {
 		if r := recover(); r != nil {
 			cl.Close()
-			fmt.Fprintf(os.Stderr, "bank run: panic: %v\n%s\n", r, debug.Stack())
+			fmt.Fprintf(os.Stderr, "pbftbank run: panic: %v\n%s\n", r, debug.Stack())
 			os.Exit(1)
 		}
 	}()
@@ -198,7 +200,7 @@ func runDriver(args []string) {
 	signal.Notify(sig, os.Interrupt)
 	go func() {
 		<-sig
-		fmt.Fprintf(os.Stderr, "bank run: interrupted; stopping the replicas\n")
+		fmt.Fprintf(os.Stderr, "pbftbank run: interrupted; stopping the replicas\n")
 		cl.Close()
 		os.Exit(130)
 	}()
@@ -206,7 +208,7 @@ func runDriver(args []string) {
 	hub := client.New(cl.ClientTransport(), cfg.ClientTimeout, cfg.MaxRetries)
 	d := driver.New(cfg, cl, hub, os.Stdout)
 	if err := d.Run(sets, os.Stdin); err != nil {
-		fmt.Fprintf(os.Stderr, "bank run: %v\n", err)
+		fmt.Fprintf(os.Stderr, "pbftbank run: %v\n", err)
 		cl.Close()
 		os.Exit(1)
 	}
