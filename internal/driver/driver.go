@@ -426,5 +426,15 @@ func (r *Runner) PrintState() {
 		r.printf("  %s live=%-5v %-6s view=%-8s promised=%-8s lastExec=%-3d maxSeq=%-3d pending=%d\n",
 			id, st.Live, role, st.Ballot, st.Promised, st.LastExec, st.MaxSeq, st.Pending)
 	}
-	r.printf("  clients believe the leader is %s\n", r.clients.Leader())
+	hints := r.clients.Hints()
+	names := make([]string, 0, len(hints))
+	for c := range hints {
+		names = append(names, c)
+	}
+	sort.Strings(names)
+	parts := make([]string, 0, len(names))
+	for _, c := range names {
+		parts = append(parts, c+"="+hints[c])
+	}
+	r.printf("  believed leader per client: %s\n", strings.Join(parts, " "))
 }

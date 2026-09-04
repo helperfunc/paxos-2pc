@@ -265,7 +265,64 @@ func TestIdlePromiseAndDefend(t *testing.T) {
 	}
 }
 
+// TestBackupRedirectsTheClient checks the hint-repair path: a backup handed a
+// request straight from a client relays it to the leader and tells the client
+// which view it is in, so that client's next request skips the extra hop.
+func TestBackupRedirectsTheClient(t *testing.T) {
+	n := newTestNode(t, "n3")
+	var sent []addressed
+	n.SetTransport(addrCapture{&sent})
+	n.view = msg.Ballot{Round: 4, Node: 2}
+	n.leader = "n2"
+
+	n.Deliver(msg.Envelope{Kind: msg.KRequest, From: msg.ClientID, Req: req("A", 1, "A", "B", 1)})
+
+	var relayed, redirect *addressed
+	for i := range sent {
+		switch {
+		case sent[i].to == "n2" && sent[i].e.Kind == msg.KRequest:
+			relayed = &sent[i]
+		case sent[i].to == msg.ClientID && sent[i].e.Kind == msg.KNack:
+			redirect = &sent[i]
+		}
+	}
+	if relayed == nil {
+		t.Errorf("the request should still be relayed to the leader, got %v", sent)
+	}
+	if redirect == nil {
+		t.Fatalf("the client should be redirected to the leader, got %v", sent)
+	}
+	if redirect.e.High != (msg.Ballot{Round: 4, Node: 2}) {
+		t.Errorf("redirect carried %s, want the current view (4,n2)", redirect.e.High)
+	}
+	if redirect.e.Client != "A" {
+		t.Errorf("redirect addressed client %q, want A", redirect.e.Client)
+	}
+
+	// A request relayed by a peer is not redirected: that client never
+	// addressed this node, so its hint is not the one that is stale.
+	sent = nil
+	n.Deliver(msg.Envelope{Kind: msg.KRequest, From: "n4", Req: req("B", 1, "B", "C", 1)})
+	for _, s := range sent {
+		if s.e.Kind == msg.KNack {
+			t.Errorf("a relayed request must not produce a client redirect, got %v", sent)
+		}
+	}
+}
+
 type captureTransport struct{ out *[]msg.Envelope }
 
 func (c captureTransport) Send(_ string, e msg.Envelope) { *c.out = append(*c.out, e) }
 func (c captureTransport) Close() error                  { return nil }
+
+// addressed is one send, with the destination the plain captureTransport
+// throws away.
+type addressed struct {
+	to string
+	e  msg.Envelope
+}
+
+type addrCapture struct{ out *[]addressed }
+
+func (c addrCapture) Send(to string, e msg.Envelope) { *c.out = append(*c.out, addressed{to, e}) }
+func (c addrCapture) Close() error                   { return nil }

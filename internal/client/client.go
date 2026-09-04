@@ -2,9 +2,17 @@
 //
 // The spec allows the clients to live in one process as long as each of them
 // keeps its own timer and its own state, which is what this package does: one
-// goroutine and one timer per client, and each client is closed-loop (it waits
-// for the reply to its previous request before issuing the next one). Clients
-// belonging to different letters run in parallel.
+// goroutine, one timer and one leader hint per client, and each client is
+// closed-loop (it waits for the reply to its previous request before issuing
+// the next one). Clients belonging to different letters run in parallel.
+//
+// Each client tracks the current leader from the ballot carried by the
+// messages it receives - the replies to its own requests, and the redirect a
+// backup sends when it is handed a request it cannot serve - and addresses its
+// next request there. The only state shared between clients is the timestamp
+// counter (and a copy of the last leader seen, which the driver reports but no
+// client routes by), so one client's knowledge never silently becomes
+// another's.
 package client
 
 import (
@@ -39,19 +47,35 @@ type Config struct {
 	Send     SendFunc
 }
 
+// hint is one client's belief about who the leader is, learned from the
+// ballot carried by the messages that client receives. A ballot older than the
+// one already recorded is ignored, so a lagging replica cannot send a client
+// back to a leader that has already been replaced.
+type hint struct {
+	leader string
+	ballot msg.Ballot
+}
+
 // Set is the collection of ten clients.
 type Set struct {
 	cfg Config
 
-	mu     sync.Mutex
-	ts     int64
-	leader string // the node the clients currently believe is the leader
+	mu    sync.Mutex
+	ts    int64
+	hints map[string]*hint // per client: the node that client believes leads
+	// recent is the leader most recently reported to any client. It is not
+	// used for routing - each client routes by its own hint - and exists only
+	// so the driver has something to fall back on and to print.
+	recent string
 
 	inbox  map[string]chan msg.Envelope
 	queues map[string]chan job
 	wg     sync.WaitGroup
 	once   sync.Once
 }
+
+// FirstLeader is the node every client addresses before it has seen a ballot.
+const FirstLeader = "n1"
 
 type job struct {
 	txn  msg.Txn
@@ -68,15 +92,18 @@ func New(cfg Config) *Set {
 	}
 	s := &Set{
 		cfg:    cfg,
-		leader: "n1", // before any reply is seen, requests go to n1
+		hints:  make(map[string]*hint),
+		recent: FirstLeader,
 		inbox:  make(map[string]chan msg.Envelope),
 		queues: make(map[string]chan job),
 	}
-	// Build both maps completely before starting any goroutine, so nothing
-	// reads a map that is still being written.
+	// Build all three maps completely before starting any goroutine, so
+	// nothing reads a map that is still being written.
 	for _, c := range cfg.Clients {
 		s.inbox[c] = make(chan msg.Envelope, 256)
 		s.queues[c] = make(chan job, 256)
+		// Before it has seen a ballot, every client addresses n1.
+		s.hints[c] = &hint{leader: FirstLeader}
 	}
 	for _, c := range cfg.Clients {
 		s.wg.Add(1)
@@ -85,10 +112,11 @@ func New(cfg Config) *Set {
 	return s
 }
 
-// Deliver routes an inbound reply to the client it belongs to. It satisfies
-// transport.Inbox.
+// Deliver routes an inbound message to the client it belongs to. Clients
+// receive replies and the redirect a backup sends when it is handed a request
+// it cannot serve; everything else is dropped. It satisfies transport.Inbox.
 func (s *Set) Deliver(e msg.Envelope) {
-	if e.Kind != msg.KReply {
+	if e.Kind != msg.KReply && e.Kind != msg.KNack {
 		return
 	}
 	ch, ok := s.inbox[e.Client]
@@ -114,11 +142,34 @@ func (s *Set) Submit(t msg.Txn) <-chan Outcome {
 	return done
 }
 
-// Leader returns the node the clients currently believe is the leader.
+// Leader returns the node most recently reported as the leader to any client.
+// It is the driver's fallback when no connected replica admits to being the
+// leader; the clients themselves never route by it.
 func (s *Set) Leader() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.leader
+	return s.recent
+}
+
+// Hints returns each client's own believed leader.
+func (s *Set) Hints() map[string]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := make(map[string]string, len(s.hints))
+	for c, h := range s.hints {
+		out[c] = h.leader
+	}
+	return out
+}
+
+// leaderOf returns the node client id believes is the leader.
+func (s *Set) leaderOf(id string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if h, ok := s.hints[id]; ok {
+		return h.leader
+	}
+	return ""
 }
 
 // Close stops the client goroutines.
@@ -145,13 +196,36 @@ func (s *Set) nextTS() int64 {
 	return s.ts
 }
 
-func (s *Set) noteLeader(b msg.Ballot) {
+// noteLeader updates one client's hint from the ballot on a message that
+// client has just received. The spec has each client track the leader from the
+// ballot in its replies, so the hints are per client and one client's reply
+// never moves another client's hint. A ballot lower than the one the client
+// already knows about is ignored: a lagging replica must not be able to send a
+// client back to a leader that has already been replaced.
+func (s *Set) noteLeader(id string, b msg.Ballot) {
 	if b.IsZero() {
 		return
 	}
+	leader := b.LeaderID()
+	if leader == "" {
+		return
+	}
 	s.mu.Lock()
-	s.leader = b.LeaderID()
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	h, ok := s.hints[id]
+	if !ok || b.Cmp(h.ballot) < 0 {
+		return
+	}
+	h.leader, h.ballot = leader, b
+	s.recent = leader
+}
+
+// broadcast sends one envelope to every node. A client falls back to this when
+// its timer expires, because it does not know which nodes are still alive.
+func (s *Set) broadcast(e msg.Envelope) {
+	for _, n := range s.cfg.Nodes {
+		s.cfg.Send(n, e)
+	}
 }
 
 // execute drives one request to completion: send to the believed leader, and
@@ -174,14 +248,12 @@ func (s *Set) execute(id string, t msg.Txn) Outcome {
 	}
 
 	for sends := 1; ; sends++ {
-		if sends == 1 {
-			s.cfg.Send(s.Leader(), env)
+		if to := s.leaderOf(id); sends == 1 && to != "" {
+			s.cfg.Send(to, env)
 		} else {
-			// Timer expired: the client does not know who is alive, so it
-			// broadcasts the request to every node.
-			for _, n := range s.cfg.Nodes {
-				s.cfg.Send(n, env)
-			}
+			// Timer expired (or this client has no hint at all): the client
+			// does not know who is alive, so it broadcasts to every node.
+			s.broadcast(env)
 		}
 		timer := time.NewTimer(s.cfg.Timeout)
 		got := false
@@ -190,7 +262,13 @@ func (s *Set) execute(id string, t msg.Txn) Outcome {
 		for {
 			select {
 			case rep := <-ch:
-				s.noteLeader(rep.Ballot)
+				if rep.Kind == msg.KNack {
+					// A backup we addressed telling us who the leader is.
+					// Update the hint and keep waiting for the real reply.
+					s.noteLeader(id, rep.High)
+					continue
+				}
+				s.noteLeader(id, rep.Ballot)
 				if rep.TS == ts {
 					got, result = true, rep.Result
 					break wait

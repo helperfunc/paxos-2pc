@@ -163,7 +163,7 @@ are populated.
 | `ACCEPTED` | From, Ballot, Seq, Req | `<ACCEPTED, b, s, m, n>` |
 | `COMMIT` | From, Ballot, Seq, Req | `<COMMIT, b, s, m>` |
 | `REPLY` | From, Ballot, TS, Client, Result | `<REPLY, b, τ, c, r>`, `r` ∈ {success, failed} |
-| `NACK` | From, Ballot, High | rejection carrying the higher ballot the sender has promised |
+| `NACK` | From, Ballot, High | rejection carrying the higher ballot the sender has promised. Also sent to a *client* (populating `Client` instead of `Ballot`), by a backup that the client addressed directly: `High` is that backup's current view, so the message reads "I am not the leader; the leader of view `High` is". See §4.11 |
 | `SYNC` | From, FromSeq | catch-up request: "send me committed instances from FromSeq" |
 | `SYNC-RESP` | From, Ballot, Entries | the committed instances the peer has, plus its current view |
 
@@ -322,17 +322,53 @@ set 9.
 
 On an `LF` row the driver first waits for every transaction issued so far in
 the set to finish (replied or given up), then asks every connected replica
-whether it is the leader (falling back to the leader the clients believe in),
-disconnects that node with `Ctrl.SetLive(false)`, and continues with the rest
-of the set. The node stays failed until the end of the set; the next set's
-live-node list decides whether it comes back. If no leader exists at that
-moment the row is a no-op and the driver says so.
+whether it is the leader (falling back to the leader most recently reported to
+any client), disconnects that node with `Ctrl.SetLive(false)`, and continues
+with the rest of the set. The node stays failed until the end of the set; the
+next set's live-node list decides whether it comes back. If no leader exists at
+that moment the row is a no-op and the driver says so.
 
 ### 4.10 Result of a transfer
 
 `success` if the sender's balance is at least the amount at execution time,
 otherwise `failed`; no-ops and duplicates change nothing. The total money in
 the system is always 100, and the integration test asserts it after every set.
+
+### 4.11 Per-client leader hints
+
+Each of the ten clients keeps its **own** belief about who the leader is, as
+the spec requires: it starts at n1, and every message that client receives
+updates it from the ballot the message carries — the `REPLY` to its own
+request, and the redirect described below. A ballot lower than the one a client
+has already recorded is ignored, so a replica that has fallen behind cannot
+send a client back to a leader that has already been replaced. The only state
+shared between clients is the timestamp counter, plus a copy of the last leader
+seen that the driver reports and uses as its `LF` fallback (§4.9) but that no
+client routes by.
+
+The fallback is unchanged: when a client's timer expires it stops trusting its
+hint and broadcasts the request to all five replicas, which is how it discovers
+a leader that has died.
+
+A per-client hint could in principle cost one extra timeout per client after a
+view change, which is what the earlier shared hint was avoiding. Two things
+keep that from happening:
+
+* **A stale hint that points at a live replica costs nothing.** That replica is
+  not the leader, so it relays the request (§4.8) and the leader's reply comes
+  straight back to the client. Only one extra hop, no timeout. This is the
+  common case at the start of a set that reconnects the nodes an `LF` failed.
+* **The backup also redirects the client.** When a replica is handed a request
+  directly by a client it cannot serve, it answers with a `NACK` carrying its
+  current view, so the client repairs its hint immediately and its next request
+  skips even that hop. A request *relayed* by a peer is not redirected: the
+  client never addressed that replica, so its hint is not the stale one.
+
+That leaves only the case where a client's hint points at a replica that is
+actually disconnected, where the client must wait out its timer and broadcast —
+and the shared hint did not help there either, because after an `LF` no client
+has heard from the cluster yet. Measured on `testcases.csv`, the full `--auto`
+run takes the same time as before the change (§7).
 
 ---
 
@@ -397,13 +433,12 @@ left with only two connected replicas and cannot commit.
   is the replica's whole accepted log, and a new-view carries one entry per
   sequence number from 1; that is what the spec describes, but it does mean
   both grow linearly with the number of instances.
-* **The ten clients share one "believed leader" hint.** The spec allows the
-  clients to be one process; each client still owns its own goroutine, timer,
-  timestamps and closed-loop state, but they learn the current leader from a
-  shared variable updated by every reply. This is realistic for a single client
-  process and it removes a redundant one-second timeout per client after a
-  leader failure. Each client still discovers a dead leader through its own
-  timer and its own broadcast.
+* **The ten clients share only a timestamp counter.** Each client owns its own
+  goroutine, timer, closed-loop state *and* leader hint, tracked from the
+  ballot in the messages it receives (§4.11). The only remaining shared state
+  is the per-run timestamp counter, which the spec allows because the clients
+  live in one process. The `state` command prints every client's hint
+  separately, so the divergence after a view change is visible.
 * **Exactly-once versus abandoned requests.** A request a client gave up on can
   still commit later (that is the point of sets 5→6 and 8→9). If the same
   client were to issue a *newer* request that commits *before* the abandoned
@@ -420,8 +455,13 @@ left with only two connected replicas and cannot commit.
   another, both transports hand messages over by channel, and the only shared
   map in the client process is fully built before any goroutine starts.
 * **Timing.** The whole of `testcases.csv` runs in about 25 seconds with real
-  processes; almost all of that is the deliberate client give-up delay in sets
-  5 and 8 and the leader-election latency after each `LF`.
+  processes (measured 21-27 s across runs, and 38 s for a `-race` build);
+  `demo.csv` takes about 12 s. Almost all of that is the deliberate client
+  give-up delay in sets 5 and 8 and the leader-election latency after each
+  `LF`. Moving from one shared leader hint to a per-client hint (§4.11) did not
+  change it: the same measurement gave 27.2 s and 23.8 s before the change and
+  24.0 s, 22.1 s and 20.9 s after, and sets 6 and 9 still produce two and three
+  new-view messages respectively with the balances in §6.
 * The driver waits for the connected replicas to converge (same execution point
   and same datastore, stable for three polls) before reporting a set, so the
   print functions always describe a settled system.

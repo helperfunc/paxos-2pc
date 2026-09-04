@@ -72,6 +72,15 @@ func (n *Node) onRequest(e msg.Envelope, now time.Time) {
 		// Not the leader: relay to the leader and let our own election timer
 		// run, so that a dead leader is eventually replaced.
 		n.send(n.leader, msg.Envelope{Kind: msg.KRequest, Req: req})
+		if e.From == msg.ClientID {
+			// The client addressed us directly, so its hint is stale. Redirect
+			// it with our current view so its next request goes straight to
+			// the leader instead of taking this extra hop. A relay from a peer
+			// is not redirected: the client never addressed us.
+			n.send(msg.ClientID, msg.Envelope{
+				Kind: msg.KNack, High: n.view, Client: req.Client,
+			})
+		}
 	}
 }
 
