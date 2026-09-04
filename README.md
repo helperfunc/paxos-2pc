@@ -13,6 +13,18 @@ Standard library only — no third-party dependencies.
 Go 1.25 is assumed to be on `PATH` (on the development machine it lives at
 `C:\Users\huixu3\tools\go\bin\go.exe`).
 
+The race detector additionally needs a C compiler, because it is built through
+cgo. On the development machine that is MinGW-w64 GCC at
+`C:\Users\huixu3\tools\mingw64\bin\gcc.exe`; put both directories on `PATH`
+before running any `-race` command:
+
+```powershell
+$env:PATH = "C:\Users\huixu3\tools\go\bin;C:\Users\huixu3\tools\mingw64\bin;$env:PATH"
+```
+
+The exact toolchain the results below were produced with is Go 1.25.1
+(windows/amd64) and GCC 16.2.0 (MinGW-W64 x86_64-ucrt-posix-seh).
+
 ```powershell
 cd C:\Users\huixu3\code\distributed_systems\project1
 go build -o bin\paxosbank.exe .\cmd\bank
@@ -76,8 +88,25 @@ Ports: replicas use `127.0.0.1:9001..9005`, the client process listens on
 go vet ./...
 gofmt -l .          # must print nothing
 go test ./...
-go test -race ./... # needs a C compiler (see "Known limitations")
+$env:CGO_ENABLED = 1
+go test -race -count=3 ./...
 ```
+
+The suite is race-clean: `CGO_ENABLED=1 go test -race -count=3 ./...` reports
+no data race, and that includes the two driver integration tests (which run the
+whole of `demo.csv` and `testcases.csv` against five in-process replicas) and
+`TestProcessClusterSmoke`, which builds the binary and drives five real child
+processes over TCP. The real binary was checked the same way:
+
+```powershell
+go build -race -o bin\paxosbank.exe .\cmd\bank
+.\bin\paxosbank.exe run --tests tests\testcases.csv --auto
+```
+
+That run produced no race report on stderr — from the driver or from any of the
+five race-instrumented child replicas — and the balances of every set matched
+the table in §6. A race build is roughly 50 % slower end to end (about 38 s
+against about 25 s), which is the expected instrumentation overhead.
 
 ---
 
@@ -382,11 +411,14 @@ left with only two connected replicas and cannot commit.
   timestamp is older than the last reply recorded for that client. This follows
   directly from the spec's exactly-once rule and does not arise in the supplied
   test files.
-* **`go test -race` was not run on the development machine**, because the race
-  detector needs cgo and no C compiler is installed there. The code is written
-  to be trivially race-free — all replica state is behind one mutex, all client
-  state behind another — and `go vet ./...` and `gofmt -l .` are clean. On a
-  machine with gcc/clang, `go test -race ./...` should be run.
+* **`go test -race` is clean.** A C compiler is now installed (see §1), so the
+  race detector has been run: `CGO_ENABLED=1 go test -race -count=3 ./...`
+  reports no data race, and neither does the real binary built with
+  `go build -race` while running the whole of `testcases.csv`. No race was
+  found and nothing had to be fixed, which is what the concurrency model in §2
+  predicts: all replica state is behind one mutex, all client state behind
+  another, both transports hand messages over by channel, and the only shared
+  map in the client process is fully built before any goroutine starts.
 * **Timing.** The whole of `testcases.csv` runs in about 25 seconds with real
   processes; almost all of that is the deliberate client give-up delay in sets
   5 and 8 and the leader-election latency after each `LF`.
