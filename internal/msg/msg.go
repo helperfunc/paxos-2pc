@@ -1,0 +1,463 @@
+// Package msg defines every message that travels between replicas and clients,
+// the canonical (deterministic) encoding used for signing, and the control
+// messages that the test driver uses to configure and inspect replicas.
+package msg
+
+import (
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+)
+
+// System parameters. f = 2 so n = 3f+1 = 7 and a quorum is 2f+1 = 5.
+const (
+	F          = 2
+	N          = 3*F + 1 // 7 replicas
+	Quorum     = 2*F + 1 // 5 matching messages
+	WeakQuorum = F + 1   // 3 matching replies for a read-write request
+	NumClients = 10
+)
+
+// NodeIDs returns n1..n7 in order.
+func NodeIDs() []string {
+	ids := make([]string, 0, N)
+	for i := 1; i <= N; i++ {
+		ids = append(ids, fmt.Sprintf("n%d", i))
+	}
+	return ids
+}
+
+// ClientIDs returns A..J in order.
+func ClientIDs() []string {
+	ids := make([]string, 0, NumClients)
+	for i := 0; i < NumClients; i++ {
+		ids = append(ids, string(rune('A'+i)))
+	}
+	return ids
+}
+
+// ClientEndpoint is the transport address name used for the (single) process
+// that hosts all ten clients.
+const ClientEndpoint = "client"
+
+// LeaderOf returns the replica that leads view v: n((v-1) mod N + 1).
+// View 1 is led by n1.
+func LeaderOf(view int) string {
+	if view < 1 {
+		view = 1
+	}
+	return fmt.Sprintf("n%d", (view-1)%N+1)
+}
+
+// ---------------------------------------------------------------------------
+// Canonical encoding
+// ---------------------------------------------------------------------------
+
+// Enc builds a deterministic byte string. Every field is length prefixed so
+// that no two distinct field sequences can produce the same bytes.
+type Enc struct{ b []byte }
+
+// S appends a length-prefixed string.
+func (e *Enc) S(s string) { e.I(int64(len(s))); e.b = append(e.b, s...) }
+
+// I appends a big-endian 64 bit integer.
+func (e *Enc) I(v int64) {
+	var t [8]byte
+	binary.BigEndian.PutUint64(t[:], uint64(v))
+	e.b = append(e.b, t[:]...)
+}
+
+// B appends a length-prefixed byte slice.
+func (e *Enc) B(b []byte) { e.I(int64(len(b))); e.b = append(e.b, b...) }
+
+// Bytes returns the accumulated encoding.
+func (e *Enc) Bytes() []byte { return e.b }
+
+// Signable is implemented by every message that carries a signature.
+type Signable interface {
+	// SignBytes returns the canonical encoding of the message body, excluding
+	// the signature field itself.
+	SignBytes() []byte
+	// Signer returns the identity whose key signed the message.
+	Signer() string
+}
+
+func digestOf(b []byte) string {
+	s := sha256.Sum256(b)
+	return hex.EncodeToString(s[:])
+}
+
+// Short abbreviates a digest for human readable output.
+func Short(d string) string {
+	if len(d) > 8 {
+		return d[:8]
+	}
+	return d
+}
+
+// ---------------------------------------------------------------------------
+// Client request
+// ---------------------------------------------------------------------------
+
+// ReqType distinguishes the operations the banking state machine understands.
+type ReqType int
+
+const (
+	// OpTransfer moves Amount units from Sender to Receiver.
+	OpTransfer ReqType = 1
+	// OpRead returns the balance of Sender.
+	OpRead ReqType = 2
+	// OpNoOp is the null request the new leader uses to fill sequence gaps.
+	OpNoOp ReqType = 3
+)
+
+// Request is a signed client request.
+type Request struct {
+	Client    string
+	Type      ReqType
+	Sender    string
+	Receiver  string
+	Amount    int
+	Timestamp int64
+	Sig       []byte
+}
+
+// SignBytes implements Signable.
+func (r *Request) SignBytes() []byte {
+	e := &Enc{}
+	e.S("REQUEST")
+	e.S(r.Client)
+	e.I(int64(r.Type))
+	e.S(r.Sender)
+	e.S(r.Receiver)
+	e.I(int64(r.Amount))
+	e.I(r.Timestamp)
+	return e.Bytes()
+}
+
+// Signer implements Signable.
+func (r *Request) Signer() string { return r.Client }
+
+// Digest is the request identity used throughout the protocol.
+func (r *Request) Digest() string { return digestOf(r.SignBytes()) }
+
+// String renders the request the way the test file writes it.
+func (r *Request) String() string {
+	switch r.Type {
+	case OpTransfer:
+		return fmt.Sprintf("(%s, %s, %d)", r.Sender, r.Receiver, r.Amount)
+	case OpRead:
+		return fmt.Sprintf("(%s)", r.Sender)
+	default:
+		return "<no-op>"
+	}
+}
+
+// NoOpRequest builds the null request used to fill a gap at a sequence number.
+func NoOpRequest() *Request {
+	return &Request{Client: "", Type: OpNoOp, Timestamp: 0}
+}
+
+// ---------------------------------------------------------------------------
+// Ordering messages
+// ---------------------------------------------------------------------------
+
+// PrePrepare assigns sequence number Seq in view View to the request.
+type PrePrepare struct {
+	View   int
+	Seq    int
+	Digest string
+	Req    *Request
+	From   string
+	Sig    []byte
+}
+
+// SignBytes implements Signable.
+func (m *PrePrepare) SignBytes() []byte {
+	e := &Enc{}
+	e.S("PRE-PREPARE")
+	e.I(int64(m.View))
+	e.I(int64(m.Seq))
+	e.S(m.Digest)
+	e.S(m.From)
+	return e.Bytes()
+}
+
+// Signer implements Signable.
+func (m *PrePrepare) Signer() string { return m.From }
+
+// Prepare is a backup's vote on a pre-prepare. In linear PBFT it is sent to
+// the collector (the leader) only.
+type Prepare struct {
+	View   int
+	Seq    int
+	Digest string
+	From   string
+	Sig    []byte
+}
+
+// SignBytes implements Signable.
+func (m *Prepare) SignBytes() []byte {
+	e := &Enc{}
+	e.S("PREPARE")
+	e.I(int64(m.View))
+	e.I(int64(m.Seq))
+	e.S(m.Digest)
+	e.S(m.From)
+	return e.Bytes()
+}
+
+// Signer implements Signable.
+func (m *Prepare) Signer() string { return m.From }
+
+// PrepareCert carries 2f+1 matching prepares back to every replica. The
+// originating pre-prepare travels with it so that a replica which missed the
+// pre-prepare can still adopt the request.
+type PrepareCert struct {
+	View     int
+	Seq      int
+	Digest   string
+	PrePrep  *PrePrepare
+	Prepares []*Prepare
+	From     string
+	Sig      []byte
+}
+
+// SignBytes implements Signable.
+func (m *PrepareCert) SignBytes() []byte {
+	e := &Enc{}
+	e.S("PREPARE-CERT")
+	e.I(int64(m.View))
+	e.I(int64(m.Seq))
+	e.S(m.Digest)
+	e.S(m.From)
+	e.I(int64(len(m.Prepares)))
+	return e.Bytes()
+}
+
+// Signer implements Signable.
+func (m *PrepareCert) Signer() string { return m.From }
+
+// Commit is a replica's vote that it became prepared.
+type Commit struct {
+	View   int
+	Seq    int
+	Digest string
+	From   string
+	Sig    []byte
+}
+
+// SignBytes implements Signable.
+func (m *Commit) SignBytes() []byte {
+	e := &Enc{}
+	e.S("COMMIT")
+	e.I(int64(m.View))
+	e.I(int64(m.Seq))
+	e.S(m.Digest)
+	e.S(m.From)
+	return e.Bytes()
+}
+
+// Signer implements Signable.
+func (m *Commit) Signer() string { return m.From }
+
+// CommitCert carries 2f+1 matching commits back to every replica.
+type CommitCert struct {
+	View    int
+	Seq     int
+	Digest  string
+	Commits []*Commit
+	From    string
+	Sig     []byte
+}
+
+// SignBytes implements Signable.
+func (m *CommitCert) SignBytes() []byte {
+	e := &Enc{}
+	e.S("COMMIT-CERT")
+	e.I(int64(m.View))
+	e.I(int64(m.Seq))
+	e.S(m.Digest)
+	e.S(m.From)
+	e.I(int64(len(m.Commits)))
+	return e.Bytes()
+}
+
+// Signer implements Signable.
+func (m *CommitCert) Signer() string { return m.From }
+
+// Reply is the replica's answer to a client.
+type Reply struct {
+	View      int
+	Timestamp int64
+	Client    string
+	From      string
+	Result    string
+	Balance   int
+	ReadOnly  bool
+	Sig       []byte
+}
+
+// SignBytes implements Signable.
+func (m *Reply) SignBytes() []byte {
+	e := &Enc{}
+	e.S("REPLY")
+	e.I(int64(m.View))
+	e.I(m.Timestamp)
+	e.S(m.Client)
+	e.S(m.From)
+	e.S(m.Result)
+	e.I(int64(m.Balance))
+	if m.ReadOnly {
+		e.I(1)
+	} else {
+		e.I(0)
+	}
+	return e.Bytes()
+}
+
+// Signer implements Signable.
+func (m *Reply) Signer() string { return m.From }
+
+// Outcome is the part of a reply the client compares across replicas.
+func (m *Reply) Outcome() string { return fmt.Sprintf("%s|%d", m.Result, m.Balance) }
+
+// ---------------------------------------------------------------------------
+// View change messages
+// ---------------------------------------------------------------------------
+
+// Prepared is one entry of a view-change message's P set: a request that the
+// sending replica prepared, together with the proof.
+type Prepared struct {
+	Seq      int
+	View     int
+	Digest   string
+	PrePrep  *PrePrepare
+	Prepares []*Prepare
+}
+
+// ViewChange asks to move to view NewView. MinS is always 0 because
+// checkpointing is not implemented.
+type ViewChange struct {
+	NewView int
+	MinS    int
+	P       []*Prepared
+	From    string
+	Sig     []byte
+}
+
+// SignBytes implements Signable.
+func (m *ViewChange) SignBytes() []byte {
+	e := &Enc{}
+	e.S("VIEW-CHANGE")
+	e.I(int64(m.NewView))
+	e.I(int64(m.MinS))
+	e.S(m.From)
+	e.I(int64(len(m.P)))
+	for _, p := range m.P {
+		e.I(int64(p.Seq))
+		e.I(int64(p.View))
+		e.S(p.Digest)
+	}
+	return e.Bytes()
+}
+
+// Signer implements Signable.
+func (m *ViewChange) Signer() string { return m.From }
+
+// NewView installs view View. V is the set of view-change messages that
+// justify it and O the pre-prepares that must be re-proposed in the new view.
+type NewView struct {
+	View int
+	V    []*ViewChange
+	O    []*PrePrepare
+	From string
+	Sig  []byte
+}
+
+// SignBytes implements Signable.
+func (m *NewView) SignBytes() []byte {
+	e := &Enc{}
+	e.S("NEW-VIEW")
+	e.I(int64(m.View))
+	e.S(m.From)
+	e.I(int64(len(m.V)))
+	for _, v := range m.V {
+		e.S(v.From)
+		e.I(int64(v.NewView))
+	}
+	e.I(int64(len(m.O)))
+	for _, o := range m.O {
+		e.I(int64(o.Seq))
+		e.S(o.Digest)
+	}
+	return e.Bytes()
+}
+
+// Signer implements Signable.
+func (m *NewView) Signer() string { return m.From }
+
+// ---------------------------------------------------------------------------
+// Envelope
+// ---------------------------------------------------------------------------
+
+// Kind tags the payload carried by an Envelope.
+type Kind int
+
+// The message kinds understood by a replica or client endpoint.
+const (
+	KindRequest Kind = iota + 1
+	KindReadRequest
+	KindPrePrepare
+	KindPrepare
+	KindPrepareCert
+	KindCommit
+	KindCommitCert
+	KindReply
+	KindViewChange
+	KindNewView
+)
+
+// String names the kind for logging.
+func (k Kind) String() string {
+	switch k {
+	case KindRequest:
+		return "REQUEST"
+	case KindReadRequest:
+		return "READ-REQUEST"
+	case KindPrePrepare:
+		return "PRE-PREPARE"
+	case KindPrepare:
+		return "PREPARE"
+	case KindPrepareCert:
+		return "PREPARE-CERT"
+	case KindCommit:
+		return "COMMIT"
+	case KindCommitCert:
+		return "COMMIT-CERT"
+	case KindReply:
+		return "REPLY"
+	case KindViewChange:
+		return "VIEW-CHANGE"
+	case KindNewView:
+		return "NEW-VIEW"
+	}
+	return "UNKNOWN"
+}
+
+// Envelope is the single wire type. Exactly one payload pointer is set; using
+// concrete fields instead of an interface keeps gob encoding trivial.
+type Envelope struct {
+	Kind        Kind
+	From        string
+	Request     *Request
+	PrePrepare  *PrePrepare
+	Prepare     *Prepare
+	PrepareCert *PrepareCert
+	Commit      *Commit
+	CommitCert  *CommitCert
+	Reply       *Reply
+	ViewChange  *ViewChange
+	NewView     *NewView
+}

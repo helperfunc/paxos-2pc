@@ -1,0 +1,1294 @@
+// Package node implements the linear-PBFT replica: normal case operation,
+// view change, the banking state machine, and the Byzantine behaviours the
+// project asks for.
+package node
+
+import (
+	"fmt"
+	"sort"
+	"sync"
+	"time"
+
+	"pbftbank/internal/keys"
+	"pbftbank/internal/msg"
+	"pbftbank/internal/transport"
+)
+
+// Status is the per-sequence-number progress label reported by PrintStatus.
+type Status int
+
+// The status labels required by the assignment.
+const (
+	StatusNone Status = iota // X
+	StatusPP                 // pre-prepared
+	StatusP                  // prepared
+	StatusC                  // committed
+	StatusE                  // executed
+)
+
+// String renders the label.
+func (s Status) String() string {
+	switch s {
+	case StatusPP:
+		return "PP"
+	case StatusP:
+		return "P"
+	case StatusC:
+		return "C"
+	case StatusE:
+		return "E"
+	}
+	return "X"
+}
+
+const (
+	startingBalance = 10
+	maxEvents       = 4000
+	maxTimeout      = 8 * time.Second
+)
+
+// instance is the replica's log entry for one sequence number.
+type instance struct {
+	seq      int
+	view     int
+	digest   string
+	req      *msg.Request
+	prePrep  *msg.PrePrepare
+	prepares map[string]*msg.Prepare
+	commits  map[string]*msg.Commit
+	proof    []*msg.Prepare // the 2f+1 prepares that made this replica prepared
+	status   Status
+
+	sentPrepare bool
+	sentCommit  bool
+	certSent    bool
+	ccertSent   bool
+	crashNoted  bool
+}
+
+type execResult struct {
+	client    string
+	timestamp int64
+	result    string
+	balance   int
+}
+
+type pendingReq struct {
+	req  *msg.Request
+	seen time.Time
+}
+
+// Node is one replica.
+type Node struct {
+	mu      sync.Mutex
+	id      string
+	peers   []string
+	tr      transport.Transport
+	verbose bool
+
+	// Per-set configuration.
+	setNumber int
+	alive     bool
+	byz       msg.AttackSpec
+	baseTO    time.Duration
+	delay     time.Duration
+	epoch     int
+
+	// Protocol state.
+	view       int
+	seqCounter int
+	assigned   map[string]int // digest -> seq, for the current view (leader only)
+	log        map[int]*instance
+	lastExec   int
+	balances   map[string]int
+	applied    map[string]execResult // request digest -> execution result
+	lastTS     map[string]int64
+
+	pending      map[string]*pendingReq
+	pendingOrder []string
+
+	// View change state.
+	viewChanging bool
+	vcTarget     int
+	vcMsgs       map[int]map[string]*msg.ViewChange
+	newViewSent  map[int]bool
+	newViews     []*msg.NewView
+	vcRounds     []int
+	consecutive  int
+
+	timer    *time.Timer
+	timerGen int
+
+	stats  msg.NodeStats
+	events []string
+}
+
+// New creates a replica bound to the given transport. The replica starts
+// flushed: not alive, view 1, everyone holding ten units.
+func New(id string, tr transport.Transport, verbose bool) *Node {
+	n := &Node{
+		id:      id,
+		peers:   msg.NodeIDs(),
+		tr:      tr,
+		verbose: verbose,
+		baseTO:  1200 * time.Millisecond,
+		delay:   150 * time.Millisecond,
+	}
+	n.resetLocked()
+	tr.SetHandler(n.Deliver)
+	return n
+}
+
+// ID returns the replica identity.
+func (n *Node) ID() string { return n.id }
+
+// ---------------------------------------------------------------------------
+// Set lifecycle
+// ---------------------------------------------------------------------------
+
+func (n *Node) resetLocked() {
+	n.epoch++
+	n.stopTimerLocked()
+	n.view = 1
+	n.seqCounter = 0
+	n.assigned = map[string]int{}
+	n.log = map[int]*instance{}
+	n.lastExec = 0
+	n.balances = map[string]int{}
+	for _, c := range msg.ClientIDs() {
+		n.balances[c] = startingBalance
+	}
+	n.applied = map[string]execResult{}
+	n.lastTS = map[string]int64{}
+	n.pending = map[string]*pendingReq{}
+	n.pendingOrder = nil
+	n.viewChanging = false
+	n.vcTarget = 0
+	n.vcMsgs = map[int]map[string]*msg.ViewChange{}
+	n.newViewSent = map[int]bool{}
+	n.newViews = nil
+	n.vcRounds = nil
+	n.consecutive = 0
+	n.stats = msg.NodeStats{}
+	n.events = nil
+	n.alive = false
+	n.byz = msg.AttackSpec{}
+}
+
+// Control handles one administrative request from the driver.
+func (n *Node) Control(req msg.ControlReq) msg.ControlResp {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	resp := msg.ControlResp{Node: n.id}
+	switch req.Op {
+	case msg.OpFlush:
+		n.resetLocked()
+		n.setNumber = req.Cfg.SetNumber
+		n.alive = req.Cfg.Alive
+		n.byz = req.Cfg.Attacks
+		if req.Cfg.ReplicaTimeoutMs > 0 {
+			n.baseTO = time.Duration(req.Cfg.ReplicaTimeoutMs) * time.Millisecond
+		}
+		if req.Cfg.DelayMs > 0 {
+			n.delay = time.Duration(req.Cfg.DelayMs) * time.Millisecond
+		}
+		n.verbose = req.Cfg.Verbose
+	case msg.OpQuiesce:
+		// Stop making progress but keep the state for the print functions.
+		n.alive = false
+		n.stopTimerLocked()
+	case msg.OpShutdown:
+		n.alive = false
+		n.stopTimerLocked()
+	case msg.OpPrintDB:
+	case msg.OpPrintStatus:
+		if inst, ok := n.log[req.Seq]; ok {
+			resp.Status = inst.status.String()
+		} else {
+			resp.Status = StatusNone.String()
+		}
+	case msg.OpPrintLog:
+		resp.Lines = n.logLinesLocked()
+	case msg.OpPrintView:
+		resp.NewViews = n.newViewDumpsLocked()
+		resp.Lines = n.viewChangeRoundLinesLocked()
+	}
+	resp.View = n.view
+	resp.Alive = n.alive
+	resp.Stats = n.stats
+	resp.Clients = msg.ClientIDs()
+	for _, c := range resp.Clients {
+		resp.Balances = append(resp.Balances, n.balances[c])
+	}
+	seqs := make([]int, 0, len(n.log))
+	for s := range n.log {
+		seqs = append(seqs, s)
+	}
+	sort.Ints(seqs)
+	resp.Seqs = seqs
+	return resp
+}
+
+// ---------------------------------------------------------------------------
+// Sending
+// ---------------------------------------------------------------------------
+
+// sign returns the signature for m, corrupting it if the invalid-signature
+// attack is configured.
+func (n *Node) sign(m msg.Signable) []byte {
+	sig := keys.SignAs(n.id, m)
+	if n.byz.Sign {
+		return keys.Corrupt(sig)
+	}
+	return sig
+}
+
+func (n *Node) isLeader() bool { return msg.LeaderOf(n.view) == n.id }
+
+// send delivers env to one endpoint, applying the in-dark and timing attacks.
+func (n *Node) send(to string, env *msg.Envelope) {
+	if !n.alive {
+		return
+	}
+	if to == n.id {
+		return
+	}
+	if n.byz.IsDark(to) {
+		n.stats.DarkDrops++
+		return
+	}
+	if n.byz.Time && n.isLeader() && n.delay > 0 {
+		epoch := n.epoch
+		d := n.delay
+		go func() {
+			time.Sleep(d)
+			n.mu.Lock()
+			ok := n.epoch == epoch && n.alive
+			n.mu.Unlock()
+			if ok {
+				n.tr.Send(to, env)
+			}
+		}()
+		return
+	}
+	n.tr.Send(to, env)
+}
+
+// broadcast sends env to every replica except this one.
+func (n *Node) broadcast(env *msg.Envelope) {
+	for _, p := range n.peers {
+		if p == n.id {
+			continue
+		}
+		n.send(p, env)
+	}
+}
+
+func (n *Node) event(format string, a ...any) {
+	line := fmt.Sprintf(format, a...)
+	if len(n.events) < maxEvents {
+		n.events = append(n.events, line)
+	}
+	if n.verbose {
+		fmt.Printf("[%s v%d] %s\n", n.id, n.view, line)
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Delivery
+// ---------------------------------------------------------------------------
+
+// Deliver is the transport callback for one inbound envelope.
+func (n *Node) Deliver(env *msg.Envelope) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if !n.alive {
+		return
+	}
+	switch env.Kind {
+	case msg.KindRequest:
+		n.handleRequest(env.Request)
+	case msg.KindReadRequest:
+		n.handleReadRequest(env.Request)
+	case msg.KindPrePrepare:
+		n.handlePrePrepare(env.PrePrepare)
+	case msg.KindPrepare:
+		n.handlePrepare(env.Prepare)
+	case msg.KindPrepareCert:
+		n.handlePrepareCert(env.PrepareCert)
+	case msg.KindCommit:
+		n.handleCommit(env.Commit)
+	case msg.KindCommitCert:
+		n.handleCommitCert(env.CommitCert)
+	case msg.KindViewChange:
+		n.handleViewChange(env.ViewChange)
+	case msg.KindNewView:
+		n.handleNewView(env.NewView)
+	}
+}
+
+func (n *Node) badSig(what string) {
+	n.stats.InvalidSigs++
+	n.event("dropped %s: invalid signature", what)
+}
+
+// ---------------------------------------------------------------------------
+// Client requests
+// ---------------------------------------------------------------------------
+
+func (n *Node) handleRequest(req *msg.Request) {
+	if req == nil {
+		return
+	}
+	if !keys.Verify(req, req.Sig) {
+		n.badSig("REQUEST")
+		return
+	}
+	d := req.Digest()
+	// Exactly once: a request that has already been executed is never
+	// executed again; the stored reply is resent.
+	if res, ok := n.applied[d]; ok {
+		n.sendReply(res, false)
+		return
+	}
+	if ts, ok := n.lastTS[req.Client]; ok && req.Timestamp < ts {
+		return
+	}
+	n.addPending(req)
+	if n.viewChanging {
+		return
+	}
+	if n.isLeader() {
+		n.leaderAssign(req)
+		return
+	}
+	// A backup simply forwards the request to the current leader.
+	n.send(msg.LeaderOf(n.view), &msg.Envelope{Kind: msg.KindRequest, From: n.id, Request: req})
+}
+
+func (n *Node) handleReadRequest(req *msg.Request) {
+	if req == nil || req.Type != msg.OpRead {
+		return
+	}
+	if !keys.Verify(req, req.Sig) {
+		n.badSig("READ-REQUEST")
+		return
+	}
+	if n.byz.Crash {
+		// A crashed replica does not answer read-only requests.
+		n.event("crash attack: suppressed read-only reply to %s", req.Client)
+		return
+	}
+	res := execResult{
+		client:    req.Client,
+		timestamp: req.Timestamp,
+		result:    "SUCCESS",
+		balance:   n.balances[req.Sender],
+	}
+	n.sendReply(res, true)
+}
+
+func (n *Node) sendReply(res execResult, readOnly bool) {
+	r := &msg.Reply{
+		View:      n.view,
+		Timestamp: res.timestamp,
+		Client:    res.client,
+		From:      n.id,
+		Result:    res.result,
+		Balance:   res.balance,
+		ReadOnly:  readOnly,
+	}
+	r.Sig = n.sign(r)
+	n.send(msg.ClientEndpoint, &msg.Envelope{Kind: msg.KindReply, From: n.id, Reply: r})
+}
+
+func (n *Node) addPending(req *msg.Request) {
+	d := req.Digest()
+	if _, ok := n.applied[d]; ok {
+		return
+	}
+	if _, ok := n.pending[d]; ok {
+		return
+	}
+	n.pending[d] = &pendingReq{req: req, seen: time.Now()}
+	n.pendingOrder = append(n.pendingOrder, d)
+	n.armTimerLocked()
+}
+
+func (n *Node) removePending(d string) {
+	if _, ok := n.pending[d]; !ok {
+		return
+	}
+	delete(n.pending, d)
+	for i, x := range n.pendingOrder {
+		if x == d {
+			n.pendingOrder = append(n.pendingOrder[:i], n.pendingOrder[i+1:]...)
+			break
+		}
+	}
+	if len(n.pending) == 0 && !n.viewChanging {
+		n.stopTimerLocked()
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Pre-prepare
+// ---------------------------------------------------------------------------
+
+func (n *Node) nextSeq() int {
+	n.seqCounter++
+	return n.seqCounter
+}
+
+func (n *Node) makePrePrepare(view, seq int, req *msg.Request) *msg.PrePrepare {
+	pp := &msg.PrePrepare{View: view, Seq: seq, Digest: req.Digest(), Req: req, From: n.id}
+	pp.Sig = n.sign(pp)
+	return pp
+}
+
+// leaderAssign orders one request. Under the equivocation attack the leader
+// assigns two consecutive sequence numbers to the same request and sends them
+// to disjoint subsets of the backups.
+func (n *Node) leaderAssign(req *msg.Request) {
+	d := req.Digest()
+	if _, ok := n.assigned[d]; ok {
+		return
+	}
+	if _, ok := n.applied[d]; ok {
+		return
+	}
+	if len(n.byz.Equiv) > 0 {
+		lowSeq := n.nextSeq()
+		highSeq := n.nextSeq()
+		n.assigned[d] = highSeq
+		low := n.makePrePrepare(n.view, lowSeq, req)
+		high := n.makePrePrepare(n.view, highSeq, req)
+		// The leader keeps both instances so that it still collects prepares
+		// for whichever subset reaches a quorum.
+		n.adoptOwnPrePrepare(low)
+		n.adoptOwnPrePrepare(high)
+		for _, p := range n.peers {
+			if p == n.id {
+				continue
+			}
+			pp := high
+			if n.byz.IsEquivTarget(p) {
+				pp = low
+			}
+			n.send(p, &msg.Envelope{Kind: msg.KindPrePrepare, From: n.id, PrePrepare: pp})
+		}
+		n.stats.PrePreparesSent += 2
+		n.event("equivocation attack: %s assigned seq %d to %v and seq %d to everyone else",
+			req.String(), lowSeq, n.byz.Equiv, highSeq)
+		return
+	}
+	seq := n.nextSeq()
+	n.assigned[d] = seq
+	pp := n.makePrePrepare(n.view, seq, req)
+	n.adoptOwnPrePrepare(pp)
+	n.broadcast(&msg.Envelope{Kind: msg.KindPrePrepare, From: n.id, PrePrepare: pp})
+	n.stats.PrePreparesSent++
+	n.event("PRE-PREPARE seq=%d digest=%s req=%s", seq, msg.Short(pp.Digest), req.String())
+}
+
+// adoptOwnPrePrepare records the leader's own pre-prepare and counts the
+// leader's implicit prepare towards the certificate.
+func (n *Node) adoptOwnPrePrepare(pp *msg.PrePrepare) {
+	inst := n.instanceFor(pp)
+	if inst == nil {
+		return
+	}
+	if inst.status < StatusPP {
+		inst.status = StatusPP
+	}
+	pr := &msg.Prepare{View: pp.View, Seq: pp.Seq, Digest: pp.Digest, From: n.id}
+	pr.Sig = keys.SignAs(n.id, pr) // the leader's own vote is always well formed locally
+	if n.byz.Sign {
+		pr.Sig = keys.Corrupt(pr.Sig)
+	}
+	inst.prepares[n.id] = pr
+	inst.sentPrepare = true
+	n.checkPrepareCert(inst)
+}
+
+// instanceFor returns the log entry for pp, creating or re-basing it when the
+// pre-prepare belongs to a newer view.
+func (n *Node) instanceFor(pp *msg.PrePrepare) *instance {
+	inst, ok := n.log[pp.Seq]
+	if !ok {
+		inst = &instance{
+			seq:      pp.Seq,
+			view:     pp.View,
+			digest:   pp.Digest,
+			req:      pp.Req,
+			prePrep:  pp,
+			prepares: map[string]*msg.Prepare{},
+			commits:  map[string]*msg.Commit{},
+			status:   StatusPP,
+		}
+		n.log[pp.Seq] = inst
+		return inst
+	}
+	if pp.View > inst.view {
+		// A new view re-proposes this slot. Keep the executed flag but start
+		// the vote collection over.
+		inst.view = pp.View
+		inst.digest = pp.Digest
+		inst.req = pp.Req
+		inst.prePrep = pp
+		inst.prepares = map[string]*msg.Prepare{}
+		inst.commits = map[string]*msg.Commit{}
+		inst.sentPrepare = false
+		inst.sentCommit = false
+		inst.certSent = false
+		inst.ccertSent = false
+		if inst.status != StatusE {
+			inst.status = StatusPP
+		}
+		return inst
+	}
+	if pp.View == inst.view && pp.Digest != inst.digest {
+		n.stats.Rejected++
+		n.event("rejected PRE-PREPARE seq=%d: view %d already holds digest %s",
+			pp.Seq, inst.view, msg.Short(inst.digest))
+		return nil
+	}
+	return inst
+}
+
+func (n *Node) validPrePrepare(pp *msg.PrePrepare) bool {
+	if pp == nil || pp.Req == nil {
+		return false
+	}
+	if pp.From != msg.LeaderOf(pp.View) {
+		n.stats.Rejected++
+		n.event("rejected PRE-PREPARE seq=%d: %s is not the leader of view %d", pp.Seq, pp.From, pp.View)
+		return false
+	}
+	if !keys.Verify(pp, pp.Sig) {
+		n.badSig("PRE-PREPARE")
+		return false
+	}
+	if pp.Req.Type != msg.OpNoOp {
+		if !keys.Verify(pp.Req, pp.Req.Sig) {
+			n.badSig("PRE-PREPARE request")
+			return false
+		}
+	}
+	if pp.Req.Digest() != pp.Digest {
+		n.stats.Rejected++
+		n.event("rejected PRE-PREPARE seq=%d: digest mismatch", pp.Seq)
+		return false
+	}
+	return true
+}
+
+func (n *Node) handlePrePrepare(pp *msg.PrePrepare) {
+	if !n.validPrePrepare(pp) {
+		return
+	}
+	if n.viewChanging || pp.View != n.view {
+		return
+	}
+	inst := n.instanceFor(pp)
+	if inst == nil {
+		return
+	}
+	if pp.Req.Type != msg.OpNoOp {
+		n.addPending(pp.Req)
+	}
+	n.event("PP seq=%d digest=%s req=%s", pp.Seq, msg.Short(pp.Digest), pp.Req.String())
+	n.sendPrepare(inst)
+}
+
+func (n *Node) sendPrepare(inst *instance) {
+	if inst.sentPrepare {
+		return
+	}
+	if n.byz.Crash {
+		// A crashed replica logs the pre-prepare but never votes.
+		n.event("crash attack: withheld PREPARE for seq=%d", inst.seq)
+		return
+	}
+	pr := &msg.Prepare{View: inst.view, Seq: inst.seq, Digest: inst.digest, From: n.id}
+	pr.Sig = n.sign(pr)
+	inst.sentPrepare = true
+	n.send(msg.LeaderOf(inst.view), &msg.Envelope{Kind: msg.KindPrepare, From: n.id, Prepare: pr})
+}
+
+// ---------------------------------------------------------------------------
+// Prepare and the prepare certificate
+// ---------------------------------------------------------------------------
+
+func (n *Node) handlePrepare(pr *msg.Prepare) {
+	if pr == nil {
+		return
+	}
+	if !keys.Verify(pr, pr.Sig) {
+		n.badSig("PREPARE")
+		return
+	}
+	if n.viewChanging || pr.View != n.view || !n.isLeader() {
+		return
+	}
+	inst, ok := n.log[pr.Seq]
+	if !ok || inst.view != pr.View || inst.digest != pr.Digest {
+		n.stats.Rejected++
+		return
+	}
+	inst.prepares[pr.From] = pr
+	n.checkPrepareCert(inst)
+}
+
+func (n *Node) checkPrepareCert(inst *instance) {
+	if !n.isLeader() || inst.certSent || inst.view != n.view {
+		return
+	}
+	if len(inst.prepares) < msg.Quorum {
+		return
+	}
+	if n.byz.Crash {
+		// The crashed leader meets the requirement but never announces it and
+		// never becomes prepared itself.
+		if !inst.crashNoted {
+			inst.crashNoted = true
+			n.event("crash attack: withheld PREPARE-CERTIFICATE for seq=%d (%d prepares logged)",
+				inst.seq, len(inst.prepares))
+		}
+		return
+	}
+	prepares := quorumOf(inst.prepares)
+	cert := &msg.PrepareCert{
+		View:     inst.view,
+		Seq:      inst.seq,
+		Digest:   inst.digest,
+		PrePrep:  inst.prePrep,
+		Prepares: prepares,
+		From:     n.id,
+	}
+	cert.Sig = n.sign(cert)
+	inst.certSent = true
+	n.broadcast(&msg.Envelope{Kind: msg.KindPrepareCert, From: n.id, PrepareCert: cert})
+	n.applyPrepared(inst, prepares)
+}
+
+func quorumOf(m map[string]*msg.Prepare) []*msg.Prepare {
+	ids := make([]string, 0, len(m))
+	for id := range m {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	out := make([]*msg.Prepare, 0, msg.Quorum)
+	for _, id := range ids {
+		out = append(out, m[id])
+		if len(out) == msg.Quorum {
+			break
+		}
+	}
+	return out
+}
+
+// applyPrepared moves the instance to prepared and votes commit.
+func (n *Node) applyPrepared(inst *instance, proof []*msg.Prepare) {
+	if n.byz.Crash {
+		n.event("crash attack: did not become prepared for seq=%d", inst.seq)
+		return
+	}
+	inst.proof = proof
+	if inst.status < StatusP {
+		inst.status = StatusP
+	}
+	if inst.sentCommit {
+		return
+	}
+	cm := &msg.Commit{View: inst.view, Seq: inst.seq, Digest: inst.digest, From: n.id}
+	cm.Sig = n.sign(cm)
+	inst.sentCommit = true
+	n.send(msg.LeaderOf(inst.view), &msg.Envelope{Kind: msg.KindCommit, From: n.id, Commit: cm})
+	// The collector counts its own commit locally.
+	if n.isLeader() {
+		inst.commits[n.id] = cm
+		n.checkCommitCert(inst)
+	}
+}
+
+func (n *Node) handlePrepareCert(cert *msg.PrepareCert) {
+	if cert == nil {
+		return
+	}
+	if cert.From != msg.LeaderOf(cert.View) {
+		n.stats.Rejected++
+		return
+	}
+	if !keys.Verify(cert, cert.Sig) {
+		n.badSig("PREPARE-CERT")
+		return
+	}
+	if n.viewChanging || cert.View != n.view {
+		return
+	}
+	if !n.validPrepareProof(cert.View, cert.Seq, cert.Digest, cert.Prepares) {
+		return
+	}
+	inst, ok := n.log[cert.Seq]
+	if !ok || inst.view != cert.View || inst.digest != cert.Digest {
+		// The replica missed the pre-prepare; adopt it from the certificate.
+		if cert.PrePrep == nil || !n.validPrePrepare(cert.PrePrep) || cert.PrePrep.Digest != cert.Digest {
+			n.stats.Rejected++
+			return
+		}
+		inst = n.instanceFor(cert.PrePrep)
+		if inst == nil {
+			return
+		}
+		if cert.PrePrep.Req.Type != msg.OpNoOp {
+			n.addPending(cert.PrePrep.Req)
+		}
+		n.event("adopted PRE-PREPARE seq=%d from certificate", cert.Seq)
+		n.sendPrepare(inst)
+	}
+	n.applyPrepared(inst, cert.Prepares)
+}
+
+// validPrepareProof checks that the prepares form a genuine quorum.
+func (n *Node) validPrepareProof(view, seq int, digest string, prepares []*msg.Prepare) bool {
+	if len(prepares) < msg.Quorum {
+		n.stats.Rejected++
+		n.event("rejected certificate seq=%d: only %d prepares", seq, len(prepares))
+		return false
+	}
+	seen := map[string]bool{}
+	for _, pr := range prepares {
+		if pr == nil || pr.View != view || pr.Seq != seq || pr.Digest != digest {
+			n.stats.Rejected++
+			return false
+		}
+		if seen[pr.From] {
+			n.stats.Rejected++
+			return false
+		}
+		if !keys.Verify(pr, pr.Sig) {
+			n.badSig("PREPARE inside certificate")
+			return false
+		}
+		seen[pr.From] = true
+	}
+	return true
+}
+
+// ---------------------------------------------------------------------------
+// Commit and the commit certificate
+// ---------------------------------------------------------------------------
+
+func (n *Node) handleCommit(cm *msg.Commit) {
+	if cm == nil {
+		return
+	}
+	if !keys.Verify(cm, cm.Sig) {
+		n.badSig("COMMIT")
+		return
+	}
+	if n.viewChanging || cm.View != n.view || !n.isLeader() {
+		return
+	}
+	inst, ok := n.log[cm.Seq]
+	if !ok || inst.view != cm.View || inst.digest != cm.Digest {
+		n.stats.Rejected++
+		return
+	}
+	inst.commits[cm.From] = cm
+	n.checkCommitCert(inst)
+}
+
+func (n *Node) checkCommitCert(inst *instance) {
+	if !n.isLeader() || inst.ccertSent || inst.view != n.view || n.byz.Crash {
+		return
+	}
+	if len(inst.commits) < msg.Quorum {
+		return
+	}
+	ids := make([]string, 0, len(inst.commits))
+	for id := range inst.commits {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	commits := make([]*msg.Commit, 0, msg.Quorum)
+	for _, id := range ids {
+		commits = append(commits, inst.commits[id])
+		if len(commits) == msg.Quorum {
+			break
+		}
+	}
+	cert := &msg.CommitCert{
+		View:    inst.view,
+		Seq:     inst.seq,
+		Digest:  inst.digest,
+		Commits: commits,
+		From:    n.id,
+	}
+	cert.Sig = n.sign(cert)
+	inst.ccertSent = true
+	n.broadcast(&msg.Envelope{Kind: msg.KindCommitCert, From: n.id, CommitCert: cert})
+	n.applyCommitted(inst)
+}
+
+func (n *Node) handleCommitCert(cert *msg.CommitCert) {
+	if cert == nil {
+		return
+	}
+	if cert.From != msg.LeaderOf(cert.View) {
+		n.stats.Rejected++
+		return
+	}
+	if !keys.Verify(cert, cert.Sig) {
+		n.badSig("COMMIT-CERT")
+		return
+	}
+	if n.viewChanging || cert.View != n.view {
+		return
+	}
+	if len(cert.Commits) < msg.Quorum {
+		n.stats.Rejected++
+		return
+	}
+	seen := map[string]bool{}
+	for _, cm := range cert.Commits {
+		if cm == nil || cm.View != cert.View || cm.Seq != cert.Seq || cm.Digest != cert.Digest || seen[cm.From] {
+			n.stats.Rejected++
+			return
+		}
+		if !keys.Verify(cm, cm.Sig) {
+			n.badSig("COMMIT inside certificate")
+			return
+		}
+		seen[cm.From] = true
+	}
+	inst, ok := n.log[cert.Seq]
+	if !ok || inst.view != cert.View || inst.digest != cert.Digest {
+		n.stats.Rejected++
+		return
+	}
+	n.applyCommitted(inst)
+}
+
+func (n *Node) applyCommitted(inst *instance) {
+	if n.byz.Crash {
+		return
+	}
+	if inst.status < StatusC {
+		inst.status = StatusC
+	}
+	n.tryExecute()
+}
+
+// ---------------------------------------------------------------------------
+// Execution
+// ---------------------------------------------------------------------------
+
+// tryExecute runs every committed instance whose predecessors have all run.
+func (n *Node) tryExecute() {
+	for {
+		inst, ok := n.log[n.lastExec+1]
+		if !ok || inst.status < StatusC {
+			return
+		}
+		n.lastExec++
+		n.execute(inst)
+	}
+}
+
+func (n *Node) execute(inst *instance) {
+	inst.status = StatusE
+	req := inst.req
+	if req == nil || req.Type == msg.OpNoOp {
+		n.event("executed seq=%d no-op", inst.seq)
+		return
+	}
+	d := inst.digest
+	if res, ok := n.applied[d]; ok {
+		// Exactly once: the same request landed at a second sequence number.
+		n.event("seq=%d is a duplicate of an executed request; not re-executed", inst.seq)
+		n.removePending(d)
+		n.sendReply(res, false)
+		return
+	}
+	if ts, ok := n.lastTS[req.Client]; ok && req.Timestamp < ts {
+		n.event("seq=%d carries a stale timestamp for %s; not executed", inst.seq, req.Client)
+		return
+	}
+	res := execResult{client: req.Client, timestamp: req.Timestamp}
+	switch req.Type {
+	case msg.OpTransfer:
+		if n.balances[req.Sender] >= req.Amount && req.Amount >= 0 {
+			n.balances[req.Sender] -= req.Amount
+			n.balances[req.Receiver] += req.Amount
+			res.result = "SUCCESS"
+		} else {
+			res.result = "FAILED (insufficient balance)"
+		}
+		res.balance = n.balances[req.Sender]
+	case msg.OpRead:
+		res.result = "SUCCESS"
+		res.balance = n.balances[req.Sender]
+	}
+	n.applied[d] = res
+	n.lastTS[req.Client] = req.Timestamp
+	n.stats.Executed++
+	n.event("executed seq=%d %s -> %s balance(%s)=%d", inst.seq, req.String(), res.result, req.Sender, res.balance)
+	n.removePending(d)
+	n.sendReply(res, false)
+}
+
+// ---------------------------------------------------------------------------
+// View change
+// ---------------------------------------------------------------------------
+
+func (n *Node) armTimerLocked() {
+	if n.timer != nil || n.byz.Crash || !n.alive {
+		return
+	}
+	if len(n.pending) == 0 && !n.viewChanging {
+		return
+	}
+	n.timerGen++
+	gen := n.timerGen
+	epoch := n.epoch
+	shift := n.consecutive
+	if shift > 3 {
+		shift = 3
+	}
+	d := n.baseTO << uint(shift)
+	if d > maxTimeout {
+		d = maxTimeout
+	}
+	n.timer = time.AfterFunc(d, func() { n.onTimeout(epoch, gen) })
+}
+
+func (n *Node) stopTimerLocked() {
+	if n.timer != nil {
+		n.timer.Stop()
+		n.timer = nil
+	}
+	n.timerGen++
+}
+
+func (n *Node) onTimeout(epoch, gen int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.epoch != epoch || n.timerGen != gen || !n.alive {
+		return
+	}
+	n.timer = nil
+	target := n.view + 1
+	if n.viewChanging && n.vcTarget >= target {
+		target = n.vcTarget + 1
+	}
+	if len(n.pending) == 0 && !n.viewChanging {
+		return
+	}
+	n.event("timer expired with %d pending request(s); moving towards view %d", len(n.pending), target)
+	n.beginViewChange(target)
+}
+
+// preparedSetLocked collects the P set carried by a view-change message.
+func (n *Node) preparedSetLocked() []*msg.Prepared {
+	seqs := make([]int, 0, len(n.log))
+	for s := range n.log {
+		seqs = append(seqs, s)
+	}
+	sort.Ints(seqs)
+	var out []*msg.Prepared
+	for _, s := range seqs {
+		inst := n.log[s]
+		if inst.status < StatusP || len(inst.proof) < msg.Quorum || inst.prePrep == nil {
+			continue
+		}
+		out = append(out, &msg.Prepared{
+			Seq:      inst.seq,
+			View:     inst.view,
+			Digest:   inst.digest,
+			PrePrep:  inst.prePrep,
+			Prepares: inst.proof,
+		})
+	}
+	return out
+}
+
+func (n *Node) beginViewChange(target int) {
+	if n.byz.Crash {
+		// A crashed replica does nothing that would advance the protocol.
+		return
+	}
+	if target <= n.view || target <= n.vcTarget {
+		return
+	}
+	n.vcTarget = target
+	n.viewChanging = true
+	n.consecutive++
+	n.vcRounds = append(n.vcRounds, target)
+	vc := &msg.ViewChange{NewView: target, MinS: 0, P: n.preparedSetLocked(), From: n.id}
+	vc.Sig = n.sign(vc)
+	n.stats.ViewChangesSent++
+	n.event("VIEW-CHANGE to view %d with %d prepared certificate(s)", target, len(vc.P))
+	n.broadcast(&msg.Envelope{Kind: msg.KindViewChange, From: n.id, ViewChange: vc})
+	n.recordViewChange(vc)
+	n.stopTimerLocked()
+	n.armTimerLocked()
+	n.maybeSendNewView(target)
+}
+
+func (n *Node) recordViewChange(vc *msg.ViewChange) {
+	m, ok := n.vcMsgs[vc.NewView]
+	if !ok {
+		m = map[string]*msg.ViewChange{}
+		n.vcMsgs[vc.NewView] = m
+	}
+	m[vc.From] = vc
+}
+
+func (n *Node) validViewChange(vc *msg.ViewChange) bool {
+	if vc == nil {
+		return false
+	}
+	if !keys.Verify(vc, vc.Sig) {
+		n.badSig("VIEW-CHANGE")
+		return false
+	}
+	for _, p := range vc.P {
+		if p == nil || p.PrePrep == nil {
+			n.stats.Rejected++
+			return false
+		}
+		if p.PrePrep.Seq != p.Seq || p.PrePrep.Digest != p.Digest || p.PrePrep.View != p.View {
+			n.stats.Rejected++
+			return false
+		}
+		if !n.validPrePrepare(p.PrePrep) {
+			return false
+		}
+		if !n.validPrepareProof(p.View, p.Seq, p.Digest, p.Prepares) {
+			return false
+		}
+	}
+	return true
+}
+
+func (n *Node) handleViewChange(vc *msg.ViewChange) {
+	if !n.validViewChange(vc) {
+		return
+	}
+	if vc.NewView <= n.view {
+		return
+	}
+	n.recordViewChange(vc)
+	n.event("received VIEW-CHANGE for view %d from %s", vc.NewView, vc.From)
+
+	// PBFT liveness rule: on f+1 view-change messages for views above our own,
+	// join the smallest of them even if our own timer has not expired.
+	if !n.byz.Crash {
+		best := 0
+		for v, m := range n.vcMsgs {
+			if v <= n.view || v <= n.vcTarget {
+				continue
+			}
+			if len(m) >= msg.WeakQuorum && (best == 0 || v < best) {
+				best = v
+			}
+		}
+		if best != 0 {
+			n.event("f+1 view-change messages seen for view %d; joining", best)
+			n.beginViewChange(best)
+		}
+	}
+	n.maybeSendNewView(vc.NewView)
+}
+
+func (n *Node) maybeSendNewView(view int) {
+	if msg.LeaderOf(view) != n.id || n.newViewSent[view] || view <= n.view {
+		return
+	}
+	if len(n.vcMsgs[view]) < msg.Quorum {
+		return
+	}
+	if n.byz.Crash {
+		n.event("crash attack: withheld NEW-VIEW for view %d (%d view-change messages logged)",
+			view, len(n.vcMsgs[view]))
+		n.newViewSent[view] = true
+		return
+	}
+	froms := make([]string, 0, len(n.vcMsgs[view]))
+	for id := range n.vcMsgs[view] {
+		froms = append(froms, id)
+	}
+	sort.Strings(froms)
+	if len(froms) > msg.Quorum {
+		froms = froms[:msg.Quorum]
+	}
+	// Always include our own view-change message if we have one.
+	if _, ok := n.vcMsgs[view][n.id]; ok {
+		has := false
+		for _, f := range froms {
+			if f == n.id {
+				has = true
+			}
+		}
+		if !has {
+			froms[len(froms)-1] = n.id
+		}
+	}
+	V := make([]*msg.ViewChange, 0, len(froms))
+	for _, f := range froms {
+		V = append(V, n.vcMsgs[view][f])
+	}
+	O := buildO(view, V, n.id, n.sign)
+	nv := &msg.NewView{View: view, V: V, O: O, From: n.id}
+	nv.Sig = n.sign(nv)
+	n.newViewSent[view] = true
+	n.stats.NewViewsSent++
+	n.event("NEW-VIEW %d with %d view-change message(s) and %d pre-prepare(s)", view, len(V), len(O))
+	n.broadcast(&msg.Envelope{Kind: msg.KindNewView, From: n.id, NewView: nv})
+	n.enterNewView(nv)
+}
+
+// buildO reconstructs the O set of a new-view message: for every sequence
+// number from 1 to the highest prepared one, the request from the P-set entry
+// with the highest view, or a no-op when nothing was prepared there.
+func buildO(view int, V []*msg.ViewChange, from string, sign func(msg.Signable) []byte) []*msg.PrePrepare {
+	best := map[int]*msg.Prepared{}
+	maxS := 0
+	for _, vc := range V {
+		for _, p := range vc.P {
+			if p.Seq > maxS {
+				maxS = p.Seq
+			}
+			cur, ok := best[p.Seq]
+			if !ok || p.View > cur.View {
+				best[p.Seq] = p
+			}
+		}
+	}
+	var O []*msg.PrePrepare
+	for s := 1; s <= maxS; s++ {
+		var pp *msg.PrePrepare
+		if p, ok := best[s]; ok {
+			pp = &msg.PrePrepare{View: view, Seq: s, Digest: p.Digest, Req: p.PrePrep.Req, From: from}
+		} else {
+			noop := msg.NoOpRequest()
+			pp = &msg.PrePrepare{View: view, Seq: s, Digest: noop.Digest(), Req: noop, From: from}
+		}
+		pp.Sig = sign(pp)
+		O = append(O, pp)
+	}
+	return O
+}
+
+func (n *Node) handleNewView(nv *msg.NewView) {
+	if nv == nil {
+		return
+	}
+	if nv.From != msg.LeaderOf(nv.View) {
+		n.stats.Rejected++
+		return
+	}
+	if !keys.Verify(nv, nv.Sig) {
+		n.badSig("NEW-VIEW")
+		return
+	}
+	if nv.View <= n.view {
+		return
+	}
+	if len(nv.V) < msg.Quorum {
+		n.stats.Rejected++
+		n.event("rejected NEW-VIEW %d: only %d view-change messages", nv.View, len(nv.V))
+		return
+	}
+	seen := map[string]bool{}
+	for _, vc := range nv.V {
+		if vc == nil || vc.NewView != nv.View || seen[vc.From] {
+			n.stats.Rejected++
+			return
+		}
+		if !n.validViewChange(vc) {
+			return
+		}
+		seen[vc.From] = true
+	}
+	// Re-derive O and compare it with the one the new leader proposed.
+	want := buildO(nv.View, nv.V, nv.From, func(msg.Signable) []byte { return nil })
+	if len(want) != len(nv.O) {
+		n.stats.Rejected++
+		n.event("rejected NEW-VIEW %d: O has %d entries, expected %d", nv.View, len(nv.O), len(want))
+		return
+	}
+	for i := range want {
+		if want[i].Seq != nv.O[i].Seq || want[i].Digest != nv.O[i].Digest {
+			n.stats.Rejected++
+			n.event("rejected NEW-VIEW %d: O entry %d does not match", nv.View, i)
+			return
+		}
+		if !n.validPrePrepare(nv.O[i]) {
+			return
+		}
+	}
+	n.enterNewView(nv)
+}
+
+func (n *Node) enterNewView(nv *msg.NewView) {
+	n.view = nv.View
+	n.viewChanging = false
+	n.vcTarget = 0
+	n.assigned = map[string]int{}
+	n.newViews = append(n.newViews, nv)
+	n.consecutive = 0
+	maxS := 0
+	for _, pp := range nv.O {
+		if pp.Seq > maxS {
+			maxS = pp.Seq
+		}
+	}
+	if maxS > n.seqCounter {
+		n.seqCounter = maxS
+	}
+	n.event("entered view %d (leader %s), replaying %d pre-prepare(s)", nv.View, nv.From, len(nv.O))
+	inO := map[string]bool{}
+	for _, pp := range nv.O {
+		inO[pp.Digest] = true
+		inst := n.instanceFor(pp)
+		if inst == nil {
+			continue
+		}
+		if pp.Req != nil && pp.Req.Type != msg.OpNoOp {
+			n.addPending(pp.Req)
+		}
+		if n.id == nv.From {
+			n.adoptOwnPrePrepare(pp)
+		} else {
+			n.sendPrepare(inst)
+		}
+	}
+	if n.id == nv.From {
+		// The new leader orders whatever it already knows about and that the
+		// O set did not cover.
+		for _, d := range append([]string{}, n.pendingOrder...) {
+			if inO[d] {
+				continue
+			}
+			if p, ok := n.pending[d]; ok {
+				n.leaderAssign(p.req)
+			}
+		}
+	} else {
+		// Help the new leader: forward the requests we are still waiting for.
+		for _, d := range n.pendingOrder {
+			if inO[d] {
+				continue
+			}
+			if p, ok := n.pending[d]; ok {
+				n.send(nv.From, &msg.Envelope{Kind: msg.KindRequest, From: n.id, Request: p.req})
+			}
+		}
+	}
+	n.tryExecute()
+	n.stopTimerLocked()
+	n.armTimerLocked()
+}

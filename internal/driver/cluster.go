@@ -1,0 +1,174 @@
+package driver
+
+import (
+	"fmt"
+	"net/rpc"
+	"os"
+	"os/exec"
+	"strings"
+	"time"
+
+	"pbftbank/internal/msg"
+	"pbftbank/internal/node"
+	"pbftbank/internal/transport"
+)
+
+// Cluster is the set of seven replicas the driver talks to.
+type Cluster interface {
+	// Control sends one administrative request to a replica.
+	Control(id string, req msg.ControlReq) (msg.ControlResp, error)
+	// ClientTransport is the endpoint the client hub uses.
+	ClientTransport() transport.Transport
+	// Close tears the cluster down.
+	Close()
+}
+
+// DefaultAddrs returns the loopback addresses of the seven replicas.
+func DefaultAddrs() map[string]string {
+	m := map[string]string{}
+	for i, id := range msg.NodeIDs() {
+		m[id] = fmt.Sprintf("127.0.0.1:%d", 9101+i)
+	}
+	return m
+}
+
+// ClientAddr is the address the client hub listens on.
+const ClientAddr = "127.0.0.1:9100"
+
+// ---------------------------------------------------------------------------
+// In-process cluster
+// ---------------------------------------------------------------------------
+
+// MemCluster runs the seven replicas as goroutines over an in-process network.
+// The integration tests use it; it exercises exactly the same replica code as
+// the process deployment.
+type MemCluster struct {
+	net    *transport.Network
+	nodes  map[string]*node.Node
+	client transport.Transport
+}
+
+// NewMemCluster builds an in-process cluster.
+func NewMemCluster(verbose bool) *MemCluster {
+	net := transport.NewNetwork()
+	c := &MemCluster{net: net, nodes: map[string]*node.Node{}}
+	for _, id := range msg.NodeIDs() {
+		c.nodes[id] = node.New(id, net.Endpoint(id), verbose)
+	}
+	c.client = net.Endpoint(msg.ClientEndpoint)
+	return c
+}
+
+// Control implements Cluster.
+func (c *MemCluster) Control(id string, req msg.ControlReq) (msg.ControlResp, error) {
+	n, ok := c.nodes[id]
+	if !ok {
+		return msg.ControlResp{}, fmt.Errorf("unknown node %s", id)
+	}
+	return n.Control(req), nil
+}
+
+// ClientTransport implements Cluster.
+func (c *MemCluster) ClientTransport() transport.Transport { return c.client }
+
+// Close implements Cluster.
+func (c *MemCluster) Close() { c.net.Close() }
+
+// ---------------------------------------------------------------------------
+// Process cluster
+// ---------------------------------------------------------------------------
+
+// ProcCluster runs each replica as its own operating system process, which is
+// the deployment the assignment asks for: no shared memory, all communication
+// over TCP.
+type ProcCluster struct {
+	cmds   []*exec.Cmd
+	ctrl   map[string]*rpc.Client
+	client *transport.RPCTransport
+}
+
+// StartProcCluster spawns the seven replica processes and waits until each of
+// them answers on its control port.
+func StartProcCluster(exe string, verbose bool) (*ProcCluster, error) {
+	addrs := DefaultAddrs()
+	peers := map[string]string{}
+	for k, v := range addrs {
+		peers[k] = v
+	}
+	clientTr, err := transport.NewRPC(msg.ClientEndpoint, ClientAddr, peers, nil)
+	if err != nil {
+		return nil, fmt.Errorf("client endpoint on %s: %w", ClientAddr, err)
+	}
+	c := &ProcCluster{ctrl: map[string]*rpc.Client{}, client: clientTr}
+	var peerList []string
+	for _, id := range msg.NodeIDs() {
+		peerList = append(peerList, id+"="+addrs[id])
+	}
+	for _, id := range msg.NodeIDs() {
+		args := []string{"node", "--id", id, "--listen", addrs[id],
+			"--peers", strings.Join(peerList, ","), "--client", ClientAddr}
+		if verbose {
+			args = append(args, "--verbose")
+		}
+		cmd := exec.Command(exe, args...)
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+		if err := cmd.Start(); err != nil {
+			c.Close()
+			return nil, fmt.Errorf("starting %s: %w", id, err)
+		}
+		c.cmds = append(c.cmds, cmd)
+	}
+	deadline := time.Now().Add(20 * time.Second)
+	for _, id := range msg.NodeIDs() {
+		for {
+			cl, err := transport.Dial(addrs[id], 500*time.Millisecond)
+			if err == nil {
+				var resp msg.ControlResp
+				if err := cl.Call("Peer.Control", &msg.ControlReq{Op: msg.OpPrintDB}, &resp); err == nil {
+					c.ctrl[id] = cl
+					break
+				}
+				_ = cl.Close()
+			}
+			if time.Now().After(deadline) {
+				c.Close()
+				return nil, fmt.Errorf("replica %s did not come up on %s", id, addrs[id])
+			}
+			time.Sleep(50 * time.Millisecond)
+		}
+	}
+	return c, nil
+}
+
+// Control implements Cluster.
+func (c *ProcCluster) Control(id string, req msg.ControlReq) (msg.ControlResp, error) {
+	cl, ok := c.ctrl[id]
+	if !ok {
+		return msg.ControlResp{}, fmt.Errorf("no control channel to %s", id)
+	}
+	var resp msg.ControlResp
+	if err := cl.Call("Peer.Control", &req, &resp); err != nil {
+		return msg.ControlResp{}, err
+	}
+	return resp, nil
+}
+
+// ClientTransport implements Cluster.
+func (c *ProcCluster) ClientTransport() transport.Transport { return c.client }
+
+// Close implements Cluster.
+func (c *ProcCluster) Close() {
+	for _, cl := range c.ctrl {
+		_ = cl.Close()
+	}
+	for _, cmd := range c.cmds {
+		if cmd.Process != nil {
+			_ = cmd.Process.Kill()
+			_, _ = cmd.Process.Wait()
+		}
+	}
+	if c.client != nil {
+		c.client.Close()
+	}
+}

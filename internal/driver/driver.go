@@ -1,0 +1,569 @@
+// Package driver runs the CSV test files: it configures the replicas for each
+// set, drives the ten clients, and implements the PrintLog / PrintDB /
+// PrintStatus / PrintView inspection commands.
+package driver
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"sort"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"pbftbank/internal/client"
+	"pbftbank/internal/msg"
+	"pbftbank/internal/testcase"
+)
+
+// Config holds the tunables of one driver run.
+type Config struct {
+	Auto           bool
+	Verbose        bool
+	Sets           []int
+	Stagger        time.Duration
+	ClientTimeout  time.Duration
+	ReplicaTimeout time.Duration
+	Delay          time.Duration
+	MaxRetries     int
+	SetDeadline    time.Duration
+}
+
+// DefaultConfig returns the tuned defaults documented in the README.
+func DefaultConfig() Config {
+	return Config{
+		Stagger:        10 * time.Millisecond,
+		ClientTimeout:  3 * time.Second,
+		ReplicaTimeout: 1200 * time.Millisecond,
+		Delay:          150 * time.Millisecond,
+		MaxRetries:     4,
+		SetDeadline:    90 * time.Second,
+	}
+}
+
+// SetResult records what happened during one test set.
+type SetResult struct {
+	Set        testcase.Set
+	Outcomes   []client.Outcome
+	Elapsed    time.Duration
+	Executed   int
+	NoReply    int
+	Installed  int // views installed by at least a quorum of replicas
+	Rounds     int // view-change rounds any honest live replica went through
+	FinalView  int
+	Balances   map[string][]int // node -> balances in client order
+	Consistent bool
+	Conserved  bool
+}
+
+// Driver runs sets against a cluster.
+type Driver struct {
+	cfg     Config
+	cluster Cluster
+	hub     *client.Hub
+	out     io.Writer
+}
+
+// New builds a driver.
+func New(cfg Config, cl Cluster, hub *client.Hub, out io.Writer) *Driver {
+	return &Driver{cfg: cfg, cluster: cl, hub: hub, out: out}
+}
+
+func (d *Driver) printf(format string, a ...any) { fmt.Fprintf(d.out, format, a...) }
+
+// ---------------------------------------------------------------------------
+// Running a set
+// ---------------------------------------------------------------------------
+
+// Flush resets every replica and every client, and installs the set's live and
+// Byzantine configuration.
+func (d *Driver) Flush(s testcase.Set) error {
+	for _, id := range msg.NodeIDs() {
+		cfg := msg.SetConfig{
+			SetNumber:        s.Number,
+			Alive:            s.IsLive(id),
+			ReplicaTimeoutMs: int(d.cfg.ReplicaTimeout / time.Millisecond),
+			DelayMs:          int(d.cfg.Delay / time.Millisecond),
+			Verbose:          d.cfg.Verbose,
+		}
+		if s.IsByzantine(id) {
+			cfg.Attacks = s.Attacks
+		}
+		if _, err := d.cluster.Control(id, msg.ControlReq{Op: msg.OpFlush, Cfg: cfg}); err != nil {
+			return err
+		}
+	}
+	d.hub.Reset(d.cfg.Verbose)
+	d.hub.SetTimings(d.cfg.ClientTimeout, d.cfg.MaxRetries)
+	return nil
+}
+
+// RunSet executes the transactions of one set and returns the result.
+func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
+	if err := d.Flush(s); err != nil {
+		return SetResult{}, err
+	}
+	res := SetResult{Set: s, Outcomes: make([]client.Outcome, len(s.Txns))}
+	start := time.Now()
+
+	// Transactions are dispatched in file order. Different clients run in
+	// parallel; a single client is closed-loop and waits for its previous
+	// reply. Read-only rows form their own segment so that they observe the
+	// state produced by the transfers written before them in the file.
+	for _, seg := range segments(s.Txns) {
+		var wg sync.WaitGroup
+		byClient := map[string][]int{}
+		var order []string
+		for _, idx := range seg {
+			c := s.Txns[idx].Client()
+			if _, ok := byClient[c]; !ok {
+				order = append(order, c)
+			}
+			byClient[c] = append(byClient[c], idx)
+		}
+		segStart := time.Now()
+		for _, c := range order {
+			idxs := byClient[c]
+			wg.Add(1)
+			go func(cl string, idxs []int) {
+				defer wg.Done()
+				for i, idx := range idxs {
+					// The client's first request is staggered by its position
+					// in the file so that the leader's arrival order matches
+					// the order written in the test file. Later requests of the
+					// same client follow its previous reply immediately, which
+					// is what a closed-loop client does.
+					if i == 0 {
+						if wait := time.Until(segStart.Add(time.Duration(idx) * d.cfg.Stagger)); wait > 0 {
+							time.Sleep(wait)
+						}
+					}
+					t := s.Txns[idx]
+					res.Outcomes[idx] = d.hub.Submit(cl, t.Type, t.Sender, t.Receiver, t.Amount)
+				}
+			}(c, idxs)
+		}
+		done := make(chan struct{})
+		go func() { wg.Wait(); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(d.cfg.SetDeadline):
+			d.printf("  ! set deadline reached; giving up on the remaining transactions\n")
+		}
+	}
+	res.Elapsed = time.Since(start)
+
+	// Let any last replies and certificates settle, then stop the replicas so
+	// that the inspection commands see a stable state.
+	time.Sleep(250 * time.Millisecond)
+	for _, id := range msg.NodeIDs() {
+		_, _ = d.cluster.Control(id, msg.ControlReq{Op: msg.OpQuiesce})
+	}
+
+	res.Balances = map[string][]int{}
+	for _, id := range msg.NodeIDs() {
+		r, err := d.cluster.Control(id, msg.ControlReq{Op: msg.OpPrintDB})
+		if err != nil {
+			return res, err
+		}
+		res.Balances[id] = r.Balances
+		if r.View > res.FinalView && s.IsLive(id) && !s.IsByzantine(id) {
+			res.FinalView = r.View
+		}
+	}
+	res.Installed, res.Rounds = d.viewStats()
+	for _, o := range res.Outcomes {
+		if o.OK {
+			res.Executed++
+		} else {
+			res.NoReply++
+		}
+	}
+	res.Consistent, res.Conserved = d.invariants(s, res)
+	return res, nil
+}
+
+// viewStats counts the views that a quorum of replicas actually installed and
+// the number of view-change rounds that were started.
+func (d *Driver) viewStats() (installed, rounds int) {
+	holders := map[int]int{}
+	seen := map[int]bool{}
+	for _, id := range msg.NodeIDs() {
+		r, err := d.cluster.Control(id, msg.ControlReq{Op: msg.OpPrintView})
+		if err != nil {
+			continue
+		}
+		for _, nv := range r.NewViews {
+			holders[nv.View]++
+		}
+		for _, line := range r.Lines {
+			var v int
+			if _, err := fmt.Sscanf(line, "view-change round for view %d", &v); err == nil {
+				seen[v] = true
+			}
+		}
+	}
+	for _, c := range holders {
+		if c >= msg.Quorum {
+			installed++
+		}
+	}
+	return installed, len(seen)
+}
+
+// segments splits the transaction list into maximal runs of the same kind so
+// that a read-only row is issued only after the transfers listed before it.
+func segments(txns []testcase.Txn) [][]int {
+	var out [][]int
+	var cur []int
+	var kind msg.ReqType
+	for i, t := range txns {
+		if len(cur) > 0 && t.Type != kind {
+			out = append(out, cur)
+			cur = nil
+		}
+		kind = t.Type
+		cur = append(cur, i)
+	}
+	if len(cur) > 0 {
+		out = append(out, cur)
+	}
+	return out
+}
+
+// invariants checks that money is conserved on every live replica and that the
+// live replicas that were not kept in the dark agree on the final state.
+func (d *Driver) invariants(s testcase.Set, res SetResult) (consistent, conserved bool) {
+	consistent, conserved = true, true
+	var reference []int
+	var refNode string
+	for _, id := range s.Live {
+		bal := res.Balances[id]
+		sum := 0
+		for _, b := range bal {
+			sum += b
+		}
+		if sum != 10*msg.NumClients {
+			conserved = false
+		}
+		if s.IsByzantine(id) {
+			continue
+		}
+		if reference == nil {
+			reference, refNode = bal, id
+			continue
+		}
+		if !equalInts(reference, bal) {
+			// A replica that a Byzantine node kept in the dark legitimately
+			// falls behind, because checkpointing is not implemented.
+			if !darkTarget(s, id) && !darkTarget(s, refNode) {
+				consistent = false
+			}
+		}
+	}
+	return
+}
+
+func darkTarget(s testcase.Set, id string) bool {
+	for _, b := range s.Byzantine {
+		_ = b
+		if s.Attacks.IsDark(id) {
+			return true
+		}
+	}
+	return false
+}
+
+func equalInts(a, b []int) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// ---------------------------------------------------------------------------
+// Reporting
+// ---------------------------------------------------------------------------
+
+// Summary prints the per-set result table.
+func (d *Driver) Summary(res SetResult) {
+	s := res.Set
+	d.printf("\n=== Set %d ===\n", s.Number)
+	d.printf("live=%v byzantine=%v attack=%s\n", s.Live, s.Byzantine, s.AttackRaw)
+	d.printf("transactions: %d, replied: %d, no reply: %d, elapsed: %s\n",
+		len(s.Txns), res.Executed, res.NoReply, res.Elapsed.Round(time.Millisecond))
+	for _, o := range res.Outcomes {
+		if o.Req == nil {
+			continue
+		}
+		d.printf("  %s\n", o.String())
+	}
+	var lat time.Duration
+	n := 0
+	for _, o := range res.Outcomes {
+		if o.OK {
+			lat += o.Latency
+			n++
+		}
+	}
+	if n > 0 {
+		tps := float64(n) / res.Elapsed.Seconds()
+		d.printf("throughput: %.1f replies/s over %s, average latency %.1f ms\n",
+			tps, res.Elapsed.Round(time.Millisecond), float64(lat.Microseconds())/float64(n)/1000.0)
+	}
+	d.printf("highest view installed on an honest live replica: %d; view changes completed: %d; view-change rounds started: %d\n",
+		res.FinalView, res.Installed, res.Rounds)
+	d.printf("money conserved on every live replica: %v; honest live replicas agree: %v\n",
+		res.Conserved, res.Consistent)
+}
+
+// PrintDB prints the datastore of every replica.
+func (d *Driver) PrintDB() {
+	d.printf("\n-- PrintDB --\n")
+	clients := msg.ClientIDs()
+	d.printf("%-6s %-6s", "node", "view")
+	for _, c := range clients {
+		d.printf(" %4s", c)
+	}
+	d.printf("  %6s\n", "total")
+	for _, id := range msg.NodeIDs() {
+		r, err := d.cluster.Control(id, msg.ControlReq{Op: msg.OpPrintDB})
+		if err != nil {
+			d.printf("%-6s <unreachable: %v>\n", id, err)
+			continue
+		}
+		sum := 0
+		d.printf("%-6s %-6d", id, r.View)
+		for _, b := range r.Balances {
+			d.printf(" %4d", b)
+			sum += b
+		}
+		d.printf("  %6d\n", sum)
+	}
+}
+
+// PrintStatus prints the status of one sequence number at every replica.
+func (d *Driver) PrintStatus(seq int) {
+	d.printf("PrintStatus(%d):", seq)
+	for _, id := range msg.NodeIDs() {
+		r, err := d.cluster.Control(id, msg.ControlReq{Op: msg.OpPrintStatus, Seq: seq})
+		if err != nil {
+			d.printf(" %s=?", id)
+			continue
+		}
+		d.printf(" %s=%-2s", id, r.Status)
+	}
+	d.printf("\n")
+}
+
+// AllSeqs returns every sequence number any replica has a log entry for.
+func (d *Driver) AllSeqs() []int {
+	set := map[int]bool{}
+	for _, id := range msg.NodeIDs() {
+		r, err := d.cluster.Control(id, msg.ControlReq{Op: msg.OpPrintDB})
+		if err != nil {
+			continue
+		}
+		for _, s := range r.Seqs {
+			set[s] = true
+		}
+	}
+	out := make([]int, 0, len(set))
+	for s := range set {
+		out = append(out, s)
+	}
+	sort.Ints(out)
+	return out
+}
+
+// PrintAllStatus prints PrintStatus for every sequence number in play.
+func (d *Driver) PrintAllStatus() {
+	seqs := d.AllSeqs()
+	d.printf("\n-- PrintStatus (all sequence numbers) --\n")
+	if len(seqs) == 0 {
+		d.printf("(no consensus instance was started)\n")
+		return
+	}
+	for _, s := range seqs {
+		d.PrintStatus(s)
+	}
+}
+
+// PrintLog prints one replica's log.
+func (d *Driver) PrintLog(id string) {
+	r, err := d.cluster.Control(id, msg.ControlReq{Op: msg.OpPrintLog})
+	if err != nil {
+		d.printf("PrintLog(%s): <unreachable: %v>\n", id, err)
+		return
+	}
+	d.printf("\n-- PrintLog(%s) --\n", id)
+	for _, l := range r.Lines {
+		d.printf("%s\n", l)
+	}
+}
+
+// PrintAllLogs prints every replica's log.
+func (d *Driver) PrintAllLogs() {
+	for _, id := range msg.NodeIDs() {
+		d.PrintLog(id)
+	}
+}
+
+// PrintView prints every new-view message exchanged during the current set,
+// together with the view-change messages it carries.
+func (d *Driver) PrintView() {
+	d.printf("\n-- PrintView --\n")
+	type entry struct {
+		dump    msg.NewViewDump
+		holders []string
+	}
+	byView := map[int]*entry{}
+	var views []int
+	var rounds []string
+	seenRound := map[string]bool{}
+	for _, id := range msg.NodeIDs() {
+		r, err := d.cluster.Control(id, msg.ControlReq{Op: msg.OpPrintView})
+		if err != nil {
+			continue
+		}
+		for _, nv := range r.NewViews {
+			e, ok := byView[nv.View]
+			if !ok {
+				e = &entry{dump: nv}
+				byView[nv.View] = e
+				views = append(views, nv.View)
+			}
+			e.holders = append(e.holders, id)
+		}
+		for _, line := range r.Lines {
+			if !seenRound[line] {
+				seenRound[line] = true
+				rounds = append(rounds, id+": "+line)
+			}
+		}
+	}
+	sort.Ints(views)
+	if len(views) == 0 {
+		d.printf("no NEW-VIEW message was exchanged during this set\n")
+	}
+	for _, v := range views {
+		e := byView[v]
+		nv := e.dump
+		d.printf("NEW-VIEW view=%d leader=%s accepted by [%s]\n", nv.View, nv.Leader, strings.Join(e.holders, ", "))
+		d.printf("  V (%d view-change messages):\n", len(nv.ViewChanges))
+		for _, vc := range nv.ViewChanges {
+			d.printf("    VIEW-CHANGE from=%s new-view=%d min-s=%d prepared=%d\n",
+				vc.From, vc.NewView, vc.MinS, len(vc.Prepared))
+			for _, p := range vc.Prepared {
+				d.printf("      prepared seq=%d view=%d digest=%s req=%s prepares=%d\n",
+					p.Seq, p.View, p.Digest, p.Summary, p.NumPrepares)
+			}
+		}
+		d.printf("  O (%d pre-prepares for the new view):\n", len(nv.O))
+		for _, o := range nv.O {
+			d.printf("      PRE-PREPARE seq=%d digest=%s req=%s\n", o.Seq, o.Digest, o.Summary)
+		}
+	}
+	if len(rounds) > 0 {
+		d.printf("view-change rounds observed:\n")
+		for _, r := range rounds {
+			d.printf("  %s\n", r)
+		}
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Interactive loop
+// ---------------------------------------------------------------------------
+
+// Run processes the selected sets, prompting between them unless --auto was
+// given.
+func (d *Driver) Run(sets []testcase.Set, in io.Reader) error {
+	want := map[int]bool{}
+	for _, s := range d.cfg.Sets {
+		want[s] = true
+	}
+	rd := bufio.NewReader(in)
+	for _, s := range sets {
+		if len(want) > 0 && !want[s.Number] {
+			continue
+		}
+		d.printf("\n#############################################################\n")
+		d.printf("Running set %d (%d transactions)\n", s.Number, len(s.Txns))
+		res, err := d.RunSet(s)
+		if err != nil {
+			return err
+		}
+		d.Summary(res)
+		if d.cfg.Auto {
+			d.PrintDB()
+			d.PrintAllStatus()
+			d.PrintView()
+			d.PrintAllLogs()
+			continue
+		}
+		if quit := d.prompt(rd, s); quit {
+			return nil
+		}
+	}
+	return nil
+}
+
+func (d *Driver) prompt(rd *bufio.Reader, s testcase.Set) bool {
+	d.printf("\nSet %d finished. Type 'help' for the available commands, 'next' to continue.\n", s.Number)
+	for {
+		d.printf("set %d> ", s.Number)
+		line, err := rd.ReadString('\n')
+		if err != nil {
+			return true
+		}
+		fields := strings.Fields(strings.TrimSpace(line))
+		if len(fields) == 0 {
+			continue
+		}
+		switch strings.ToLower(fields[0]) {
+		case "next", "n", "skip":
+			return false
+		case "quit", "q", "exit":
+			return true
+		case "printdb", "db":
+			d.PrintDB()
+		case "printview", "view":
+			d.PrintView()
+		case "printstatus", "status":
+			if len(fields) < 2 {
+				d.PrintAllStatus()
+				continue
+			}
+			n, err := strconv.Atoi(fields[1])
+			if err != nil {
+				d.printf("usage: printstatus <sequence number>\n")
+				continue
+			}
+			d.PrintStatus(n)
+		case "printlog", "log":
+			if len(fields) < 2 {
+				d.PrintAllLogs()
+				continue
+			}
+			d.PrintLog(fields[1])
+		case "help", "h", "?":
+			d.printf("  next              run the next set\n")
+			d.printf("  skip              same as next\n")
+			d.printf("  printdb           balances at every replica\n")
+			d.printf("  printstatus [seq] status of one sequence number (or all) at every replica\n")
+			d.printf("  printlog [node]   log of one replica (or all)\n")
+			d.printf("  printview         every NEW-VIEW message of this set\n")
+			d.printf("  quit              stop\n")
+		default:
+			d.printf("unknown command %q; type 'help'\n", fields[0])
+		}
+	}
+}

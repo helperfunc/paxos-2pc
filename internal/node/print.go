@@ -1,0 +1,156 @@
+package node
+
+import (
+	"fmt"
+	"sort"
+
+	"pbftbank/internal/msg"
+)
+
+// logLinesLocked renders PrintLog for this replica: one line per sequence
+// number with the request metadata and the protocol stage it reached, then the
+// notable events (view changes, rejected messages, attacks applied).
+func (n *Node) logLinesLocked() []string {
+	var out []string
+	out = append(out, fmt.Sprintf("node=%s alive=%v view=%d leader=%s byzantine=%s",
+		n.id, n.alive, n.view, msg.LeaderOf(n.view), describeAttacks(n.byz)))
+	out = append(out, fmt.Sprintf("executed=%d pre-prepares-sent=%d view-changes-sent=%d new-views-sent=%d "+
+		"invalid-signatures-dropped=%d in-dark-drops=%d other-rejects=%d",
+		n.stats.Executed, n.stats.PrePreparesSent, n.stats.ViewChangesSent, n.stats.NewViewsSent,
+		n.stats.InvalidSigs, n.stats.DarkDrops, n.stats.Rejected))
+
+	seqs := make([]int, 0, len(n.log))
+	for s := range n.log {
+		seqs = append(seqs, s)
+	}
+	sort.Ints(seqs)
+	if len(seqs) == 0 {
+		out = append(out, "  (log is empty)")
+	}
+	for _, s := range seqs {
+		inst := n.log[s]
+		client, ts := "-", int64(0)
+		if inst.req != nil {
+			client, ts = inst.req.Client, inst.req.Timestamp
+		}
+		if client == "" {
+			client = "-"
+		}
+		out = append(out, fmt.Sprintf(
+			"  seq=%-3d view=%-2d status=%-2s digest=%s req=%-14s client=%s ts=%d "+
+				"prepares-collected=%d commits-collected=%d prepare-certificate=%d",
+			inst.seq, inst.view, inst.status, msg.Short(inst.digest), inst.req.String(),
+			client, ts, len(inst.prepares), len(inst.commits), len(inst.proof)))
+	}
+	if len(n.pending) > 0 {
+		var ds []string
+		for _, d := range n.pendingOrder {
+			if p, ok := n.pending[d]; ok {
+				ds = append(ds, fmt.Sprintf("%s%s", p.req.String(), "@"+msg.Short(d)))
+			}
+		}
+		out = append(out, "  pending (not yet executed): "+joinComma(ds))
+	}
+	if len(n.events) > 0 {
+		out = append(out, "  events:")
+		for _, e := range n.events {
+			out = append(out, "    "+e)
+		}
+	}
+	return out
+}
+
+func joinComma(xs []string) string {
+	s := ""
+	for i, x := range xs {
+		if i > 0 {
+			s += ", "
+		}
+		s += x
+	}
+	return s
+}
+
+func describeAttacks(a msg.AttackSpec) string {
+	var parts []string
+	if a.Sign {
+		parts = append(parts, "sign")
+	}
+	if a.Crash {
+		parts = append(parts, "crash")
+	}
+	if a.Time {
+		parts = append(parts, "time")
+	}
+	if len(a.Dark) > 0 {
+		parts = append(parts, "dark("+joinComma(a.Dark)+")")
+	}
+	if len(a.Equiv) > 0 {
+		parts = append(parts, "equivocation("+joinComma(a.Equiv)+")")
+	}
+	if len(parts) == 0 {
+		return "none"
+	}
+	return "[" + joinComma(parts) + "]"
+}
+
+// newViewDumpsLocked renders every new-view message this replica holds,
+// including the view-change messages that justified it.
+func (n *Node) newViewDumpsLocked() []msg.NewViewDump {
+	var out []msg.NewViewDump
+	for _, nv := range n.newViews {
+		d := msg.NewViewDump{View: nv.View, Leader: nv.From, Holders: []string{n.id}}
+		for _, vc := range nv.V {
+			vd := msg.ViewChangeDump{From: vc.From, NewView: vc.NewView, MinS: vc.MinS}
+			for _, p := range vc.P {
+				summary := "<unknown>"
+				if p.PrePrep != nil && p.PrePrep.Req != nil {
+					summary = p.PrePrep.Req.String()
+				}
+				vd.Prepared = append(vd.Prepared, msg.PreparedDump{
+					Seq: p.Seq, View: p.View, Digest: msg.Short(p.Digest),
+					Summary: summary, NumPrepares: len(p.Prepares),
+				})
+			}
+			d.ViewChanges = append(d.ViewChanges, vd)
+		}
+		for _, pp := range nv.O {
+			noop := pp.Req == nil || pp.Req.Type == msg.OpNoOp
+			summary := "<no-op>"
+			if !noop {
+				summary = pp.Req.String()
+			}
+			d.O = append(d.O, msg.ODump{Seq: pp.Seq, Digest: msg.Short(pp.Digest), Summary: summary, NoOp: noop})
+		}
+		out = append(out, d)
+	}
+	return out
+}
+
+// viewChangeRoundLinesLocked reports the view-change rounds this replica took
+// part in. A round that produced no new-view message (because the designated
+// leader was faulty) shows up here and nowhere else.
+func (n *Node) viewChangeRoundLinesLocked() []string {
+	var out []string
+	views := make([]int, 0, len(n.vcMsgs))
+	for v := range n.vcMsgs {
+		views = append(views, v)
+	}
+	sort.Ints(views)
+	for _, v := range views {
+		froms := make([]string, 0, len(n.vcMsgs[v]))
+		for id := range n.vcMsgs[v] {
+			froms = append(froms, id)
+		}
+		sort.Strings(froms)
+		installed := false
+		for _, nv := range n.newViews {
+			if nv.View == v {
+				installed = true
+			}
+		}
+		out = append(out, fmt.Sprintf("view-change round for view %d: leader=%s view-change messages from [%s] new-view installed=%v",
+			v, msg.LeaderOf(v), joinComma(froms), installed))
+	}
+	return out
+}

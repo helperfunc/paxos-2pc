@@ -1,0 +1,131 @@
+package msg
+
+// AttackSpec is the Byzantine configuration handed to a replica for one test
+// set. A replica with a zero AttackSpec behaves honestly.
+type AttackSpec struct {
+	// Sign makes the replica sign every outgoing message incorrectly.
+	Sign bool
+	// Crash makes the replica withhold the messages that advance the protocol.
+	Crash bool
+	// Time makes the replica delay every outgoing message while it is leader.
+	Time bool
+	// Dark lists replicas this node never sends anything to.
+	Dark []string
+	// Equiv lists the replicas that receive the low sequence number when the
+	// node is leader and equivocates.
+	Equiv []string
+}
+
+// Any reports whether the spec asks for any Byzantine behaviour at all.
+func (a AttackSpec) Any() bool {
+	return a.Sign || a.Crash || a.Time || len(a.Dark) > 0 || len(a.Equiv) > 0
+}
+
+// IsDark reports whether id is a target of the in-dark attack.
+func (a AttackSpec) IsDark(id string) bool {
+	for _, d := range a.Dark {
+		if d == id {
+			return true
+		}
+	}
+	return false
+}
+
+// IsEquivTarget reports whether id belongs to the subset that receives the
+// low sequence number during an equivocation attack.
+func (a AttackSpec) IsEquivTarget(id string) bool {
+	for _, d := range a.Equiv {
+		if d == id {
+			return true
+		}
+	}
+	return false
+}
+
+// SetConfig is the per-test-set configuration pushed to a replica by the
+// driver as part of the flush operation.
+type SetConfig struct {
+	SetNumber        int
+	Alive            bool
+	Attacks          AttackSpec
+	ReplicaTimeoutMs int
+	DelayMs          int
+	Verbose          bool
+}
+
+// Control operation names.
+const (
+	OpFlush       = "flush"
+	OpPrintLog    = "printlog"
+	OpPrintDB     = "printdb"
+	OpPrintStatus = "printstatus"
+	OpPrintView   = "printview"
+	OpQuiesce     = "quiesce"
+	OpShutdown    = "shutdown"
+)
+
+// ControlReq is a driver-to-replica administrative request.
+type ControlReq struct {
+	Op  string
+	Cfg SetConfig
+	Seq int
+}
+
+// PreparedDump is the printable form of one P-set entry.
+type PreparedDump struct {
+	Seq         int
+	View        int
+	Digest      string
+	Summary     string
+	NumPrepares int
+}
+
+// ViewChangeDump is the printable form of a view-change message.
+type ViewChangeDump struct {
+	From     string
+	NewView  int
+	MinS     int
+	Prepared []PreparedDump
+}
+
+// ODump is the printable form of one pre-prepare in a new-view's O set.
+type ODump struct {
+	Seq     int
+	Digest  string
+	Summary string
+	NoOp    bool
+}
+
+// NewViewDump is the printable form of a new-view message.
+type NewViewDump struct {
+	View        int
+	Leader      string
+	ViewChanges []ViewChangeDump
+	O           []ODump
+	Holders     []string
+}
+
+// NodeStats are the counters PrintLog reports.
+type NodeStats struct {
+	Executed        int
+	PrePreparesSent int
+	ViewChangesSent int
+	NewViewsSent    int
+	InvalidSigs     int
+	DarkDrops       int
+	Rejected        int
+}
+
+// ControlResp is a replica's answer to a ControlReq.
+type ControlResp struct {
+	Node     string
+	Lines    []string
+	Balances []int
+	Clients  []string
+	Status   string
+	View     int
+	Alive    bool
+	NewViews []NewViewDump
+	Seqs     []int
+	Stats    NodeStats
+}
