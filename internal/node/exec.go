@@ -1,0 +1,295 @@
+package node
+
+import (
+	"time"
+
+	"shardbank/internal/msg"
+)
+
+// ------------------------------------------------------------ lock table --
+
+func (n *Node) locked(id int) bool { _, ok := n.locks[id]; return ok }
+
+func (n *Node) lock(id int, txn string) {
+	if id > 0 && n.owns(id) {
+		n.locks[id] = txn
+	}
+}
+
+func (n *Node) release(txn string) {
+	for id, holder := range n.locks {
+		if holder == txn {
+			delete(n.locks, id)
+		}
+	}
+}
+
+// ------------------------------------------------------- client interface --
+
+func (n *Node) reply(t msg.Txn, status string, bal int64) {
+	if t.Client == "" {
+		return
+	}
+	n.send(t.Client, &msg.Message{
+		Kind:    msg.Reply,
+		Txn:     t,
+		Status:  status,
+		Balance: bal,
+		Leader:  n.leader,
+		Ballot:  n.ballot,
+	})
+}
+
+func (n *Node) finish(t msg.Txn, status string, bal int64) {
+	n.done[t.ID] = result{status: status, balance: bal}
+	delete(n.live, t.ID)
+	if n.isLeader {
+		n.reply(t, status, bal)
+	}
+}
+
+// onRequest is the client entry point.  A replica that is not the leader
+// forwards to the leader it knows, or triggers an election when there is none.
+func (n *Node) onRequest(m *msg.Message) {
+	t := m.Txn
+	if r, ok := n.done[t.ID]; ok {
+		n.reply(t, r.status, r.balance) // exactly-once: replay the cached reply
+		return
+	}
+	if !n.isLeader {
+		if n.leader != "" && n.leader != n.id && time.Since(n.lastLeader) <= n.tm.Election {
+			c := *m
+			n.send(n.leader, &c)
+			n.reply(t, msg.StatusNotLeader, 0)
+			return
+		}
+		n.buffer(m)
+		return
+	}
+	if n.live[t.ID] {
+		return // already in flight; the reply will follow
+	}
+	if t.ReadOnly {
+		if n.cfg.ClusterOf(t.Sender) != n.cl {
+			n.reply(t, msg.StatusNotLeader, 0)
+			return
+		}
+		n.startRead(t)
+		return
+	}
+	sc := n.cfg.ClusterOf(t.Sender)
+	rc := n.cfg.ClusterOf(t.Receiver)
+	if sc != n.cl {
+		n.reply(t, msg.StatusNotLeader, 0)
+		return
+	}
+	if sc == rc {
+		n.startIntra(t)
+		return
+	}
+	n.startCross(t, rc)
+}
+
+// startIntra runs the single-cluster path: check the lock table, skip the
+// transaction if either record is locked, otherwise lock both and replicate.
+func (n *Node) startIntra(t msg.Txn) {
+	if n.locked(t.Sender) || n.locked(t.Receiver) {
+		n.vlog("skip %s: locked", t.ID)
+		n.done[t.ID] = result{status: msg.StatusAborted}
+		n.reply(t, msg.StatusAborted, 0)
+		return
+	}
+	n.lock(t.Sender, t.ID)
+	n.lock(t.Receiver, t.ID)
+	seq := n.nextSeq
+	n.nextSeq++
+	n.live[t.ID] = true
+	n.propose(msg.Entry{Seq: seq, Phase: msg.Intra, Txn: t})
+}
+
+// --------------------------------------------------------------- read-only --
+
+func (n *Node) startRead(t msg.Txn) {
+	n.reads = append(n.reads, &pendingRead{
+		txn:      t,
+		waitSeq:  n.nextSeq - 1,
+		deadline: time.Now().Add(n.tm.ReadWait),
+	})
+	n.tickReads(time.Now())
+}
+
+// tickReads answers read-only requests once the log has drained past every
+// transaction accepted before the read arrived and the record is unlocked, so
+// a read never observes a half-finished transfer.
+func (n *Node) tickReads(now time.Time) {
+	if len(n.reads) == 0 {
+		return
+	}
+	keep := n.reads[:0]
+	for _, r := range n.reads {
+		ready := n.lastExec >= r.waitSeq && !n.locked(r.txn.Sender)
+		if !ready && now.Before(r.deadline) {
+			keep = append(keep, r)
+			continue
+		}
+		v, ok := n.db.Get(r.txn.Sender)
+		st := msg.StatusReadOK
+		if !ok {
+			st = msg.StatusNotLeader
+		}
+		n.done[r.txn.ID] = result{status: st, balance: v}
+		n.reply(r.txn, st, v)
+	}
+	n.reads = keep
+}
+
+// ----------------------------------------------------------- execution ----
+
+// execSeq executes a sequenced entry (no-op, intra-shard transfer, cross-shard
+// prepare, or a participant's standalone abort vote).
+func (n *Node) execSeq(e *msg.Entry) {
+	t := e.Txn
+	switch e.Phase {
+	case msg.Noop:
+		return
+	case msg.Intra:
+		bal, ok := n.db.Get(t.Sender)
+		status := msg.StatusFailed
+		if ok && bal >= t.Amount {
+			_ = n.db.Apply(map[int]int64{t.Sender: -t.Amount, t.Receiver: t.Amount})
+			status = msg.StatusSuccess
+		}
+		n.release(t.ID)
+		n.finish(t, status, 0)
+	case msg.Prep:
+		n.execPrepare(e)
+	case msg.Abrt:
+		// Standalone participant abort vote: nothing to undo, the record was
+		// never touched.  The leader reports the vote to the coordinator.
+		if e.AbortVote {
+			p := n.parts[t.ID]
+			if p == nil {
+				p = &partState{txn: t, seq: e.Seq}
+				n.parts[t.ID] = p
+			}
+			p.voted = true
+			p.voteAbort = true
+			p.decided = true
+			n.done[t.ID] = result{status: msg.StatusAborted}
+			if n.isLeader {
+				n.broadcastCluster(n.cfg.ClusterOf(t.Sender),
+					&msg.Message{Kind: msg.TPCAbortVote, Txn: t})
+			}
+		}
+	}
+}
+
+// execPrepare applies the prepare phase of a cross-shard transaction: the
+// coordinator cluster debits the sender, the participant cluster credits the
+// receiver, both record an undo entry in the WAL and keep their locks.
+func (n *Node) execPrepare(e *msg.Entry) {
+	t := e.Txn
+	sc := n.cfg.ClusterOf(t.Sender)
+	rc := n.cfg.ClusterOf(t.Receiver)
+	switch {
+	case sc == n.cl: // coordinator side
+		n.lock(t.Sender, t.ID)
+		bal, ok := n.db.Get(t.Sender)
+		if ok && bal >= t.Amount {
+			_ = n.db.Apply(map[int]int64{t.Sender: -t.Amount})
+			n.wal[t.ID] = map[int]int64{t.Sender: -t.Amount}
+			n.prep[t.ID] = true
+		} else {
+			n.prep[t.ID] = false
+		}
+		if n.isLeader {
+			c := n.coords[t.ID]
+			if c == nil {
+				// A new leader inherited an in-doubt prepare entry.
+				c = &coordState{txn: t, seq: e.Seq, part: rc, deadline: time.Now()}
+				n.coords[t.ID] = c
+			}
+			c.ownDone = true
+			c.ownOK = n.prep[t.ID]
+		}
+	case rc == n.cl: // participant side
+		n.lock(t.Receiver, t.ID)
+		_ = n.db.Apply(map[int]int64{t.Receiver: t.Amount})
+		n.wal[t.ID] = map[int]int64{t.Receiver: t.Amount}
+		n.prep[t.ID] = true
+		p := n.parts[t.ID]
+		if p == nil {
+			p = &partState{txn: t, seq: e.Seq}
+			n.parts[t.ID] = p
+		}
+		p.prepared = true
+		if n.isLeader {
+			p.voted = true
+			n.broadcastCluster(sc, &msg.Message{Kind: msg.TPCPrepared, Txn: t})
+		}
+	}
+}
+
+// execCA executes the second consensus round of a cross-shard transaction.
+func (n *Node) execCA(e *msg.Entry) {
+	t := e.Txn
+	sc := n.cfg.ClusterOf(t.Sender)
+	rc := n.cfg.ClusterOf(t.Receiver)
+	commit := e.Phase == msg.Cmt
+	if !commit {
+		// Undo whatever the prepare phase applied, then release the locks.
+		if u, ok := n.wal[t.ID]; ok {
+			neg := make(map[int]int64, len(u))
+			for id, d := range u {
+				neg[id] = -d
+			}
+			_ = n.db.Apply(neg)
+		}
+	}
+	delete(n.wal, t.ID)
+	n.release(t.ID)
+
+	status := msg.StatusSuccess
+	if !commit {
+		status = msg.StatusAborted
+		if ok, seen := n.prep[t.ID]; seen && !ok && sc == n.cl {
+			status = msg.StatusFailed // the sender did not have the funds
+		}
+	}
+	delete(n.prep, t.ID)
+
+	if sc == n.cl { // coordinator
+		if c := n.coords[t.ID]; c != nil {
+			c.decided = true
+			c.decision = e.Phase
+		}
+		n.finish(t, status, 0)
+		if n.isLeader {
+			c := n.coords[t.ID]
+			if c == nil {
+				c = &coordState{txn: t, seq: e.Seq, part: rc}
+				n.coords[t.ID] = c
+			}
+			c.decided = true
+			c.decision = e.Phase
+			if commit || !c.partAborted {
+				c.sendDecision(n, time.Now())
+			} else {
+				c.acked = true
+			}
+		}
+		return
+	}
+	if rc == n.cl { // participant
+		p := n.parts[t.ID]
+		if p == nil {
+			p = &partState{txn: t, seq: e.Seq}
+			n.parts[t.ID] = p
+		}
+		p.decided = true
+		n.done[t.ID] = result{status: status}
+		if n.isLeader {
+			n.broadcastCluster(sc, &msg.Message{Kind: msg.TPCAck, Txn: t, Outcome: e.Phase.String()})
+		}
+	}
+}

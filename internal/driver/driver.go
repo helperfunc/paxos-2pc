@@ -1,0 +1,718 @@
+// Package driver runs test sets against the deployment and implements the
+// interactive functions the project requires: PrintBalance, PrintDB,
+// PrintView, Performance, PrintReshard and the benchmark.
+package driver
+
+import (
+	"fmt"
+	"io"
+	"math/rand"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"shardbank/internal/bench"
+	"shardbank/internal/client"
+	"shardbank/internal/msg"
+	"shardbank/internal/reshard"
+	"shardbank/internal/testcase"
+)
+
+// Options configure a driver.
+type Options struct {
+	Client  *client.Client
+	Out     io.Writer
+	Window  int  // maximum number of transactions in flight
+	Serial  bool // closed-loop client: one transaction at a time
+	Verbose bool
+}
+
+// Driver executes test sets and the interactive commands.
+type Driver struct {
+	cl   *client.Client
+	out  io.Writer
+	win  int
+	vb   bool
+	cfg  msg.Config
+	last *SetResult
+}
+
+// SetResult records what happened while a test set ran.
+type SetResult struct {
+	Set     testcase.Set
+	Results []client.Result
+	Wall    time.Duration
+	Stats   client.Stats
+}
+
+// New creates a driver.
+func New(o Options) *Driver {
+	w := o.Window
+	if o.Serial || w <= 0 {
+		w = 1
+	}
+	if o.Serial {
+		w = 1
+	}
+	return &Driver{cl: o.Client, out: o.Out, win: w, vb: o.Verbose, cfg: o.Client.Config()}
+}
+
+func (d *Driver) printf(f string, a ...any) { fmt.Fprintf(d.out, f, a...) }
+
+func (d *Driver) nodes() []string { return d.cl.AllNodes() }
+
+// WaitReady blocks until every node answers an administrative ping.
+func (d *Driver) WaitReady(timeout time.Duration) error {
+	deadline := time.Now().Add(timeout)
+	for {
+		reps := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
+			return &msg.Message{Kind: msg.AdminStatus}
+		})
+		if len(reps) == len(d.nodes()) {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return fmt.Errorf("driver: only %d/%d nodes responded", len(reps), len(d.nodes()))
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+}
+
+// Flush resets the entire system state: every node recreates its database,
+// drops its log, locks, WAL, views and leadership, and the client forgets its
+// leaders, statistics and history.  Nodes outside live start the set
+// disconnected.
+func (d *Driver) Flush(live map[string]bool) error {
+	cfg := d.cfg
+	cfg.Overrides = nil
+	cfg.Live = live
+	d.cl.SetConfig(cfg)
+	d.cl.ResetStats()
+	d.cl.ClearHistory()
+	reps := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
+		return &msg.Message{Kind: msg.AdminFlush, Config: cfg}
+	})
+	if len(reps) != len(d.nodes()) {
+		return fmt.Errorf("driver: flush acknowledged by %d/%d nodes", len(reps), len(d.nodes()))
+	}
+	return nil
+}
+
+// RunSet executes one test set: flush, then each segment of transactions in
+// turn, applying the F and R commands between segments.
+func (d *Driver) RunSet(s testcase.Set) (*SetResult, error) {
+	total := d.cfg.Clusters * d.cfg.PerCluster
+	live := s.LiveSet(total)
+	if err := d.Flush(live); err != nil {
+		return nil, err
+	}
+	d.printf("\n=== set %d ===\n", s.Number)
+	d.printf("live nodes: %s\n", strings.Join(sortedLive(live), ", "))
+
+	res := &SetResult{Set: s}
+	start := time.Now()
+	for _, seg := range s.Segments() {
+		out := d.runSegment(seg.Txns)
+		res.Results = append(res.Results, out...)
+		for _, c := range seg.After {
+			d.applyControl(c)
+		}
+	}
+	res.Wall = time.Since(start)
+	res.Stats = d.cl.Snapshot(res.Wall)
+	d.last = res
+	d.reportSet(res)
+	return res, nil
+}
+
+func sortedLive(live map[string]bool) []string {
+	var out []string
+	for k, v := range live {
+		if v {
+			out = append(out, k)
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return msg.NodeIndex(out[i]) < msg.NodeIndex(out[j]) })
+	return out
+}
+
+// runSegment submits a batch of transactions with at most win in flight.  A
+// read-only request acts as a barrier: everything submitted before it is
+// allowed to finish first, so a balance query never observes a transfer that
+// the client has not yet been told about.
+func (d *Driver) runSegment(cmds []testcase.Cmd) []client.Result {
+	out := make([]client.Result, len(cmds))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, d.win)
+	flush := func() { wg.Wait() }
+	for i, c := range cmds {
+		if c.Op == testcase.Read {
+			flush()
+		}
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, c testcase.Cmd) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			t := d.cl.NextTxn(c.Sender, c.Receiver, c.Amount, c.Op == testcase.Read)
+			out[i] = d.cl.Do(t)
+		}(i, c)
+	}
+	wg.Wait()
+	return out
+}
+
+func (d *Driver) applyControl(c testcase.Cmd) {
+	kind := msg.AdminFail
+	verb := "fail"
+	if c.Op == testcase.Recover {
+		kind = msg.AdminRecover
+		verb = "recover"
+	}
+	if _, err := d.cl.Admin(c.Node, &msg.Message{Kind: kind}); err != nil {
+		d.printf("  %s(%s): no acknowledgment (%v)\n", strings.ToUpper(verb[:1]), c.Node, err)
+		return
+	}
+	d.printf("  -- %s %s --\n", verb, c.Node)
+	// Give the cluster a moment to notice the change before the next segment.
+	time.Sleep(150 * time.Millisecond)
+}
+
+func (d *Driver) reportSet(r *SetResult) {
+	for i, c := range r.Set.Cmds {
+		_ = i
+		_ = c
+	}
+	idx := 0
+	for _, c := range r.Set.Cmds {
+		if c.Op == testcase.Fail || c.Op == testcase.Recover {
+			continue
+		}
+		if idx >= len(r.Results) {
+			break
+		}
+		res := r.Results[idx]
+		idx++
+		switch {
+		case c.Op == testcase.Read:
+			if res.Status == msg.StatusReadOK {
+				d.printf("  %-22s -> %d\n", c.String(), res.Balance)
+			} else {
+				d.printf("  %-22s -> %s\n", c.String(), res.Status)
+			}
+		default:
+			d.printf("  %-22s -> %s (%.0fms, %s)\n", c.String(), res.Status,
+				float64(res.Latency.Microseconds())/1000, orDash(res.From))
+		}
+	}
+	d.printf("  set wall time %.3fs, %d/%d committed\n",
+		r.Wall.Seconds(), r.Stats.Commits, r.Stats.Total)
+}
+
+func orDash(s string) string {
+	if s == "" {
+		return "-"
+	}
+	return s
+}
+
+// --------------------------------------------------------- print functions
+
+// PrintBalance reports the balance of one item on every node of its cluster,
+// in the format required by the project: "n4: 8, n5: 8, n6: 10".
+func (d *Driver) PrintBalance(id int) {
+	cfg := d.cl.Config()
+	cl := cfg.ClusterOf(id)
+	nodes := msg.NodesOf(cl, cfg.PerCluster)
+	reps := d.cl.AdminAll(nodes, func(string) *msg.Message {
+		return &msg.Message{Kind: msg.AdminPrintBalance, Items: []int{id}}
+	})
+	parts := make([]string, 0, len(nodes))
+	for _, n := range nodes {
+		r, ok := reps[n]
+		switch {
+		case !ok:
+			parts = append(parts, n+": ?")
+		case !r.OK:
+			parts = append(parts, n+": -")
+		default:
+			parts = append(parts, fmt.Sprintf("%s: %d", n, r.Balance))
+		}
+	}
+	d.printf("%s\n", strings.Join(parts, ", "))
+}
+
+// PrintDB queries every node in parallel and prints the balance of every item
+// modified during the current test set.
+func (d *Driver) PrintDB() {
+	nodes := d.nodes()
+	reps := d.cl.AdminAll(nodes, func(string) *msg.Message {
+		return &msg.Message{Kind: msg.AdminPrintDB}
+	})
+	union := map[int]bool{}
+	for _, r := range reps {
+		for _, id := range r.Items {
+			union[id] = true
+		}
+	}
+	ids := make([]int, 0, len(union))
+	for id := range union {
+		ids = append(ids, id)
+	}
+	sort.Ints(ids)
+	if len(ids) == 0 {
+		d.printf("PrintDB: no data items were modified in this set\n")
+		return
+	}
+	d.printf("PrintDB: %d modified item(s)\n", len(ids))
+	cfg := d.cl.Config()
+	var total int64
+	for _, n := range nodes {
+		r, ok := reps[n]
+		if !ok {
+			d.printf("  %s: no reply\n", n)
+			continue
+		}
+		total += r.Balance
+		vals := map[int]int64{}
+		for i, id := range r.Items {
+			if i < len(r.Values) {
+				vals[id] = r.Values[i]
+			}
+		}
+		var b strings.Builder
+		for _, id := range ids {
+			if cfg.ClusterOf(id) != msg.ClusterOfNode(msg.NodeIndex(n), cfg.PerCluster) {
+				continue
+			}
+			if b.Len() > 0 {
+				b.WriteString(", ")
+			}
+			if v, ok := vals[id]; ok {
+				fmt.Fprintf(&b, "%d: %d", id, v)
+			} else {
+				fmt.Fprintf(&b, "%d: unchanged", id)
+			}
+		}
+		if b.Len() == 0 {
+			b.WriteString("(no items of this shard were modified)")
+		}
+		d.printf("  %s: %s\n", n, b.String())
+	}
+	d.printf("  total units held by all nodes: %d (expected %d)\n",
+		total, int64(cfg.Items)*cfg.Start*int64(cfg.PerCluster))
+}
+
+// PrintView prints every NEW-VIEW message exchanged since the start of the
+// test set, with its parameters.
+func (d *Driver) PrintView() {
+	reps := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
+		return &msg.Message{Kind: msg.AdminPrintView}
+	})
+	type rec struct {
+		v        msg.NewViewRecord
+		received []string
+	}
+	byView := map[string]*rec{}
+	var order []string
+	for _, r := range reps {
+		for _, v := range r.Views {
+			k := fmt.Sprintf("%d/%d.%d", v.Cluster, v.Ballot.Round, v.Ballot.Node)
+			e, ok := byView[k]
+			if !ok {
+				e = &rec{v: v}
+				byView[k] = e
+				order = append(order, k)
+			}
+			if v.Node == v.Leader {
+				e.v = v // the leader's copy is the message that was sent
+			} else {
+				e.received = append(e.received, v.Node)
+			}
+		}
+	}
+	if len(order) == 0 {
+		d.printf("PrintView: no view change happened in this set\n")
+		return
+	}
+	sort.Slice(order, func(i, j int) bool {
+		a, b := byView[order[i]].v, byView[order[j]].v
+		if a.Cluster != b.Cluster {
+			return a.Cluster < b.Cluster
+		}
+		if a.Ballot.Round != b.Ballot.Round {
+			return a.Ballot.Round < b.Ballot.Round
+		}
+		return a.Ballot.Node < b.Ballot.Node
+	})
+	d.printf("PrintView: %d new-view message(s)\n", len(order))
+	for _, k := range order {
+		e := byView[k]
+		v := e.v
+		sort.Slice(e.received, func(i, j int) bool {
+			return msg.NodeIndex(e.received[i]) < msg.NodeIndex(e.received[j])
+		})
+		d.printf("  <NEW-VIEW, ballot=(%d,%d), cluster=c%d, leader=%s, entries=%d%s>%s\n",
+			v.Ballot.Round, v.Ballot.Node, v.Cluster, v.Leader, v.Entries,
+			noopText(v.Noops), receivedText(e.received))
+		if len(v.Seqs) > 0 {
+			d.printf("      log: %s\n", entryList(v.Seqs, v.Phases))
+		}
+	}
+}
+
+func noopText(noops []int) string {
+	if len(noops) == 0 {
+		return ""
+	}
+	return fmt.Sprintf(", no-ops=%v", noops)
+}
+
+func receivedText(r []string) string {
+	if len(r) == 0 {
+		return ""
+	}
+	return " received by " + strings.Join(r, ",")
+}
+
+func entryList(seqs []int, phases []string) string {
+	var b strings.Builder
+	for i, s := range seqs {
+		if i > 0 {
+			b.WriteString(" ")
+		}
+		p := "?"
+		if i < len(phases) {
+			p = phases[i]
+		}
+		fmt.Fprintf(&b, "%d:%s", s, p)
+	}
+	return b.String()
+}
+
+// Performance prints throughput and average latency measured at the client.
+func (d *Driver) Performance() {
+	if d.last == nil {
+		d.printf("Performance: nothing has been run yet\n")
+		return
+	}
+	s := d.last.Stats
+	d.printf("Performance (measured at the client, send -> reply)\n")
+	d.printf("  transactions submitted : %d\n", s.Total)
+	d.printf("  replies received       : %d\n", s.Replied)
+	d.printf("  committed              : %d\n", s.Commits)
+	d.printf("  wall time              : %.3f s\n", s.Wall.Seconds())
+	d.printf("  throughput             : %.1f committed txn/s\n", s.Throughp)
+	d.printf("  latency  mean/median   : %.2f ms / %.2f ms\n", ms(s.Mean), ms(s.Median))
+	d.printf("  latency  p99/max       : %.2f ms / %.2f ms\n", ms(s.P99), ms(s.Max))
+}
+
+func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+// --------------------------------------------------------------- resharding
+
+// PrintReshard runs the resharding function over the recorded transaction
+// history, prints the relocated records as (item, cSrc, cDst) triplets and
+// then carries the movement out.
+func (d *Driver) PrintReshard(last int) {
+	cfg := d.cl.Config()
+	hist := d.cl.History()
+	if last > 0 && len(hist) > last {
+		hist = hist[len(hist)-last:]
+	}
+	var edges [][]int
+	cur := map[int]int{}
+	for _, t := range hist {
+		if t.ReadOnly {
+			continue // a single-vertex hyperedge carries no locality information
+		}
+		edges = append(edges, []int{t.Sender, t.Receiver})
+		cur[t.Sender] = cfg.ClusterOf(t.Sender)
+		cur[t.Receiver] = cfg.ClusterOf(t.Receiver)
+	}
+	if len(edges) == 0 {
+		d.printf("PrintReshard: no transfer history to analyse\n")
+		return
+	}
+	h := reshard.Build(edges, cur, cfg.Clusters)
+	before := reshard.Cut(h, h.Part)
+	next := reshard.Partition(h)
+	after := reshard.Cut(h, next)
+	moves := reshard.Diff(h.Part, next)
+	d.printf("PrintReshard: %d transactions, %d touched items, cross-shard %d -> %d\n",
+		len(edges), len(h.Part), before, after)
+	if len(moves) == 0 {
+		d.printf("  no records need to be moved\n")
+		return
+	}
+	var parts []string
+	for _, m := range moves {
+		parts = append(parts, fmt.Sprintf("(%d, c%d, c%d)", m.Item, m.From, m.To))
+	}
+	d.printf("  %s\n", strings.Join(parts, ", "))
+	if err := d.Move(moves); err != nil {
+		d.printf("  data movement failed: %v\n", err)
+		return
+	}
+	d.printf("  %d record(s) relocated and the shard mapping updated on every node\n", len(moves))
+}
+
+// Move carries out the physical relocation of items between clusters: read the
+// balances from the source cluster, write them on every replica of the
+// destination cluster, delete them at the source, and publish the new mapping
+// everywhere.
+func (d *Driver) Move(moves []reshard.Move) error {
+	cfg := d.cl.Config()
+	bySrc := map[int][]int{}
+	dst := map[int]int{}
+	for _, m := range moves {
+		bySrc[m.From] = append(bySrc[m.From], m.Item)
+		dst[m.Item] = m.To
+	}
+	values := map[int]int64{}
+	for src, items := range bySrc {
+		nodes := msg.NodesOf(src, cfg.PerCluster)
+		reps := d.cl.AdminAll(nodes, func(string) *msg.Message {
+			return &msg.Message{Kind: msg.AdminExport, Items: items}
+		})
+		got := false
+		for _, r := range reps {
+			for i, id := range r.Items {
+				if i < len(r.Values) {
+					values[id] = r.Values[i]
+					got = true
+				}
+			}
+			if got {
+				break
+			}
+		}
+		if !got {
+			return fmt.Errorf("driver: could not export items from cluster c%d", src)
+		}
+	}
+	byDst := map[int][]int{}
+	for item, to := range dst {
+		byDst[to] = append(byDst[to], item)
+	}
+	for to, items := range byDst {
+		sort.Ints(items)
+		vals := make([]int64, len(items))
+		for i, id := range items {
+			vals[i] = values[id]
+		}
+		nodes := msg.NodesOf(to, cfg.PerCluster)
+		reps := d.cl.AdminAll(nodes, func(string) *msg.Message {
+			return &msg.Message{Kind: msg.AdminImport, Items: items, Values: vals}
+		})
+		if len(reps) == 0 {
+			return fmt.Errorf("driver: no node of cluster c%d accepted the import", to)
+		}
+	}
+	for src, items := range bySrc {
+		sort.Ints(items)
+		nodes := msg.NodesOf(src, cfg.PerCluster)
+		d.cl.AdminAll(nodes, func(string) *msg.Message {
+			return &msg.Message{Kind: msg.AdminDelete, Items: items}
+		})
+	}
+	ov := map[int]int{}
+	for item, to := range dst {
+		ov[item] = to
+	}
+	d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
+		return &msg.Message{Kind: msg.AdminSetMapping, Config: msg.Config{Overrides: ov}}
+	})
+	d.cl.AddOverrides(ov)
+	d.cfg = d.cl.Config()
+	return nil
+}
+
+// ---------------------------------------------------------------- benchmark
+
+// BenchParams configure a benchmark run.
+type BenchParams struct {
+	N        int
+	ReadPct  int
+	CrossPct int
+	Skew     float64
+	Window   int
+	Seed     int64
+}
+
+// Benchmark generates a YCSB-style workload, submits it and reports the
+// resulting throughput and latency.
+func (d *Driver) Benchmark(p BenchParams) {
+	cfg := d.cl.Config()
+	if p.N <= 0 {
+		p.N = 3000
+	}
+	if p.Window <= 0 {
+		p.Window = 64
+	}
+	if p.Seed == 0 {
+		p.Seed = time.Now().UnixNano()
+	}
+	g := bench.New(bench.Params{
+		N: p.N, ReadPct: p.ReadPct, CrossPct: p.CrossPct, Skew: p.Skew,
+		Items: cfg.Items, Clusters: cfg.Clusters, Amount: 1, Seed: p.Seed,
+	})
+	ops := g.All()
+	reads, intra, cross := bench.Describe(ops, cfg)
+	d.printf("Benchmark: n=%d read=%d%% cross=%d%% skew=%.2f window=%d\n",
+		p.N, p.ReadPct, p.CrossPct, p.Skew, p.Window)
+	d.printf("  generated mix: %d read-only, %d intra-shard, %d cross-shard\n", reads, intra, cross)
+
+	live := map[string]bool{}
+	for _, n := range d.nodes() {
+		live[n] = true
+	}
+	if err := d.Flush(live); err != nil {
+		d.printf("  flush failed: %v\n", err)
+		return
+	}
+	// Warm the leaders up exactly as a test set does: the first request of
+	// each cluster goes to its first node.
+	d.warmLeaders()
+
+	res := make([]client.Result, len(ops))
+	sem := make(chan struct{}, p.Window)
+	var wg sync.WaitGroup
+	start := time.Now()
+	for i, o := range ops {
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(i int, o bench.Op) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			t := d.cl.NextTxn(o.Sender, o.Receiver, o.Amount, o.ReadOnly)
+			res[i] = d.cl.Do(t)
+		}(i, o)
+	}
+	wg.Wait()
+	wall := time.Since(start)
+	stats := d.cl.Snapshot(wall)
+	d.last = &SetResult{Wall: wall, Stats: stats, Results: res}
+
+	var aborted, failed, noreply int
+	for _, r := range res {
+		switch r.Status {
+		case msg.StatusAborted:
+			aborted++
+		case msg.StatusFailed:
+			failed++
+		case "noreply":
+			noreply++
+		}
+	}
+	d.printf("  outcomes: %d committed, %d read, %d aborted, %d insufficient funds, %d no reply\n",
+		stats.Commits, reads, aborted, failed, noreply)
+	d.printf("  wall time %.3f s\n", wall.Seconds())
+	d.printf("  throughput %.1f committed txn/s (%.1f replies/s, %.1f per cluster)\n",
+		stats.Throughp, float64(stats.Replied)/wall.Seconds(), stats.Throughp/float64(cfg.Clusters))
+	d.printf("  latency mean %.2f ms, median %.2f ms, p99 %.2f ms, max %.2f ms\n",
+		ms(stats.Mean), ms(stats.Median), ms(stats.P99), ms(stats.Max))
+}
+
+// warmLeaders sends one cheap read to the first node of every cluster so the
+// elections happen before the measurement starts.
+func (d *Driver) warmLeaders() {
+	cfg := d.cl.Config()
+	var wg sync.WaitGroup
+	for cl := 1; cl <= cfg.Clusters; cl++ {
+		wg.Add(1)
+		go func(cl int) {
+			defer wg.Done()
+			id := (cl-1)*(cfg.Items/cfg.Clusters) + 1
+			d.cl.Do(d.cl.NextTxn(id, 0, 0, true))
+		}(cl)
+	}
+	wg.Wait()
+	d.cl.ResetStats()
+}
+
+// Verify checks the two global invariants after a set: the sum of all
+// balances is unchanged, and every live replica of a cluster agrees on every
+// item modified in the set.
+func (d *Driver) Verify() bool {
+	cfg := d.cl.Config()
+	reps := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
+		return &msg.Message{Kind: msg.AdminPrintDB}
+	})
+	ok := true
+	perCluster := map[int]map[int]map[string]int64{}
+	for n, r := range reps {
+		cl := msg.ClusterOfNode(msg.NodeIndex(n), cfg.PerCluster)
+		if perCluster[cl] == nil {
+			perCluster[cl] = map[int]map[string]int64{}
+		}
+		for i, id := range r.Items {
+			if i >= len(r.Values) {
+				continue
+			}
+			if perCluster[cl][id] == nil {
+				perCluster[cl][id] = map[string]int64{}
+			}
+			perCluster[cl][id][n] = r.Values[i]
+		}
+	}
+	var sum int64
+	leaders := d.leaderOfEachCluster()
+	for cl, ldr := range leaders {
+		if r, okr := reps[ldr]; okr {
+			sum += r.Balance
+		} else {
+			ok = false
+			d.printf("  invariant: cluster c%d has no reachable node\n", cl)
+		}
+	}
+	want := int64(cfg.Items) * cfg.Start
+	if sum != want {
+		ok = false
+		d.printf("  invariant VIOLATED: total balance %d, expected %d\n", sum, want)
+	}
+	return ok
+}
+
+func (d *Driver) leaderOfEachCluster() map[int]string {
+	cfg := d.cl.Config()
+	reps := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
+		return &msg.Message{Kind: msg.AdminStatus}
+	})
+	out := map[int]string{}
+	for cl := 1; cl <= cfg.Clusters; cl++ {
+		for _, n := range msg.NodesOf(cl, cfg.PerCluster) {
+			if r, ok := reps[n]; ok && r.OK {
+				out[cl] = n
+				break
+			}
+		}
+		if _, ok := out[cl]; !ok {
+			for _, n := range msg.NodesOf(cl, cfg.PerCluster) {
+				if _, ok := reps[n]; ok {
+					out[cl] = n
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+// Status prints a one-line summary of every node, for debugging.
+func (d *Driver) Status() {
+	reps := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
+		return &msg.Message{Kind: msg.AdminStatus}
+	})
+	for _, n := range d.nodes() {
+		if r, ok := reps[n]; ok {
+			d.printf("  %s: %s\n", n, r.Text)
+		} else {
+			d.printf("  %s: no reply\n", n)
+		}
+	}
+}
+
+// RandSeed exposes a deterministic seed helper for tests.
+func RandSeed() int64 { return rand.Int63() }

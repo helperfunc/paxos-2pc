@@ -1,0 +1,441 @@
+package node
+
+import (
+	"sort"
+	"time"
+
+	"shardbank/internal/msg"
+)
+
+// ------------------------------------------------------------- leadership --
+
+// startElection begins phase 1 of Multi-Paxos with a fresh ballot.
+func (n *Node) startElection() {
+	r := n.promised.Round
+	if n.ballot.Round > r {
+		r = n.ballot.Round
+	}
+	b := msg.Ballot{Round: r + 1, Node: n.idx}
+	n.promised = b
+	n.candidate = true
+	n.isLeader = false
+	n.leader = ""
+	n.promises = map[string][]msg.Entry{n.id: n.snapshotEntries()}
+	n.vlog("election: ballot=(%d,%d)", b.Round, b.Node)
+	n.broadcast(&msg.Message{Kind: msg.Prepare, Ballot: b, CommitUpto: n.lastExec})
+	n.checkPromises(b)
+}
+
+func (n *Node) snapshotEntries() []msg.Entry {
+	out := make([]msg.Entry, 0, len(n.seqLog)+len(n.caLog))
+	for _, e := range n.seqLog {
+		out = append(out, *e)
+	}
+	for _, e := range n.caLog {
+		out = append(out, *e)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Seq != out[j].Seq {
+			return out[i].Seq < out[j].Seq
+		}
+		return out[i].Second != out[j].Second && !out[i].Second
+	})
+	return out
+}
+
+func (n *Node) onPrepare(m *msg.Message) {
+	if !n.promised.Less(m.Ballot) && !n.promised.Zero() {
+		return // we already promised an equal or higher ballot
+	}
+	n.promised = m.Ballot
+	n.candidate = false
+	n.isLeader = false
+	n.leader = m.From
+	n.lastLeader = time.Now()
+	n.send(m.From, &msg.Message{
+		Kind:       msg.Promise,
+		Ballot:     m.Ballot,
+		Entries:    n.snapshotEntries(),
+		CommitUpto: n.lastExec,
+	})
+}
+
+func (n *Node) onPromise(m *msg.Message) {
+	if !n.candidate || m.Ballot != n.promised {
+		return
+	}
+	if n.promises == nil {
+		n.promises = map[string][]msg.Entry{}
+	}
+	n.promises[m.From] = m.Entries
+	n.checkPromises(m.Ballot)
+}
+
+// checkPromises turns a quorum of promises into a NEW-VIEW.
+func (n *Node) checkPromises(b msg.Ballot) {
+	if !n.candidate || len(n.promises) < n.quor {
+		return
+	}
+	n.candidate = false
+	n.ballot = b
+	n.isLeader = true
+	n.leader = n.id
+	n.lastLeader = time.Now()
+
+	// Merge: for every (seq, round) keep the value accepted under the highest
+	// ballot seen by the promise quorum.
+	seqBest := map[int]msg.Entry{}
+	caBest := map[int]msg.Entry{}
+	commitSeq := map[int]bool{}
+	commitCA := map[int]bool{}
+	maxSeq := 0
+	for _, entries := range n.promises {
+		for _, e := range entries {
+			dst, seen := seqBest, commitSeq
+			if e.Second {
+				dst, seen = caBest, commitCA
+			}
+			if cur, ok := dst[e.Seq]; !ok || cur.Ballot.Less(e.Ballot) {
+				dst[e.Seq] = e
+			}
+			if e.Committed {
+				seen[e.Seq] = true
+			}
+			if !e.Second && e.Seq > maxSeq {
+				maxSeq = e.Seq
+			}
+		}
+	}
+	// Fill the gaps with no-ops so execution can never stall.
+	var noops []int
+	for s := 1; s <= maxSeq; s++ {
+		if _, ok := seqBest[s]; !ok {
+			seqBest[s] = msg.Entry{Seq: s, Phase: msg.Noop}
+			noops = append(noops, s)
+		}
+	}
+	n.seqLog = map[int]*msg.Entry{}
+	n.caLog = map[int]*msg.Entry{}
+	n.votes = map[msg.Key]map[string]bool{}
+	n.sent = map[msg.Key]time.Time{}
+	entries := make([]msg.Entry, 0, len(seqBest)+len(caBest))
+	for s, e := range seqBest {
+		e.Ballot = b
+		e.Committed = e.Committed || commitSeq[s]
+		c := e
+		n.seqLog[s] = &c
+		entries = append(entries, c)
+	}
+	for s, e := range caBest {
+		// A second-round entry without its prepare entry can never execute;
+		// drop it (no locks or WAL records can exist for it either).
+		if p, ok := seqBest[s]; !ok || p.Phase != msg.Prep {
+			continue
+		}
+		e.Ballot = b
+		e.Committed = e.Committed || commitCA[s]
+		c := e
+		n.caLog[s] = &c
+		entries = append(entries, c)
+	}
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].Seq != entries[j].Seq {
+			return entries[i].Seq < entries[j].Seq
+		}
+		return !entries[i].Second && entries[j].Second
+	})
+	n.maxSeq = maxSeq
+	n.nextSeq = maxSeq + 1
+	n.promises = nil
+
+	n.recordView(n.id, b, entries, noops)
+	n.broadcast(&msg.Message{Kind: msg.NewView, Ballot: b, Entries: entries, CommitUpto: n.lastExec})
+	n.vlog("new-view: ballot=(%d,%d) entries=%d noops=%d", b.Round, b.Node, len(entries), len(noops))
+
+	// Re-propose everything that is not yet decided under the new ballot.
+	for _, e := range entries {
+		if e.Committed {
+			continue
+		}
+		k := msg.Key{Seq: e.Seq, Phase: e.Phase, Second: e.Second}
+		n.votes[k] = map[string]bool{n.id: true}
+		n.sent[k] = time.Now()
+		c := e
+		n.broadcast(&msg.Message{Kind: msg.Accept, Ballot: b, Seq: e.Seq, Phase: e.Phase, Second: e.Second, Entries: []msg.Entry{c}})
+		n.checkAcceptQuorum(k)
+	}
+	n.advance()
+	n.recoverInDoubt()
+	n.replayPending()
+}
+
+func (n *Node) recordView(leader string, b msg.Ballot, entries []msg.Entry, noops []int) {
+	rec := msg.NewViewRecord{
+		Node:    n.id,
+		Cluster: n.cl,
+		Ballot:  b,
+		Leader:  leader,
+		Entries: len(entries),
+		Noops:   noops,
+		At:      time.Now().UnixNano(),
+	}
+	for _, e := range entries {
+		rec.Seqs = append(rec.Seqs, e.Seq)
+		rec.Phases = append(rec.Phases, e.Phase.String())
+	}
+	n.views = append(n.views, rec)
+}
+
+func (n *Node) onNewView(m *msg.Message) {
+	if m.Ballot.Less(n.promised) {
+		return
+	}
+	n.promised = m.Ballot
+	n.ballot = m.Ballot
+	n.candidate = false
+	n.isLeader = false
+	n.leader = m.From
+	n.lastLeader = time.Now()
+
+	n.seqLog = map[int]*msg.Entry{}
+	n.caLog = map[int]*msg.Entry{}
+	n.maxSeq = 0
+	var noops []int
+	for i := range m.Entries {
+		e := m.Entries[i]
+		if e.Phase == msg.Noop {
+			noops = append(noops, e.Seq)
+		}
+		n.storeEntry(&e)
+	}
+	n.recordView(m.From, m.Ballot, m.Entries, noops)
+	n.advance()
+}
+
+func (n *Node) onHeartbeat(m *msg.Message) {
+	if m.Ballot.Less(n.promised) {
+		return
+	}
+	n.promised = m.Ballot
+	n.ballot = m.Ballot
+	n.leader = m.From
+	n.candidate = false
+	n.isLeader = m.From == n.id
+	n.lastLeader = time.Now()
+	if m.CommitUpto > n.maxSeq {
+		n.requestSync()
+	}
+}
+
+// ------------------------------------------------------------ replication --
+
+func (n *Node) storeEntry(e *msg.Entry) {
+	c := *e
+	if e.Second {
+		n.caLog[e.Seq] = &c
+		return
+	}
+	n.seqLog[e.Seq] = &c
+	if e.Seq > n.maxSeq {
+		n.maxSeq = e.Seq
+	}
+}
+
+// propose assigns the entry to the current ballot and drives phase 2.
+func (n *Node) propose(e msg.Entry) {
+	e.Ballot = n.ballot
+	n.storeEntry(&e)
+	k := msg.Key{Seq: e.Seq, Phase: e.Phase, Second: e.Second}
+	n.votes[k] = map[string]bool{n.id: true}
+	n.sent[k] = time.Now()
+	n.broadcast(&msg.Message{Kind: msg.Accept, Ballot: n.ballot, Seq: e.Seq, Phase: e.Phase, Second: e.Second, Entries: []msg.Entry{e}})
+	n.checkAcceptQuorum(k)
+}
+
+func (n *Node) onAccept(m *msg.Message) {
+	if m.Ballot.Less(n.promised) {
+		return
+	}
+	if n.promised.Less(m.Ballot) {
+		n.promised = m.Ballot
+	}
+	n.ballot = m.Ballot
+	n.leader = m.From
+	n.lastLeader = time.Now()
+	n.candidate = false
+	if m.From != n.id {
+		n.isLeader = false
+	}
+	for i := range m.Entries {
+		e := m.Entries[i]
+		cur := n.lookup(e.Seq, e.Second)
+		if cur != nil && cur.Committed {
+			continue
+		}
+		n.storeEntry(&e)
+	}
+	n.send(m.From, &msg.Message{Kind: msg.Accepted, Ballot: m.Ballot, Seq: m.Seq, Phase: m.Phase, Second: m.Second})
+}
+
+func (n *Node) lookup(seq int, second bool) *msg.Entry {
+	if second {
+		return n.caLog[seq]
+	}
+	return n.seqLog[seq]
+}
+
+func (n *Node) onAccepted(m *msg.Message) {
+	if !n.isLeader || m.Ballot != n.ballot {
+		return
+	}
+	k := msg.Key{Seq: m.Seq, Phase: m.Phase, Second: m.Second}
+	v := n.votes[k]
+	if v == nil {
+		return
+	}
+	v[m.From] = true
+	n.checkAcceptQuorum(k)
+}
+
+func (n *Node) checkAcceptQuorum(k msg.Key) {
+	if len(n.votes[k]) < n.quor {
+		return
+	}
+	e := n.lookup(k.Seq, k.Second)
+	if e == nil || e.Committed {
+		return
+	}
+	e.Committed = true
+	delete(n.votes, k)
+	delete(n.sent, k)
+	c := *e
+	n.broadcast(&msg.Message{Kind: msg.Commit, Ballot: n.ballot, Seq: k.Seq, Phase: k.Phase, Second: k.Second, Entries: []msg.Entry{c}, CommitUpto: n.lastExec})
+	n.commitEntry(&c)
+}
+
+func (n *Node) onCommit(m *msg.Message) {
+	if m.Ballot.Less(n.promised) {
+		return
+	}
+	if n.promised.Less(m.Ballot) {
+		n.promised = m.Ballot
+		n.ballot = m.Ballot
+	}
+	n.leader = m.From
+	n.lastLeader = time.Now()
+	for i := range m.Entries {
+		e := m.Entries[i]
+		e.Committed = true
+		n.storeEntry(&e)
+		n.commitEntry(&e)
+	}
+	if m.CommitUpto > n.maxSeq {
+		n.requestSync()
+	}
+}
+
+// commitEntry runs the execution rules for a newly decided entry.
+func (n *Node) commitEntry(e *msg.Entry) {
+	if e.Second {
+		if e.Seq <= n.lastExec && !n.caDone[e.Seq] {
+			n.caDone[e.Seq] = true
+			n.execCA(e)
+		}
+		return
+	}
+	n.advance()
+}
+
+// advance executes every sequenced entry that is decided and whose
+// predecessors have all executed, plus any second-round entry that was waiting
+// for its prepare entry.
+func (n *Node) advance() {
+	for {
+		e, ok := n.seqLog[n.lastExec+1]
+		if !ok || !e.Committed {
+			return
+		}
+		n.lastExec++
+		n.execSeq(e)
+		if ca, ok := n.caLog[n.lastExec]; ok && ca.Committed && !n.caDone[n.lastExec] {
+			n.caDone[n.lastExec] = true
+			n.execCA(ca)
+		}
+	}
+}
+
+func (n *Node) retransmit(now time.Time) {
+	for k, t := range n.sent {
+		if now.Sub(t) < n.tm.Retransmit {
+			continue
+		}
+		e := n.lookup(k.Seq, k.Second)
+		if e == nil || e.Committed {
+			delete(n.sent, k)
+			continue
+		}
+		n.sent[k] = now
+		c := *e
+		n.broadcast(&msg.Message{Kind: msg.Accept, Ballot: n.ballot, Seq: k.Seq, Phase: k.Phase, Second: k.Second, Entries: []msg.Entry{c}})
+	}
+}
+
+// --------------------------------------------------------------- catch-up --
+
+// requestSync asks the leader (or, if none is known, the whole cluster) for
+// the entries this node is missing.  It is the recovery path for R(ni).
+func (n *Node) requestSync() {
+	m := &msg.Message{Kind: msg.Sync, Seq: n.lastExec, Ballot: n.promised}
+	if n.leader != "" && n.leader != n.id {
+		n.send(n.leader, m)
+		return
+	}
+	n.broadcast(m)
+}
+
+func (n *Node) onSync(m *msg.Message) {
+	if !n.isLeader {
+		return
+	}
+	entries := n.snapshotEntries()
+	out := entries[:0]
+	for _, e := range entries {
+		if e.Committed {
+			out = append(out, e)
+		}
+	}
+	n.send(m.From, &msg.Message{
+		Kind:       msg.SyncRep,
+		Ballot:     n.ballot,
+		Entries:    out,
+		CommitUpto: n.lastExec,
+	})
+}
+
+func (n *Node) onSyncRep(m *msg.Message) {
+	if m.Ballot.Less(n.promised) {
+		return
+	}
+	n.promised = m.Ballot
+	n.ballot = m.Ballot
+	n.leader = m.From
+	n.lastLeader = time.Now()
+	n.isLeader = false
+	n.candidate = false
+	for i := range m.Entries {
+		e := m.Entries[i]
+		if cur := n.lookup(e.Seq, e.Second); cur != nil && cur.Committed {
+			continue
+		}
+		e.Committed = true
+		n.storeEntry(&e)
+	}
+	n.advance()
+	for seq, ca := range n.caLog {
+		if ca.Committed && seq <= n.lastExec && !n.caDone[seq] {
+			n.caDone[seq] = true
+			n.execCA(ca)
+		}
+	}
+	n.vlog("sync complete: lastExec=%d maxSeq=%d", n.lastExec, n.maxSeq)
+}
