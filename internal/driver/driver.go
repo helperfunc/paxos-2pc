@@ -191,8 +191,7 @@ func (d *Driver) runSegment(cmds []testcase.Cmd) []client.Result {
 		go func(i int, c testcase.Cmd) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			t := d.cl.NextTxn(c.Sender, c.Receiver, c.Amount, c.Op == testcase.Read)
-			out[i] = d.cl.Do(t)
+			out[i] = d.cl.Submit(c.Sender, c.Receiver, c.Amount, c.Op == testcase.Read)
 		}(i, c)
 	}
 	wg.Wait()
@@ -238,12 +237,24 @@ func (d *Driver) reportSet(r *SetResult) {
 				d.printf("  %-22s -> %s\n", c.String(), res.Status)
 			}
 		default:
-			d.printf("  %-22s -> %s (%.0fms, %s)\n", c.String(), res.Status,
-				float64(res.Latency.Microseconds())/1000, orDash(res.From))
+			d.printf("  %-22s -> %s (%.0fms, %s%s)\n", c.String(), res.Status,
+				float64(res.Latency.Microseconds())/1000, orDash(res.From), retryText(res.Retries))
 		}
 	}
 	d.printf("  set wall time %.3fs, %d/%d committed\n",
 		r.Wall.Seconds(), r.Stats.Commits, r.Stats.Total)
+}
+
+// retryText names the re-submissions a transfer needed to get past a lock.
+func retryText(n int) string {
+	switch n {
+	case 0:
+		return ""
+	case 1:
+		return ", 1 retry"
+	default:
+		return fmt.Sprintf(", %d retries", n)
+	}
 }
 
 func orDash(s string) string {

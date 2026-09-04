@@ -28,7 +28,9 @@ func (n *Node) release(txn string) {
 
 // ------------------------------------------------------- client interface --
 
-func (n *Node) reply(t msg.Txn, status string, bal int64) {
+// reply answers the client.  reason is empty unless it refines an aborted
+// status; the client uses it to decide whether re-submitting is worth while.
+func (n *Node) reply(t msg.Txn, status, reason string, bal int64) {
 	if t.Client == "" {
 		return
 	}
@@ -36,17 +38,18 @@ func (n *Node) reply(t msg.Txn, status string, bal int64) {
 		Kind:    msg.Reply,
 		Txn:     t,
 		Status:  status,
+		Reason:  reason,
 		Balance: bal,
 		Leader:  n.leader,
 		Ballot:  n.ballot,
 	})
 }
 
-func (n *Node) finish(t msg.Txn, status string, bal int64) {
-	n.done[t.ID] = result{status: status, balance: bal}
+func (n *Node) finish(t msg.Txn, status, reason string, bal int64) {
+	n.done[t.ID] = result{status: status, reason: reason, balance: bal}
 	delete(n.live, t.ID)
 	if n.isLeader {
-		n.reply(t, status, bal)
+		n.reply(t, status, reason, bal)
 	}
 }
 
@@ -55,14 +58,14 @@ func (n *Node) finish(t msg.Txn, status string, bal int64) {
 func (n *Node) onRequest(m *msg.Message) {
 	t := m.Txn
 	if r, ok := n.done[t.ID]; ok {
-		n.reply(t, r.status, r.balance) // exactly-once: replay the cached reply
+		n.reply(t, r.status, r.reason, r.balance) // exactly-once: replay the cached reply
 		return
 	}
 	if !n.isLeader {
 		if n.leader != "" && n.leader != n.id && time.Since(n.lastLeader) <= n.tm.Election {
 			c := *m
 			n.send(n.leader, &c)
-			n.reply(t, msg.StatusNotLeader, 0)
+			n.reply(t, msg.StatusNotLeader, "", 0)
 			return
 		}
 		n.buffer(m)
@@ -73,7 +76,7 @@ func (n *Node) onRequest(m *msg.Message) {
 	}
 	if t.ReadOnly {
 		if n.cfg.ClusterOf(t.Sender) != n.cl {
-			n.reply(t, msg.StatusNotLeader, 0)
+			n.reply(t, msg.StatusNotLeader, "", 0)
 			return
 		}
 		n.startRead(t)
@@ -82,7 +85,7 @@ func (n *Node) onRequest(m *msg.Message) {
 	sc := n.cfg.ClusterOf(t.Sender)
 	rc := n.cfg.ClusterOf(t.Receiver)
 	if sc != n.cl {
-		n.reply(t, msg.StatusNotLeader, 0)
+		n.reply(t, msg.StatusNotLeader, "", 0)
 		return
 	}
 	if sc == rc {
@@ -97,8 +100,8 @@ func (n *Node) onRequest(m *msg.Message) {
 func (n *Node) startIntra(t msg.Txn) {
 	if n.locked(t.Sender) || n.locked(t.Receiver) {
 		n.vlog("skip %s: locked", t.ID)
-		n.done[t.ID] = result{status: msg.StatusAborted}
-		n.reply(t, msg.StatusAborted, 0)
+		n.done[t.ID] = result{status: msg.StatusAborted, reason: msg.ReasonLocked}
+		n.reply(t, msg.StatusAborted, msg.ReasonLocked, 0)
 		return
 	}
 	n.lock(t.Sender, t.ID)
@@ -140,7 +143,7 @@ func (n *Node) tickReads(now time.Time) {
 			st = msg.StatusNotLeader
 		}
 		n.done[r.txn.ID] = result{status: st, balance: v}
-		n.reply(r.txn, st, v)
+		n.reply(r.txn, st, "", v)
 	}
 	n.reads = keep
 }
@@ -162,7 +165,7 @@ func (n *Node) execSeq(e *msg.Entry) {
 			status = msg.StatusSuccess
 		}
 		n.release(t.ID)
-		n.finish(t, status, 0)
+		n.finish(t, status, "", 0)
 	case msg.Prep:
 		n.execPrepare(e)
 	case msg.Abrt:
@@ -177,7 +180,7 @@ func (n *Node) execSeq(e *msg.Entry) {
 			p.voted = true
 			p.voteAbort = true
 			p.decided = true
-			n.done[t.ID] = result{status: msg.StatusAborted}
+			n.done[t.ID] = result{status: msg.StatusAborted, reason: msg.ReasonLocked}
 			if n.isLeader {
 				n.broadcastCluster(n.cfg.ClusterOf(t.Sender),
 					&msg.Message{Kind: msg.TPCAbortVote, Txn: t})
@@ -252,10 +255,17 @@ func (n *Node) execCA(e *msg.Entry) {
 	n.release(t.ID)
 
 	status := msg.StatusSuccess
+	reason := ""
 	if !commit {
 		status = msg.StatusAborted
+		if c := n.coords[t.ID]; c != nil && c.partAborted {
+			// The participant refused because the receiver was locked by
+			// another in-flight transaction; the transfer is worth retrying.
+			reason = msg.ReasonLocked
+		}
 		if ok, seen := n.prep[t.ID]; seen && !ok && sc == n.cl {
 			status = msg.StatusFailed // the sender did not have the funds
+			reason = ""
 		}
 	}
 	delete(n.prep, t.ID)
@@ -265,7 +275,7 @@ func (n *Node) execCA(e *msg.Entry) {
 			c.decided = true
 			c.decision = e.Phase
 		}
-		n.finish(t, status, 0)
+		n.finish(t, status, reason, 0)
 		if n.isLeader {
 			c := n.coords[t.ID]
 			if c == nil {
@@ -289,7 +299,7 @@ func (n *Node) execCA(e *msg.Entry) {
 			n.parts[t.ID] = p
 		}
 		p.decided = true
-		n.done[t.ID] = result{status: status}
+		n.done[t.ID] = result{status: status, reason: reason}
 		if n.isLeader {
 			n.broadcastCluster(sc, &msg.Message{Kind: msg.TPCAck, Txn: t, Outcome: e.Phase.String()})
 		}

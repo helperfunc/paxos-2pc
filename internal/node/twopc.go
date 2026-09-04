@@ -58,14 +58,14 @@ type partState struct {
 func (n *Node) startCross(t msg.Txn, rc int) {
 	if n.locked(t.Sender) {
 		n.vlog("skip %s: sender locked", t.ID)
-		n.done[t.ID] = result{status: msg.StatusAborted}
-		n.reply(t, msg.StatusAborted, 0)
+		n.done[t.ID] = result{status: msg.StatusAborted, reason: msg.ReasonLocked}
+		n.reply(t, msg.StatusAborted, msg.ReasonLocked, 0)
 		return
 	}
 	bal, ok := n.db.Get(t.Sender)
 	if !ok || bal < t.Amount {
 		n.done[t.ID] = result{status: msg.StatusFailed}
-		n.reply(t, msg.StatusFailed, 0)
+		n.reply(t, msg.StatusFailed, "", 0)
 		return
 	}
 	n.lock(t.Sender, t.ID)

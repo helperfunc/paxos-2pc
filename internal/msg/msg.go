@@ -208,6 +208,13 @@ const (
 	StatusReadOK    = "read"
 )
 
+// Reasons refine an aborted Reply.  They tell the client whether the outcome
+// is permanent or only reflects a lock another in-flight transaction happened
+// to hold, in which case re-submitting the transfer is worth while.
+const (
+	ReasonLocked = "locked" // skipped, or aborted, because a record was locked
+)
+
 // Message is the single wire type.
 type Message struct {
 	Kind    Kind
@@ -226,6 +233,7 @@ type Message struct {
 
 	// client protocol
 	Status  string
+	Reason  string // refines an aborted Status, see ReasonLocked
 	Balance int64
 	Leader  string
 

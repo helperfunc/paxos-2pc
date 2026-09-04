@@ -35,16 +35,17 @@ func start(t *testing.T, clusters, perCluster int, serial bool) *system {
 	t.Helper()
 	out := &strings.Builder{}
 	p, err := NewInProc(InProcOptions{
-		Clusters:   clusters,
-		PerCluster: perCluster,
-		Items:      9000,
-		Dir:        t.TempDir(),
-		Out:        out,
-		Window:     16,
-		Serial:     serial,
-		Timers:     fastTimers(),
-		Retries:    4,
-		Timeout:    400 * time.Millisecond,
+		Clusters:    clusters,
+		PerCluster:  perCluster,
+		Items:       9000,
+		Dir:         t.TempDir(),
+		Out:         out,
+		Window:      16,
+		Serial:      serial,
+		Timers:      fastTimers(),
+		Retries:     4,
+		Timeout:     400 * time.Millisecond,
+		RetryLocked: 8,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -167,11 +168,25 @@ func TestSet5CrossShardWithTwoOfThreeLive(t *testing.T) {
 	s.checkInvariants(t)
 }
 
-func TestSet9ConcurrentConflictsConserveMoney(t *testing.T) {
+func TestSet9ConcurrentConflictsAreRetriedUntilTheyCommit(t *testing.T) {
 	s := start(t, 3, 3, false)
-	s.run(t, s.set(t, "../../tests/testcases.csv", 9))
-	// Concurrent transactions on the same records may be skipped, but whatever
-	// happens the replicas must agree and no money may be created or lost.
+	r := s.run(t, s.set(t, "../../tests/testcases.csv", 9))
+	// Seven transfers over the same handful of records, all submitted at once.
+	// A leader skips whichever of them finds a record locked, so without the
+	// bounded client-side retry most of the set would never execute.
+	for i, res := range r.Results {
+		if res.Status != msg.StatusSuccess {
+			t.Errorf("transfer %d = %q after %d retries, want success\n%s",
+				i, res.Status, res.Retries, s.out.String())
+		}
+	}
+	s.wantBalance(t, 1, 11, "n1", "n2", "n3")
+	s.wantBalance(t, 2, 12, "n1", "n2", "n3")
+	s.wantBalance(t, 3, 9, "n1", "n2", "n3")
+	s.wantBalance(t, 4, 9, "n1", "n2", "n3")
+	s.wantBalance(t, 5, 9, "n1", "n2", "n3")
+	s.wantBalance(t, 6, 9, "n1", "n2", "n3")
+	s.wantBalance(t, 3001, 11, "n4", "n5", "n6")
 	s.checkInvariants(t)
 }
 

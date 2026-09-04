@@ -58,6 +58,7 @@ the driver exits (also on Ctrl+C).
 | `--items N` | 9000 | size of the data set |
 | `--window N` | 16 | maximum transactions in flight at the client |
 | `--serial` | off | closed-loop client (one transaction at a time) |
+| `--retry-locked N` | 8 | re-submissions of a transfer that was skipped or aborted because a record was locked; `0` disables |
 | `--verbose` | off | protocol logging on the replicas |
 | `--data DIR` | `data` | where the bbolt files live |
 
@@ -69,6 +70,7 @@ bank.exe run --tests tests\demo.csv          --auto
 bank.exe run --tests tests\testcases_new.csv --auto --sets 1,2,3,4,5,6,7,8,9,10
 bank.exe run --tests tests\testcases_new.csv --auto --sets 15 --clusters 5 --per-cluster 5
 bank.exe run --tests tests\testcases.csv     --auto --serial --sets 4,9
+bank.exe run --tests tests\testcases.csv     --auto --sets 9 --retry-locked 0
 ```
 
 A replica can also be started by hand:
@@ -82,23 +84,74 @@ bank.exe node --id n4 --clusters 3 --per-cluster 3 --items 9000 ^
 Sockets are bound to `127.0.0.1` only. Node `nI` listens on port `9200 + I`
 (n1 → 9201 … n25 → 9225); the client listens on 9200.
 
-### Concurrent versus serial mode
+### Concurrent versus serial mode, and the lock-conflict retry
 
 By default the client is **not** closed-loop: it keeps up to `--window`
 transactions of a segment in flight, which is what makes the throughput numbers
 in section 8 possible. The specification requires the leader to *skip* a
 transfer whose sender or receiver is already locked, so with a burst of
-conflicting transactions in flight some of them are legitimately skipped and
-reported as `aborted`. Run with `--serial` to get the sequential outcome, e.g.
-set 4 of `testcases.csv`:
+conflicting transactions in flight some of them are legitimately skipped.
+
+A skip is transient: the record is only busy because another transaction of the
+same burst has not finished yet. The client therefore **re-submits** such a
+transfer instead of giving up on it. A reply carries a reason next to its
+status, and the client retries exactly the two outcomes a lock caused:
+
+| outcome | reason | retried? |
+|---|---|---|
+| leader skipped the transfer, either record locked | `locked` | yes |
+| 2PC aborted because the participant's receiver was locked | `locked` | yes |
+| 2PC aborted on the coordinator's 2 s timeout, or in-doubt | — | no |
+| `failed`: the sender did not have the money | — | no |
+| no reply at all (the cluster lost its quorum) | — | no |
+
+Each re-submission is a **new** request with a fresh client timestamp, so the
+replicas' exactly-once cache executes it instead of replaying the old reply. It
+is sent after a randomised pause that starts around 10 ms and doubles up to
+200 ms, and at most `--retry-locked N` (default 8) times, so the whole sequence
+terminates even when a cluster has lost its majority: the bounded re-submission
+count multiplies the already bounded per-request attempt budget. Latency for
+`Performance` is measured over the whole sequence, from the first send to the
+final reply, and the set report names the re-submissions a transfer needed:
+
+```
+  (1, 3001, 1)           -> success (33ms, n1, 1 retry)
+```
+
+Retries never cross a segment boundary: a segment is finished, and its `F`/`R`
+command applied, only when every one of its transactions — re-submissions
+included — has a final outcome.
+
+`--retry-locked 0` restores the older behaviour, in which a skipped transfer is
+simply reported as `aborted`. The difference is clearest on set 9 of
+`testcases.csv`, seven transfers crowded onto seven records of which 1, 2 and
+3001 are each touched three times:
+
+```
+--retry-locked 0 :  typically only one to three of the seven commit, the rest are skipped
+default          :  7/7 commit; 1 = 11, 2 = 12, 3 = 9, 4 = 9, 5 = 9, 6 = 9, 3001 = 11
+--serial         :  7/7 commit, same balances
+```
+
+Retrying does not make the concurrent mode equivalent to `--serial`, because
+the order in which the leader admits the burst is still the order in which the
+requests happen to arrive. Set 4 of `testcases.csv` shows this:
 
 ```
 --serial :  (3001,3002,1) success  (3004,3005,1) success  (3004,3006,9) success  (3001,3003,10) failed
-default :  the third or fourth transfer may instead be skipped because 3004 / 3001 is still locked
+default :  (3001,3002,1) failed    (3004,3005,1) success  (3004,3006,9) success  (3001,3003,10) success
 ```
 
-In both cases money is conserved and every replica of the cluster agrees, which
-is what the driver's `verify` command checks.
+`(3001,3003,10)` reaches the leader first and takes 3001's lock, so
+`(3001,3002,1)` is skipped, re-submitted, and this time finds 3001 emptied by
+the transfer that overtook it, which is an insufficient balance and not a lock
+conflict. Money is conserved either way (3001=0, 3002=10, 3003=20 against
+3001=9, 3002=11, 3003=10) and every replica of the cluster agrees, which is
+what the driver's `verify` command checks.
+
+The benchmark deliberately does **not** retry: it measures how many
+transactions the system itself commits per second, so the conflict rate a skew
+setting produces must stay visible in its outcome mix.
 
 ### Tests
 
@@ -233,7 +286,8 @@ hold locks).
   cleanly on the replicas.
 * Intra-shard: if either record is locked the leader skips the transaction (no
   consensus instance is started, no sequence number is consumed) and replies
-  `aborted` so that the client does not hang. Otherwise it locks both, runs one
+  `aborted` with the reason `locked` so that the client does not hang and can
+  re-submit the transfer (see section 1). Otherwise it locks both, runs one
   Paxos instance, and every replica applies the transfer if the sender has
   enough money (`success`) or leaves the database untouched (`failed`),
   releasing both locks either way.
@@ -339,9 +393,11 @@ matching `C`/`A`:
   cluster, leader, number of entries, which sequence numbers were filled with
   no-ops, which replicas received it, and the log the new view installed.
 * **Performance** — throughput and latency measured *at the client*, from the
-  moment a transaction is sent to the moment its reply arrives: number
-  submitted, replies received, committed, wall time, committed transactions per
-  second, and mean / median / p99 / max latency.
+  moment a transaction is first sent to the moment its final reply arrives
+  (a transfer re-submitted after a lock conflict counts once, and its latency
+  covers the whole sequence): number submitted, replies received, committed,
+  wall time, committed transactions per second, and mean / median / p99 / max
+  latency.
 * **PrintReshard** — runs the resharding function over the recorded transaction
   history, prints the moved records as `(2007, c1, c2)` triplets, then performs
   the movement.
@@ -420,6 +476,7 @@ c1 as a plain intra-shard transaction. The integration test
 | participant waiting for an in-doubt outcome | 3 s |
 | client per-attempt timeout / attempts | 1 s / 4 |
 | admin request timeout | 3 s |
+| client lock-conflict backoff (jittered), re-submissions | 10 ms doubling to 200 ms, 8 |
 
 Measured on this machine (Windows 11, 9 replica processes plus the client on
 loopback, `--items 9000`, `bbolt` with `NoSync`), 9000 transactions per run:
@@ -464,12 +521,12 @@ cluster agrees on every modified item.
 | 1 | 1001=9 1002=11 on n1–n3, 3001=9 3002=11 on n4–n6, 6001=9 6002=11 on n7–n9; both reads return 11 |
 | 2 | after `F(n2)` c1 has one live replica and after `F(n5)` c2 has one, so `(1005,1006,1)` and `(3003,3004,1)` get no reply; reads return 10 |
 | 3 | `F(n9)`, `R(n9)` (n9 catches up and matches n8), `F(n7)` → c3 elects n8 under ballot (2,8) with a 5-entry new view; 7/7 transfers commit |
-| 4 | serial: success, success, success, failed (3001 has 9 < 10). Concurrent: some transfers are skipped on the 3001/3004 locks |
+| 4 | serial: success, success, success, failed (3001 has 9 < 10). Concurrent: `(3001,3003,10)` wins the race for 3001, so `(3001,3002,1)` is skipped, re-submitted, and then fails on the emptied balance: 3001=0 3002=10 3003=20 3004=0 3005=11 3006=19 |
 | 5 | three cross-shard transfers with two of three replicas live per cluster: 1001=9 3001=11, 3002=9 6001=11, 6002=9 1002=11; n3/n6/n9 stay at 10 |
 | 6 | 12/12 transfers commit while n3, n6 and n9 fail one after the other |
 | 7 | `F(n4)` leaves c2 without a majority, so the cross-shard transfers into it abort by coordinator timeout after 2 s; `F(n7)` does the same to c3 |
 | 8 | all three leaders fail in turn; c1, c2 and c3 each elect a new leader (6 new-view messages) and 5/5 transfers commit |
-| 9 | seven transactions on the same few records: serial 7/7 commit; concurrent most are skipped on locks, money still conserved |
+| 9 | seven transfers crowded onto a handful of records: 7/7 commit in both modes; 1=11 2=12 3=9 4=9 5=9 6=9 on n1–n3 and 3001=11 on n4–n6. Each concurrent transfer needs at most one re-submission; with `--retry-locked 0` typically only one to three of the seven get through |
 | 10 | 300 intra-shard transfers, 300/300 committed in 0.063 s |
 
 `bank.exe run --tests tests\demo.csv --auto`
@@ -477,7 +534,7 @@ cluster agrees on every modified item.
 | set | outcome |
 |---|---|
 | 1 | six cross-shard transfers between c1/c2/c3 with two of three replicas live: 6/6 commit |
-| 2 | one of the two transfers into 4001 aborts on the participant's lock and is undone through the WAL; after `F(n1)` and `F(n4)` c1 and c2 elect n2 and n5 (new views carrying `1:P 1:C 2:P 2:A`), `(1003,4001,1)` commits through them, and after `F(n2)` c1 has no majority so `(4001,1004,1)` aborts on the coordinator's 2 s timeout with 4001 restored. No lock is left held |
+| 2 | one of the two transfers into 4001 aborts on the participant's lock and is undone through the WAL, then the client re-submits it and it commits (c2's new view shows `1:P 1:C 2:A 3:P 3:C`); after `F(n1)` and `F(n4)` c1 and c2 elect n2 and n5, `(1003,4001,1)` commits through them, and after `F(n2)` c1 has no majority so `(4001,1004,1)` aborts on the coordinator's 2 s timeout with 4001 restored. 3/4 commit, 1001=1002=1003=9 and 4001=13. No lock is left held |
 | 3 | `F(n2)`, `R(n2)` — n2 catches up and agrees with n3 on every touched item; 9/9 transfers commit; the new view after `F(n1)` shows the mixed `I`/`P`/`C` log |
 | 4 | single transfer, commits |
 
@@ -488,8 +545,8 @@ spelling of a read-only request is accepted throughout):
 |---|---|
 | 1-4, 6, 10 | identical to `testcases.csv` |
 | 5 | six cross-shard transfers with two of three replicas live per cluster: 6/6 commit |
-| 7 | `F(n4)`, `F(n7)` and `F(n1)` leave c2 and c3 with one replica each; the transfers into them abort by coordinator timeout and the last two get no reply |
-| 8 | `R(n2)` then `F(n1)`, `F(n4)`, `F(n7)`: c1 keeps working through the recovered n2 and every transfer that still has a quorum commits |
+| 7 | `F(n4)`, `F(n7)` and `F(n1)` leave c2 and c3 with one replica each; the transfers into them abort by coordinator timeout and the last two get no reply. 3/6 commit: the first two both go into 3001, and the one that is skipped on the lock commits when it is re-submitted |
+| 8 | `R(n2)` then `F(n1)`, `F(n4)`, `F(n7)`: c1 keeps working through the recovered n2 and every transfer that still has a quorum commits, 7/8 |
 | 9 | ten transactions around `F(n2)` / `R(n2)` / `F(n2)` in c1, including cross-shard transfers to 4001: 10/10 commit |
 
 Set 15 needs the 5×5 layout:
@@ -514,11 +571,15 @@ request as required.
   per directed pair is preserved because each destination has a single writer
   goroutine; a full send queue drops the message, which a congested network
   would do anyway, and the protocol's retransmissions cover it.
-* **Skipped transactions still get a reply.** The specification says the leader
-  "simply skips" a transfer whose records are locked. The transaction is indeed
-  never proposed and consumes no sequence number, but the client is told
-  `aborted` so that a test set terminates instead of waiting for the retry
-  budget to run out.
+* **Skipped transactions still get a reply, and the client re-submits them.**
+  The specification says the leader "simply skips" a transfer whose records are
+  locked. The transaction is indeed never proposed and consumes no sequence
+  number, but the client is told `aborted` with the reason `locked` rather than
+  left to time out. Because a lock conflict is transient, the client then
+  re-submits the transfer as a new request, up to `--retry-locked` times (see
+  section 1). Concurrency, not the retry, is what reorders a burst; the retry
+  only keeps a legitimate transfer from being dropped because it lost a race.
+  `--retry-locked 0` gives the plain behaviour the specification describes.
 * **Read-only requests wait for the log to drain.** A read is answered once the
   leader has executed every entry it had accepted when the read arrived and the
   record is unlocked (or after 800 ms). Without this a read issued concurrently

@@ -59,6 +59,7 @@ type Options struct {
 
 type result struct {
 	status  string
+	reason  string // refines an aborted status, see msg.ReasonLocked
 	balance int64
 }
 

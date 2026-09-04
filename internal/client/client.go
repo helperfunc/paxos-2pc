@@ -6,6 +6,7 @@ package client
 
 import (
 	"errors"
+	"math/rand"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -22,16 +23,27 @@ const Endpoint = "client"
 type Result struct {
 	Txn     msg.Txn
 	Status  string
+	Reason  string
 	Balance int64
 	From    string
 	Latency time.Duration
 	Sent    time.Time
 	Done    time.Time
 	Replied bool
+	Retries int // re-submissions spent on lock conflicts
 }
 
 // Committed reports whether the transaction changed the database.
 func (r Result) Committed() bool { return r.Status == msg.StatusSuccess }
+
+// LockedOut reports whether the transaction was refused only because one of
+// its records was locked by another in-flight transaction: the leader skipped
+// it, or a two-phase commit aborted on the participant's lock.  Such an
+// outcome is transient, so re-submitting the transfer is worth while.  An
+// insufficient balance and a request that got no reply at all are not.
+func (r Result) LockedOut() bool {
+	return r.Replied && r.Status == msg.StatusAborted && r.Reason == msg.ReasonLocked
+}
 
 type pend struct {
 	ch    chan *msg.Message
@@ -44,7 +56,19 @@ type Options struct {
 	Retries   int           // attempts per transaction before giving up
 	Timeout   time.Duration // per-attempt timeout
 	AdminWait time.Duration
+
+	// RetryLocked bounds how often Submit re-sends a transfer that was
+	// refused because a record was locked.  Zero disables the behaviour.
+	RetryLocked int
 }
+
+// Backoff bounds for the lock-conflict retry: the first pause is around
+// minBackoff and doubles up to maxBackoff, with jitter so that a burst of
+// conflicting transfers does not retry in lock-step.
+const (
+	minBackoff = 10 * time.Millisecond
+	maxBackoff = 200 * time.Millisecond
+)
 
 // Client is the request driver.
 type Client struct {
@@ -248,6 +272,51 @@ func (c *Client) NextTxn(sender, receiver int, amount int64, readOnly bool) msg.
 // budget is exhausted.  It is safe for concurrent use: many transactions may
 // be in flight at once (the client is not closed-loop).
 func (c *Client) Do(t msg.Txn) Result {
+	r := c.attempt(t)
+	c.record(r)
+	return r
+}
+
+// Submit is Do plus the lock-conflict retry.  A transfer the leader skipped
+// because one of its records was locked (or a cross-shard transfer the
+// participant aborted for the same reason) is re-submitted as a *new* request
+// with a fresh timestamp, so the replicas' exactly-once cache does not answer
+// it from the previous reply.  At most Options.RetryLocked re-submissions are
+// made, which together with the bounded per-attempt budget of attempt
+// guarantees that Submit terminates even when a cluster has lost its quorum.
+// The reported latency covers the whole sequence, from the first send to the
+// final reply.
+func (c *Client) Submit(sender, receiver int, amount int64, readOnly bool) Result {
+	start := time.Now()
+	r := c.attempt(c.NextTxn(sender, receiver, amount, readOnly))
+	for r.Retries < c.opts.RetryLocked && r.LockedOut() {
+		tries := r.Retries + 1
+		time.Sleep(backoff(tries))
+		r = c.attempt(c.NextTxn(sender, receiver, amount, readOnly))
+		r.Retries = tries
+	}
+	r.Sent = start
+	r.Latency = r.Done.Sub(start)
+	c.record(r)
+	return r
+}
+
+// backoff is the randomised pause before the nth re-submission: minBackoff
+// doubled n-1 times and capped at maxBackoff, jittered over [d/2, 3d/2).
+func backoff(n int) time.Duration {
+	d := minBackoff
+	for i := 1; i < n && d < maxBackoff; i++ {
+		d *= 2
+	}
+	if d > maxBackoff {
+		d = maxBackoff
+	}
+	return d/2 + time.Duration(rand.Int63n(int64(d)))
+}
+
+// attempt sends one request and waits for its reply, retargeting on leader
+// hints and timeouts.  It does not record any statistics; Do and Submit do.
+func (c *Client) attempt(t msg.Txn) Result {
 	p := &pend{ch: make(chan *msg.Message, 4), retry: make(chan struct{}, 8)}
 	c.mu.Lock()
 	c.pends[t.ID] = p
@@ -272,12 +341,12 @@ func (c *Client) Do(t msg.Txn) Result {
 		select {
 		case m := <-p.ch:
 			res.Status = m.Status
+			res.Reason = m.Reason
 			res.Balance = m.Balance
 			res.From = m.From
 			res.Done = time.Now()
 			res.Latency = res.Done.Sub(start)
 			res.Replied = true
-			c.record(res)
 			return res
 		case <-p.retry:
 			// The node told us who the leader is; retarget without burning an
@@ -301,7 +370,6 @@ func (c *Client) Do(t msg.Txn) Result {
 	}
 	res.Done = time.Now()
 	res.Latency = res.Done.Sub(start)
-	c.record(res)
 	return res
 }
 

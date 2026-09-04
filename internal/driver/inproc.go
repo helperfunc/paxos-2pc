@@ -25,17 +25,18 @@ type InProc struct {
 
 // InProcOptions configure an in-process deployment.
 type InProcOptions struct {
-	Clusters   int
-	PerCluster int
-	Items      int
-	Dir        string
-	Out        io.Writer
-	Window     int
-	Serial     bool
-	Verbose    bool
-	Timers     node.Timers
-	Retries    int
-	Timeout    time.Duration
+	Clusters    int
+	PerCluster  int
+	Items       int
+	Dir         string
+	Out         io.Writer
+	Window      int
+	Serial      bool
+	Verbose     bool
+	Timers      node.Timers
+	Retries     int
+	Timeout     time.Duration
+	RetryLocked int
 }
 
 // NewInProc builds and starts a deployment.  Close must be called by the
@@ -75,7 +76,9 @@ func NewInProc(o InProcOptions) (*InProc, error) {
 		p.Nodes = append(p.Nodes, n)
 		p.trs = append(p.trs, tr)
 	}
-	cl := client.New(client.Options{Config: cfg, Retries: o.Retries, Timeout: o.Timeout})
+	cl := client.New(client.Options{
+		Config: cfg, Retries: o.Retries, Timeout: o.Timeout, RetryLocked: o.RetryLocked,
+	})
 	tr, err := transport.NewMem(p.Net, client.Endpoint, cl.Handle)
 	if err != nil {
 		p.Close()
