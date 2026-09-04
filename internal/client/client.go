@@ -89,8 +89,14 @@ func (h *Hub) Reset(verbose bool) {
 	defer h.mu.Unlock()
 	h.epoch++
 	for _, c := range h.clients {
-		if c.cur != nil && c.cur.timer != nil {
-			c.cur.timer.Stop()
+		if c.cur != nil {
+			// Unblock a Submit that is still waiting, so that a set which was
+			// cut short by the deadline cannot leak a goroutine.
+			if c.cur.timer != nil {
+				c.cur.timer.Stop()
+			}
+			c.cur.done <- Outcome{Req: c.cur.req, OK: false, Attempts: c.cur.attempts,
+				ReadPath: readPath(c.cur), Latency: time.Since(c.cur.start)}
 		}
 		c.ts = 0
 		c.view = 1

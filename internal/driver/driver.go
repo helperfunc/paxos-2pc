@@ -106,6 +106,10 @@ func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
 		return SetResult{}, err
 	}
 	res := SetResult{Set: s, Outcomes: make([]client.Outcome, len(s.Txns))}
+	// The submission goroutines write into res.Outcomes while the set runs. If
+	// the set deadline fires we read the slice before they are all finished, so
+	// the writes are guarded.
+	var outMu sync.Mutex
 	start := time.Now()
 
 	// Transactions are dispatched in file order. Different clients run in
@@ -141,7 +145,10 @@ func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
 						}
 					}
 					t := s.Txns[idx]
-					res.Outcomes[idx] = d.hub.Submit(cl, t.Type, t.Sender, t.Receiver, t.Amount)
+					o := d.hub.Submit(cl, t.Type, t.Sender, t.Receiver, t.Amount)
+					outMu.Lock()
+					res.Outcomes[idx] = o
+					outMu.Unlock()
 				}
 			}(c, idxs)
 		}
@@ -154,6 +161,10 @@ func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
 		}
 	}
 	res.Elapsed = time.Since(start)
+	outMu.Lock()
+	outcomes := append([]client.Outcome(nil), res.Outcomes...)
+	outMu.Unlock()
+	res.Outcomes = outcomes
 
 	// Let any last replies and certificates settle, then stop the replicas so
 	// that the inspection commands see a stable state.
@@ -266,14 +277,11 @@ func (d *Driver) invariants(s testcase.Set, res SetResult) (consistent, conserve
 	return
 }
 
+// darkTarget reports whether a Byzantine replica in this set was configured to
+// keep id in the dark. Such a replica legitimately falls behind, because
+// checkpointing is not implemented.
 func darkTarget(s testcase.Set, id string) bool {
-	for _, b := range s.Byzantine {
-		_ = b
-		if s.Attacks.IsDark(id) {
-			return true
-		}
-	}
-	return false
+	return len(s.Byzantine) > 0 && s.Attacks.IsDark(id)
 }
 
 func equalInts(a, b []int) bool {
