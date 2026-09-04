@@ -1,0 +1,578 @@
+# CSE 535 Project 3 — Sharded, replicated banking system
+
+A fault-tolerant distributed transaction processing system in Go. Data items are
+range-partitioned across clusters; every cluster replicates its shard with
+Multi-Paxos; transfers that span two clusters are committed with two-phase commit
+layered on top of Paxos. The repository also contains a YCSB-style benchmark and
+an offline hypergraph-partitioning resharder.
+
+---
+
+## 1. Build and run (Windows)
+
+Go 1.25 is expected at `C:\Users\huixu3\tools\go\bin\go.exe`. From the project
+directory:
+
+```
+set PATH=C:\Users\huixu3\tools\go\bin;%PATH%
+go build -o bank.exe ./cmd/bank
+```
+
+The only third-party dependency is `go.etcd.io/bbolt` (the embedded key-value
+DBMS each replica stores its shard in). Everything else is the standard library.
+
+### Running a test file
+
+```
+bank.exe run --tests tests\testcases.csv
+```
+
+This spawns the nine replica processes, hosts the single client process, and
+prompts before each set:
+
+```
+[next: set 1, 5 commands] > next
+[next: set 2, 9 commands] > printbalance 1002
+n1: 11, n2: 11, n3: 11
+[next: set 2, 9 commands] > printdb
+[next: set 2, 9 commands] > printview
+[next: set 2, 9 commands] > performance
+[next: set 2, 9 commands] > printreshard
+[next: set 2, 9 commands] > bench --n 9000 --read 20 --cross 30 --skew 0.8
+[next: set 2, 9 commands] > skip
+[next: set 3, 12 commands] > quit
+```
+
+`help` lists every command. The nodes are child processes and are killed when
+the driver exits (also on Ctrl+C).
+
+### Useful flags
+
+| flag | default | meaning |
+|---|---|---|
+| `--tests FILE` | `tests/testcases.csv` | test case CSV |
+| `--sets 2,3,15` | all | run only these set numbers |
+| `--auto` | off | run the selected sets without prompting; print PrintDB, PrintView, Performance and the invariant check after each |
+| `--clusters K` | 3 | number of clusters |
+| `--per-cluster M` | 3 | replicas per cluster |
+| `--items N` | 9000 | size of the data set |
+| `--window N` | 16 | maximum transactions in flight at the client |
+| `--serial` | off | closed-loop client (one transaction at a time) |
+| `--verbose` | off | protocol logging on the replicas |
+| `--data DIR` | `data` | where the bbolt files live |
+
+Examples used while developing:
+
+```
+bank.exe run --tests tests\testcases.csv     --auto
+bank.exe run --tests tests\demo.csv          --auto
+bank.exe run --tests tests\testcases_new.csv --auto --sets 1,2,3,4,5,6,7,8,9,10
+bank.exe run --tests tests\testcases_new.csv --auto --sets 15 --clusters 5 --per-cluster 5
+bank.exe run --tests tests\testcases.csv     --auto --serial --sets 4,9
+```
+
+A replica can also be started by hand:
+
+```
+bank.exe node --id n4 --clusters 3 --per-cluster 3 --items 9000 ^
+  --listen 127.0.0.1:9204 --peers n1=127.0.0.1:9201,...,n9=127.0.0.1:9209 ^
+  --client 127.0.0.1:9200 --data data
+```
+
+Sockets are bound to `127.0.0.1` only. Node `nI` listens on port `9200 + I`
+(n1 → 9201 … n25 → 9225); the client listens on 9200.
+
+### Concurrent versus serial mode
+
+By default the client is **not** closed-loop: it keeps up to `--window`
+transactions of a segment in flight, which is what makes the throughput numbers
+in section 8 possible. The specification requires the leader to *skip* a
+transfer whose sender or receiver is already locked, so with a burst of
+conflicting transactions in flight some of them are legitimately skipped and
+reported as `aborted`. Run with `--serial` to get the sequential outcome, e.g.
+set 4 of `testcases.csv`:
+
+```
+--serial :  (3001,3002,1) success  (3004,3005,1) success  (3004,3006,9) success  (3001,3003,10) failed
+default :  the third or fourth transfer may instead be skipped because 3004 / 3001 is still locked
+```
+
+In both cases money is conserved and every replica of the cluster agrees, which
+is what the driver's `verify` command checks.
+
+### Tests
+
+```
+go vet ./...
+gofmt -l .            (must print nothing)
+go test ./...
+go test -run TestOverRealSockets ./internal/driver   (loopback TCP smoke test)
+```
+
+`go test -race ./...` needs cgo and a C compiler; no gcc/clang is installed on
+this machine, so the suite was validated with repeated `go test -count=2 ./...`
+runs instead. The replica is a single-mutex state machine (see section 3), and
+every shared structure in the client and the transport is mutex- or
+channel-guarded.
+
+---
+
+## 2. Architecture
+
+```
+ client / driver process (port 9200)
+        |  REQUEST / REPLY, admin RPCs
+        v
+ +--------------+   +--------------+   +--------------+
+ | cluster c1   |   | cluster c2   |   | cluster c3   |
+ | n1 n2 n3     |<->| n4 n5 n6     |<->| n7 n8 n9     |    2PC PREPARE / PREPARED
+ | items 1-3000 |   |  3001-6000   |   |  6001-9000   |    COMMIT / ABORT / ACK
+ +--------------+   +--------------+   +--------------+
+   Multi-Paxos        Multi-Paxos        Multi-Paxos
+   + lock table       + lock table       + lock table
+   + WAL, bbolt       + WAL, bbolt       + WAL, bbolt
+```
+
+| package | responsibility |
+|---|---|
+| `internal/msg` | the single wire type, ballots, log entries, shard mapping |
+| `internal/transport` | `TCP` (streaming gob over one persistent connection per directed pair) and `Mem` (in-process, used by the tests) |
+| `internal/store` | bbolt wrapper: seed, get, apply deltas, import/export, modified-item set |
+| `internal/node` | the replica: Paxos (`paxos.go`), execution/locks/WAL (`exec.go`), 2PC roles (`twopc.go`) |
+| `internal/client` | leader tracking, retries, latency measurement, admin channel |
+| `internal/testcase` | CSV parser |
+| `internal/bench` | YCSB-style workload generator with a zipfian distribution |
+| `internal/reshard` | hypergraph partitioner |
+| `internal/driver` | set execution, F/R handling, the print functions, resharding movement, the prompt |
+| `cmd/bank` | `bank node` and `bank run` |
+
+### Message format
+
+Every message on the wire is one `msg.Message` struct encoded with
+`encoding/gob`. A single union struct (rather than an interface with registered
+concrete types) keeps the decoder allocation-light and the transport trivial.
+The fields that matter per message kind:
+
+| kind | fields |
+|---|---|
+| `PREPARE` | `Ballot`, `CommitUpto` |
+| `PROMISE` | `Ballot`, `Entries` (the whole accept log), `CommitUpto` |
+| `NEW-VIEW` | `Ballot`, `Entries` (merged log with no-ops in the gaps) |
+| `ACCEPT` | `Ballot`, `Seq`, `Phase`, `Second`, `Entries[0]` (the value) |
+| `ACCEPTED` | `Ballot`, `Seq`, `Phase`, `Second` |
+| `COMMIT` | `Ballot`, `Seq`, `Phase`, `Second`, `Entries[0]`, `CommitUpto` |
+| `SYNC` / `SYNC-REPLY` | `Seq` / `Entries`, `CommitUpto` |
+| `HEARTBEAT` | `Ballot`, `CommitUpto` |
+| `REQUEST` | `Txn` (id, sender, receiver, amount, read-only flag, client, timestamp) |
+| `REPLY` | `Txn`, `Status`, `Balance`, `Leader`, `Ballot` |
+| `2PC-PREPARE` / `PREPARED` / `ABORT-VOTE` / `COMMIT` / `ABORT` / `ACK` | `Txn`, `Seq` |
+| `2PC-INQUIRE` / `OUTCOME` | `Txn`, `Outcome` (`"C"` or `"A"`) |
+| admin | `ReqID`, `Config`, `Items`, `Values`, `Views`, `Text`, `OK`, `Balance` |
+
+Cross-cluster 2PC messages are addressed to **every** replica of the target
+cluster, because a cluster cannot know which replica currently leads its peer.
+A replica that is not the leader forwards the message to the leader it knows,
+or buffers it and triggers an election if there is none; the leader deduplicates
+by transaction id.
+
+---
+
+## 3. Multi-Paxos inside a cluster
+
+* A ballot is `(round, node index)`, ordered lexicographically.
+* Leader election is demand-driven, exactly as the project asks: the client
+  sends the first request of a set to n1 / n4 / n7, that replica sees it has no
+  leader, and runs phase 1 with ballot `(1, id)`. Replicas that receive a
+  request while a leader is known simply forward it (and tell the client who the
+  leader is so it can retarget).
+* `PROMISE` carries the replica's whole accept log. On a quorum of promises the
+  new leader merges the logs, keeping for each sequence number the value
+  accepted under the highest ballot, **fills every gap up to the highest
+  sequence number with a no-op**, broadcasts `NEW-VIEW`, and re-runs phase 2 for
+  every entry that is not yet committed.
+* The leader pipelines: it assigns the next sequence number and broadcasts
+  `ACCEPT` without waiting for the previous entry to be accepted or committed.
+* Uncommitted `ACCEPT`s are retransmitted every 200 ms.
+* A replica that notices it is behind (`CommitUpto` beyond its highest known
+  sequence number, or a recovery) pulls the missing entries with `SYNC`; the
+  leader answers with every committed entry. This is the catch-up path used by
+  `R(ni)`.
+* Client requests are deduplicated by transaction id, so a retried request is
+  answered from the reply cache instead of being executed twice.
+
+### The (sequence, phase) log
+
+Each entry is `(Seq, Phase, Second)`:
+
+| phase | meaning | ordered? |
+|---|---|---|
+| `NOOP` | filler inserted by a view change | yes |
+| `I` | intra-shard transfer | yes |
+| `P` | prepare round of a cross-shard transfer | yes |
+| `A` (with `AbortVote`) | a participant's standalone "receiver is locked" record | yes |
+| `C` / `A` (`Second = true`) | the second round of a cross-shard transfer, reusing the sequence number of its `P` entry | no |
+
+Ordered entries execute strictly in sequence order; `Second` entries execute as
+soon as they are committed **and** their `P` entry has executed, which is what
+lets a cross-shard transaction finish out of order with respect to unrelated
+transactions. Because a `Second` entry never occupies a sequence number of its
+own it can never create a gap in the ordered log. A `Second` entry that arrives
+at a view change without its `P` entry is discarded (it can neither execute nor
+hold locks).
+
+---
+
+## 4. Locks and the write-ahead log
+
+* The lock table is `item -> transaction id`, held in memory, exclusive locks
+  only.
+* The **leader** takes the locks when it decides to propose, which is also the
+  order in which it assigns sequence numbers; **replicas** take them when the
+  entry executes. Both therefore see the same conflicts, and the leader's view
+  is a conservative superset, so a transfer the leader admitted always executes
+  cleanly on the replicas.
+* Intra-shard: if either record is locked the leader skips the transaction (no
+  consensus instance is started, no sequence number is consumed) and replies
+  `aborted` so that the client does not hang. Otherwise it locks both, runs one
+  Paxos instance, and every replica applies the transfer if the sender has
+  enough money (`success`) or leaves the database untouched (`failed`),
+  releasing both locks either way.
+* Cross-shard: the coordinator keeps the lock on the sender and the participant
+  the lock on the receiver from the `P` entry until the `C`/`A` entry executes.
+* The WAL is `transaction id -> {item: applied delta}`, also in memory. The
+  prepare round writes it, a commit deletes it, an abort applies the negated
+  deltas and then deletes it. Keeping the lock table and the WAL in memory is
+  explicitly allowed by the assignment; only the balances live in the DBMS.
+
+---
+
+## 5. Two-phase commit across clusters
+
+Coordinator = the cluster holding the sender; participant = the cluster holding
+the receiver.
+
+1. The client sends `REQUEST` to the coordinator's leader. The leader checks
+   that the sender is unlocked and that `balance(s) >= amt`; otherwise it
+   answers `aborted` / `failed` immediately, without consensus.
+2. It locks the sender, assigns sequence number `s`, broadcasts
+   `ACCEPT(b, s, P, m)` inside its cluster and `2PC-PREPARE(t, m)` to the
+   participant cluster. When the `P` entry commits, every coordinator replica
+   debits the sender, writes the WAL undo record and keeps the lock.
+3. The participant's leader checks the lock on the receiver. Free → lock it, run
+   `ACCEPT(b, s', P, m)`, and on commit every replica credits the receiver, writes
+   its WAL record, and the leader sends `2PC-PREPARED`. Locked → run
+   `ACCEPT(b, s', A, m)` and send `2PC-ABORT-VOTE`.
+4. The coordinator commits when it has both `PREPARED` and its own executed
+   `P` entry; it aborts on an abort vote, on its own prepare failing (the sender
+   turned out to be short after all), or after 2 s without `PREPARED`. Either
+   way it replicates the decision as a `C` or `A` entry **at the same sequence
+   number** as the `P` entry, then sends `2PC-COMMIT` / `2PC-ABORT` to the
+   participant and the reply to the client. The abort message is skipped when
+   the participant is the one that voted to abort.
+5. The participant replicates the same decision at its own `P` sequence number,
+   releases its lock (commit) or undoes through the WAL and releases (abort),
+   and acknowledges. The coordinator resends the decision every 500 ms until the
+   acknowledgment arrives.
+
+So each involved replica appends exactly two entries per cross-shard
+transaction, one after the prepare phase and one after the decision.
+
+### Recovering an in-doubt transaction
+
+When a replica becomes leader it scans its merged log for `P` entries with no
+matching `C`/`A`:
+
+* **As coordinator** it aborts them. This is safe: the previous leader could
+  only have replied "success" after its `C` entry reached a majority, and any
+  entry that reached a majority is in the log the new leader merged from a
+  promise quorum.
+* **As participant** it cannot decide alone, so it sends `2PC-INQUIRE` to the
+  coordinator cluster; any replica that already knows the outcome answers
+  `2PC-OUTCOME`. If nobody answers within 3 s it aborts unilaterally rather than
+  hold the lock forever. This last step is a pragmatic heuristic, not a proof —
+  see "Known limitations".
+
+---
+
+## 6. Failures, recovery and flushing
+
+* `F(ni)` marks the replica disconnected: it drops every protocol message,
+  sends nothing, and **stops its timers** so its ballot cannot grow while it is
+  away. Administrative messages are still answered, which is what lets
+  `PrintBalance` show a stale replica (`n4: 8, n5: 8, n6: 10`).
+* `R(ni)` clears the flag, forgets any leadership, and issues a `SYNC` so the
+  leader ships every committed entry; the replica then replays them in sequence
+  order and its database catches up.
+* The driver keeps the ordering the assignment requires: it processes all the
+  transactions before an `F`/`R` to completion, applies the command, waits
+  150 ms, and only then starts the next segment.
+* The `Live Nodes` column is applied at flush time — the nodes it does not list
+  start the set disconnected. It is also given to the client, which then does
+  not waste retries on replicas that were never connected. Failures caused by
+  `F(ni)` during a set are *not* told to the client: finding the new leader is
+  the retry mechanism's job.
+* **FLUSH** happens before every set: each node recreates its bbolt file with
+  every item back at 10 units, and drops its log, lock table, WAL, reply cache,
+  view records, leadership and ballot. The client resets its leaders (back to
+  n1/n4/n7), its statistics, its transaction history and the shard mapping
+  (any resharding overrides are discarded).
+* After the last segment of a set the driver waits (up to 4 s) for the replicas
+  to release every lock. Without this, a client that exhausts its retry budget
+  while a two-phase commit is still resolving could observe a coordinator that
+  has debited the sender but has not yet run its abort round. If locks are still
+  held after the wait the driver prints a note; that happens exactly when a
+  cluster has lost its majority and therefore cannot resolve anything until the
+  next flush.
+
+---
+
+## 7. The required functions
+
+* **PrintBalance(id)** — asks every replica of the item's cluster in parallel
+  and prints `n4: 8, n5: 8, n6: 10`.
+* **PrintDB** — one command, all nodes queried in parallel. It prints, per
+  replica, the balance of every item modified during the current set (the union
+  over all replicas, so a lagging replica is visible), then the per-shard totals
+  taken from the most up-to-date replica of each cluster and the system total.
+* **PrintView** — collects the `NEW-VIEW` records every replica kept for the
+  current set and prints one line per message with its parameters: ballot,
+  cluster, leader, number of entries, which sequence numbers were filled with
+  no-ops, which replicas received it, and the log the new view installed.
+* **Performance** — throughput and latency measured *at the client*, from the
+  moment a transaction is sent to the moment its reply arrives: number
+  submitted, replies received, committed, wall time, committed transactions per
+  second, and mean / median / p99 / max latency.
+* **PrintReshard** — runs the resharding function over the recorded transaction
+  history, prints the moved records as `(2007, c1, c2)` triplets, then performs
+  the movement.
+* **Benchmark** — `bench --n N --read P --cross P --skew S --window W --seed X`.
+* **verify** / **status** — extra debugging commands: the global balance
+  invariant and a per-replica leader/ballot/lock summary.
+
+### The benchmark
+
+A YCSB-style generator with the three required knobs:
+
+* `--read P` — percentage of read-only transactions.
+* `--cross P` — percentage of the read-write transactions that cross shards.
+* `--skew S` — 0 gives a uniform distribution; larger values use the YCSB
+  zipfian generator with theta = S, so that the probability of record *i* is
+  proportional to 1/(i+1)^theta and a handful of hot keys attract most of the
+  traffic (raising the conflict rate). One zipfian stream is kept per cluster so
+  that the intra/cross ratio stays exactly as configured while hot spots still
+  form.
+
+The benchmark flushes the system, warms the leaders up (one cheap read per
+cluster, so the elections are not counted), then submits the workload with
+`--window` transactions in flight and reports the outcome mix, throughput and
+latency.
+
+### Resharding
+
+`PrintReshard [n]` models the last *n* transactions (all of them by default) as
+a hypergraph: vertices are the data items that were touched, hyperedges are the
+transactions. Read-only requests are single-vertex edges and are dropped, since
+they carry no locality information. A hyperedge is *cut* when its vertices do
+not all live in the same cluster — exactly the condition that forces the
+expensive two-phase commit path — so the objective is to minimise the number of
+cut edges.
+
+The partitioner starts from the current mapping (never from scratch, so
+untouched items stay where they are) and runs Fiduccia-Mattheyses style passes:
+in each pass every vertex is examined in id order and moved to the cluster that
+removes the most cut edges, provided the destination shard stays within the
+balance tolerance. Passes repeat until a pass makes no move (at most 8).
+
+The balance constraint is applied to the **full shard sizes** — how many of the
+9000 items each cluster holds, untouched ones included — with a 10 % tolerance.
+Constraining only the touched vertices would refuse obviously good moves
+whenever a workload happens to concentrate on one shard.
+
+The movement itself is offline and centralised in the driver: export the
+balances from the source cluster, import them on every replica of the
+destination cluster, delete them at the source, and publish the new mapping to
+every node and to the client. `PrintReshard` prints, for example:
+
+```
+PrintReshard: 7 transactions, 7 touched items, cross-shard 3 -> 0
+  (3001, c2, c1)
+  1 record(s) relocated and the shard mapping updated on every node
+```
+
+after which `(3001, 2, 1)` — previously a cross-shard transfer — is handled by
+c1 as a plain intra-shard transaction. The integration test
+`TestReshardingTurnsACrossShardTransferIntoAnIntraShardOne` asserts exactly that.
+
+---
+
+## 8. Timers and measured performance
+
+| timer | value |
+|---|---|
+| replica tick | 20 ms |
+| election timeout (leader presumed dead) | 300 ms |
+| election stagger per replica index | 40 ms |
+| leader heartbeat | 60 ms |
+| `ACCEPT` retransmission | 200 ms |
+| 2PC coordinator waiting for `PREPARED` | 2 s |
+| 2PC decision resend until `ACK` | 500 ms |
+| read-only request waiting for the log to drain | 800 ms |
+| participant waiting for an in-doubt outcome | 3 s |
+| client per-attempt timeout / attempts | 1 s / 4 |
+| admin request timeout | 3 s |
+
+Measured on this machine (Windows 11, 9 replica processes plus the client on
+loopback, `--items 9000`, `bbolt` with `NoSync`), 9000 transactions per run:
+
+| workload | window | throughput (committed txn/s) | per cluster | mean latency |
+|---|---|---|---|---|
+| 100 % intra-shard | 64 | 20 444 | 6 815 | 3.04 ms |
+| 100 % intra-shard | 128 | 20 590 | 6 863 | 5.93 ms |
+| 50 % read-only, rest intra-shard | 64 | 17 819 (35 773 replies/s) | 5 940 | 1.69 ms |
+| 20 % cross-shard | 64 | 14 915 | 4 972 | 4.17 ms |
+| 100 % cross-shard | 64 | 8 030 | 2 677 | 7.73 ms |
+| 20 % read, 30 % cross, skew 0.9 | 64 | 12 249 | 4 083 | 2.96 ms |
+
+Set 10 of `testcases.csv` (300 intra-shard transfers spread over the three
+clusters) commits all 300 in 0.063 s.
+
+The bonus target — 1 000 read-write transactions per second per cluster — is met
+with a wide margin on every mix. The main reasons are the pipelining leader
+(sequence numbers are handed out without waiting), the streaming gob transport
+(one persistent connection per directed pair, fire-and-forget sends, writes
+coalesced before each flush), and one bbolt write batch per committed entry with
+`NoSync` enabled.
+
+**Durability trade-off.** `NoSync` means bbolt does not `fsync` on every commit,
+so an operating-system crash could lose the tail of the balance updates. The
+assignment's failure model is fail-stop with in-memory recovery (a failed node
+keeps running and catches up through `SYNC`), and the whole system is flushed
+between sets, so nothing in the tests depends on crash durability. A production
+deployment would either turn `NoSync` off or group-commit with an explicit
+`Sync` per batch.
+
+---
+
+## 9. Results of the supplied test files
+
+`bank.exe run --tests tests\testcases.csv --auto` — every set preserves the
+global balance invariant (90 000 units) and every up-to-date replica of a
+cluster agrees on every modified item.
+
+| set | outcome |
+|---|---|
+| 1 | 1001=9 1002=11 on n1–n3, 3001=9 3002=11 on n4–n6, 6001=9 6002=11 on n7–n9; both reads return 11 |
+| 2 | after `F(n2)` c1 has one live replica and after `F(n5)` c2 has one, so `(1005,1006,1)` and `(3003,3004,1)` get no reply; reads return 10 |
+| 3 | `F(n9)`, `R(n9)` (n9 catches up and matches n8), `F(n7)` → c3 elects n8 under ballot (2,8) with a 5-entry new view; 7/7 transfers commit |
+| 4 | serial: success, success, success, failed (3001 has 9 < 10). Concurrent: some transfers are skipped on the 3001/3004 locks |
+| 5 | three cross-shard transfers with two of three replicas live per cluster: 1001=9 3001=11, 3002=9 6001=11, 6002=9 1002=11; n3/n6/n9 stay at 10 |
+| 6 | 12/12 transfers commit while n3, n6 and n9 fail one after the other |
+| 7 | `F(n4)` leaves c2 without a majority, so the cross-shard transfers into it abort by coordinator timeout after 2 s; `F(n7)` does the same to c3 |
+| 8 | all three leaders fail in turn; c1, c2 and c3 each elect a new leader (6 new-view messages) and 5/5 transfers commit |
+| 9 | seven transactions on the same few records: serial 7/7 commit; concurrent most are skipped on locks, money still conserved |
+| 10 | 300 intra-shard transfers, 300/300 committed in 0.063 s |
+
+`bank.exe run --tests tests\demo.csv --auto`
+
+| set | outcome |
+|---|---|
+| 1 | six cross-shard transfers between c1/c2/c3 with two of three replicas live: 6/6 commit |
+| 2 | one of the two transfers into 4001 aborts on the participant's lock and is undone through the WAL; after `F(n1)` and `F(n4)` c1 and c2 elect n2 and n5 (new views carrying `1:P 1:C 2:P 2:A`), `(1003,4001,1)` commits through them, and after `F(n2)` c1 has no majority so `(4001,1004,1)` aborts on the coordinator's 2 s timeout with 4001 restored. No lock is left held |
+| 3 | `F(n2)`, `R(n2)` — n2 catches up and agrees with n3 on every touched item; 9/9 transfers commit; the new view after `F(n1)` shows the mixed `I`/`P`/`C` log |
+| 4 | single transfer, commits |
+
+`bank.exe run --tests tests\testcases_new.csv --auto` (sets 1-10; the `-1002`
+spelling of a read-only request is accepted throughout):
+
+| set | outcome |
+|---|---|
+| 1-4, 6, 10 | identical to `testcases.csv` |
+| 5 | six cross-shard transfers with two of three replicas live per cluster: 6/6 commit |
+| 7 | `F(n4)`, `F(n7)` and `F(n1)` leave c2 and c3 with one replica each; the transfers into them abort by coordinator timeout and the last two get no reply |
+| 8 | `R(n2)` then `F(n1)`, `F(n4)`, `F(n7)`: c1 keeps working through the recovered n2 and every transfer that still has a quorum commits |
+| 9 | ten transactions around `F(n2)` / `R(n2)` / `F(n2)` in c1, including cross-shard transfers to 4001: 10/10 commit |
+
+Set 15 needs the 5×5 layout:
+
+```
+bank.exe run --tests tests\testcases_new.csv --auto --sets 15 --clusters 5 --per-cluster 5
+```
+
+All ten cross-shard transfers commit with exactly three of five replicas live in
+each cluster; 1801 is served by c2 (n6–n10), 3601 by c3, 5401 by c4, 7201 by c5,
+and the five leaders n1, n6, n11, n16, n21 are elected from the client's first
+request as required.
+
+---
+
+## 10. Design decisions and deviations
+
+* **Transport.** Messages are streamed as gob over one persistent TCP
+  connection per directed pair rather than over `net/rpc`. The protocol is pure
+  asynchronous message passing, so a request/response RPC would have forced the
+  leader's pipeline to wait for acknowledgements it does not need. FIFO order
+  per directed pair is preserved because each destination has a single writer
+  goroutine; a full send queue drops the message, which a congested network
+  would do anyway, and the protocol's retransmissions cover it.
+* **Skipped transactions still get a reply.** The specification says the leader
+  "simply skips" a transfer whose records are locked. The transaction is indeed
+  never proposed and consumes no sequence number, but the client is told
+  `aborted` so that a test set terminates instead of waiting for the retry
+  budget to run out.
+* **Read-only requests wait for the log to drain.** A read is answered once the
+  leader has executed every entry it had accepted when the read arrived and the
+  record is unlocked (or after 800 ms). Without this a read issued concurrently
+  with a transfer could return a value the client has not been told about yet.
+  The driver additionally treats a read-only row in a set as a barrier: the
+  transfers submitted before it are allowed to finish first.
+* **Execution-time balance check on the coordinator.** The leader checks
+  `balance(s) >= amt` when it admits a cross-shard transaction, but its database
+  may still be behind its own pipeline. Every replica therefore re-checks at
+  execution time, and if the debit cannot be applied the coordinator drives the
+  transaction to abort. The client sees `failed` in that case rather than
+  `aborted`.
+* **Cross-cluster messages are broadcast to the whole target cluster.** A
+  cluster has no way to know which replica currently leads its peer, and the
+  leader may change between the prepare and the decision. Non-leaders forward or
+  buffer; the leader deduplicates by transaction id.
+* **The invariant check uses the most up-to-date replica of each cluster.**
+  A disconnected replica is stale by construction, so summing every replica (or
+  picking an arbitrary one) would report false violations.
+* **`--items` is configurable** and the range mapping divides it evenly across
+  `--clusters`, which is how the 5×5 layout of set 15 gets 1800-item shards.
+  With the default 3 clusters the mandatory mapping (1–3000, 3001–6000,
+  6001–9000) is reproduced exactly.
+
+## 11. Known limitations
+
+* **A cluster that loses its majority keeps its locks.** If a leader locks a
+  record, proposes, and never reaches a quorum, or if a participant is left
+  prepared with no quorum to run the second round, the lock is held until the
+  next flush. The driver reports this as a note after the set. Resolving it
+  would need a lock lease or a leader-side proposal timeout; the assignment's
+  model (a set is a scenario, the system is flushed between sets) does not
+  require one.
+* **In-doubt participant resolution has a timeout fallback.** If the whole
+  coordinator cluster is unreachable, a newly elected participant leader aborts
+  after 3 s instead of blocking forever. Classic 2PC would block; aborting keeps
+  the test sets terminating, and the coordinator cluster reconciles on the next
+  flush.
+* **The lock table and the WAL are in memory**, as the assignment allows. Only
+  the balances are in bbolt. A replica that is killed and restarted (rather than
+  disconnected) therefore loses its in-flight 2PC state; the failure model of
+  the project is disconnection, and `R(ni)` is handled correctly.
+* **Only exclusive locks.** Read-only transactions do not take locks; they wait
+  for the record to be unlocked instead.
+* **`go test -race` was not run** because this machine has no C compiler (see
+  section 1).
+* **The resharding movement is offline.** It assumes no transaction is in
+  flight, exactly as the assignment permits.
+
+## 12. Acknowledgments
+
+This project was implemented with the assistance of an AI coding tool
+(Anthropic's Claude), used for writing and debugging the Go implementation, the
+test suite and this document. The design follows the project specification in
+`docs/spec.pdf` and the Multi-Paxos, two-phase locking and two-phase commit
+material from the course lectures. No other people, repositories or online
+sources were consulted.

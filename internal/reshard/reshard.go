@@ -6,9 +6,11 @@
 // it accesses.  A hyperedge is "cut" when its vertices do not all live in the
 // same cluster, which is exactly the condition that forces the expensive
 // two-phase commit path.  The partitioner therefore minimises the number of
-// cut hyperedges subject to a balance constraint on the number of touched
-// items per cluster, using a Fiduccia-Mattheyses style pass of greedy
-// single-vertex moves.
+// cut hyperedges subject to a balance constraint on the shard sizes, using
+// Fiduccia-Mattheyses style passes of greedy single-vertex moves: in each pass
+// every vertex is considered in turn and moved to the cluster that removes the
+// most cut edges, provided the destination shard stays within the tolerance.
+// Passes repeat until no move improves the cut.
 package reshard
 
 import (
