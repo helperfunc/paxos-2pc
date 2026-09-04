@@ -357,6 +357,16 @@ matching `C`/`A`:
 * `R(ni)` clears the flag, forgets any leadership, and issues a `SYNC` so the
   leader ships every committed entry; the replica then replays them in sequence
   order and its database catches up.
+* `R(ni)` also unblocks a cluster that had lost its majority. The leader keeps
+  retransmitting its uncommitted `ACCEPT`s every 200 ms, so the replica that
+  comes back accepts them, the pending instance reaches a quorum, executes, and
+  **every lock it held is released** — including the second round of a
+  two-phase commit whose coordinator had already timed out and decided to
+  abort, which the participant then applies through its WAL. The records are
+  usable again in the same set. The two tests named
+  `...LocksAreReleasedWhenAClusterRegainsItsMajority` in
+  `internal/driver/recovery_test.go` assert this for the intra-shard and for
+  the cross-shard path.
 * The driver keeps the ordering the assignment requires: it processes all the
   transactions before an `F`/`R` to completion, applies the command, waits
   150 ms, and only then starts the next segment.
@@ -374,9 +384,10 @@ matching `C`/`A`:
   to release every lock. Without this, a client that exhausts its retry budget
   while a two-phase commit is still resolving could observe a coordinator that
   has debited the sender but has not yet run its abort round. If locks are still
-  held after the wait the driver prints a note; that happens exactly when a
-  cluster has lost its majority and therefore cannot resolve anything until the
-  next flush.
+  held after the wait the driver prints a note. That happens when a cluster
+  lost its majority while one of its transactions was in flight and no replica
+  came back before the end of the set, so the leader could never commit the
+  pending instance.
 
 ---
 
@@ -606,13 +617,16 @@ request as required.
 
 ## 11. Known limitations
 
-* **A cluster that loses its majority keeps its locks.** If a leader locks a
-  record, proposes, and never reaches a quorum, or if a participant is left
-  prepared with no quorum to run the second round, the lock is held until the
-  next flush. The driver reports this as a note after the set. Resolving it
-  would need a lock lease or a leader-side proposal timeout; the assignment's
-  model (a set is a scenario, the system is flushed between sets) does not
-  require one.
+* **A cluster that never regains its majority keeps its locks.** If a leader
+  locks a record, proposes, and never reaches a quorum, or if a participant is
+  left prepared with no quorum to run the second round, the instance stays
+  undecided and the locks stay with it. They are released as soon as the
+  cluster can decide again, and a single `R(ni)` in the same set is enough for
+  that (section 6); the locks survive to the next flush only when no replica
+  comes back at all, which is what `testcases.csv` sets 2 and 8 do. There is
+  deliberately no lock lease and no leader-side proposal timeout: releasing a
+  lock while its transaction is still undecided would let a second transfer
+  read a balance the first one is about to change.
 * **In-doubt participant resolution has a timeout fallback.** If the whole
   coordinator cluster is unreachable, a newly elected participant leader aborts
   after 3 s instead of blocking forever. Classic 2PC would block; aborting keeps
