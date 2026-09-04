@@ -42,6 +42,7 @@ type Driver struct {
 type SetResult struct {
 	Set     testcase.Set
 	Results []client.Result
+	Events  []string // one report line per F/R command, in CSV order
 	Wall    time.Duration
 	Stats   client.Stats
 }
@@ -117,7 +118,7 @@ func (d *Driver) RunSet(s testcase.Set) (*SetResult, error) {
 		out := d.runSegment(seg.Txns)
 		res.Results = append(res.Results, out...)
 		for _, c := range seg.After {
-			d.applyControl(c)
+			res.Events = append(res.Events, d.applyControl(c))
 		}
 	}
 	res.Wall = time.Since(start)
@@ -198,7 +199,10 @@ func (d *Driver) runSegment(cmds []testcase.Cmd) []client.Result {
 	return out
 }
 
-func (d *Driver) applyControl(c testcase.Cmd) {
+// applyControl fails or recovers one node between two segments and returns
+// the line the set report prints for it.  Nothing is written here: the report
+// lists events and transactions in the order the CSV spells them.
+func (d *Driver) applyControl(c testcase.Cmd) string {
 	kind := msg.AdminFail
 	verb := "fail"
 	if c.Op == testcase.Recover {
@@ -206,22 +210,24 @@ func (d *Driver) applyControl(c testcase.Cmd) {
 		verb = "recover"
 	}
 	if _, err := d.cl.Admin(c.Node, &msg.Message{Kind: kind}); err != nil {
-		d.printf("  %s(%s): no acknowledgment (%v)\n", strings.ToUpper(verb[:1]), c.Node, err)
-		return
+		return fmt.Sprintf("  %s(%s): no acknowledgment (%v)",
+			strings.ToUpper(verb[:1]), c.Node, err)
 	}
-	d.printf("  -- %s %s --\n", verb, c.Node)
 	// Give the cluster a moment to notice the change before the next segment.
 	time.Sleep(150 * time.Millisecond)
+	return fmt.Sprintf("  -- %s %s --", verb, c.Node)
 }
 
+// reportSet prints one line per row of the test set, in the order the CSV
+// lists them, so an F or R appears between the transactions it separates.
 func (d *Driver) reportSet(r *SetResult) {
-	for i, c := range r.Set.Cmds {
-		_ = i
-		_ = c
-	}
-	idx := 0
+	idx, ev := 0, 0
 	for _, c := range r.Set.Cmds {
 		if c.Op == testcase.Fail || c.Op == testcase.Recover {
+			if ev < len(r.Events) {
+				d.printf("%s\n", r.Events[ev])
+				ev++
+			}
 			continue
 		}
 		if idx >= len(r.Results) {

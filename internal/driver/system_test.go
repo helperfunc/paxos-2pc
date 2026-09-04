@@ -190,6 +190,30 @@ func TestSet9ConcurrentConflictsAreRetriedUntilTheyCommit(t *testing.T) {
 	s.checkInvariants(t)
 }
 
+// TestTheSetReportFollowsTheOrderOfTheCSV checks that a failure or recovery
+// is printed between the transactions it separates, not before all of them.
+func TestTheSetReportFollowsTheOrderOfTheCSV(t *testing.T) {
+	s := start(t, 3, 3, true)
+	s.out.Reset()
+	s.run(t, s.set(t, "../../tests/demo.csv", 2))
+	out := s.out.String()
+	want := []string{
+		"(1001, 4001, 1)", "(1002, 4001, 1)", "-- fail n1 --", "-- fail n4 --",
+		"(1003, 4001, 1)", "-- fail n2 --", "(4001, 1004, 1)",
+	}
+	prev := -1
+	for _, w := range want {
+		i := strings.Index(out, w)
+		if i < 0 {
+			t.Fatalf("the report does not mention %q\n%s", w, out)
+		}
+		if i < prev {
+			t.Errorf("%q is reported out of CSV order\n%s", w, out)
+		}
+		prev = i
+	}
+}
+
 func TestDemoSet2LeaderFailuresAndCoordinatorTimeout(t *testing.T) {
 	s := start(t, 3, 3, true)
 	r := s.run(t, s.set(t, "../../tests/demo.csv", 2))
