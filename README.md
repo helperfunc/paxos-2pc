@@ -77,6 +77,10 @@ sequence number seen, `PrintView`, and `PrintLog` for all seven replicas.
 All sockets bind to `127.0.0.1` only: replicas use TCP `9101`..`9107`, the
 client/driver process uses `9100`.
 
+`run` additionally passes `--exit-with-parent` to the replicas it spawns; see
+§9.1. A replica started by hand as above does not get that flag and lives until
+Ctrl+C.
+
 ### Tests
 
 ```powershell
@@ -388,6 +392,29 @@ messages from the previous set are discarded by an epoch counter.
 
 A replica that is not in the set's `Live` list drops every protocol message,
 sends nothing, and runs no timers — it simply does not participate.
+
+### 9.1 When something goes wrong
+
+The seven replicas are separate processes, so the run has to survive one of them
+going away, and it must never stop without saying why.
+
+* **Replicas leave with their driver.** `run` hands every replica it spawns a
+  pipe on standard input and holds the write end; `bank node --exit-with-parent`
+  shuts the replica down as soon as that pipe reports end of file, which happens
+  the moment the driver is gone, however it died. Without this a driver that is
+  killed rather than shut down leaves seven replicas holding `9101`..`9107`, and
+  then **every later run fails at start-up** with a bind error, which looks
+  nothing like the original crash.
+* **A replica that stops answering is a result, not a fatal error.** If a replica
+  does not answer the inspection calls at the end of a set, the driver prints
+  `! replica did not answer the inspection calls: nX: ...` in that set's report,
+  leaves it out of the consistency and conservation checks, and finishes the set.
+* **A set that cannot even be set up does not abort the run.** If the flush at
+  the start of a set fails, the driver prints
+  `!! set N could not be run: ...` where the report would have been, runs the
+  remaining sets, and only then exits non-zero naming the sets it skipped.
+* **No silent exit.** Every path out of `bank run` prints why first, panics
+  included, and every one of them stops the replicas on the way out.
 
 ---
 

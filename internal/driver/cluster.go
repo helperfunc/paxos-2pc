@@ -2,6 +2,7 @@ package driver
 
 import (
 	"fmt"
+	"io"
 	"net/rpc"
 	"os"
 	"os/exec"
@@ -83,6 +84,7 @@ func (c *MemCluster) Close() { c.net.Close() }
 // over TCP.
 type ProcCluster struct {
 	cmds   []*exec.Cmd
+	alive  []io.Closer // write ends of the pipes that tell the replicas we are still here
 	ctrl   map[string]*rpc.Client
 	client *transport.RPCTransport
 }
@@ -97,7 +99,9 @@ func StartProcCluster(exe string, verbose bool) (*ProcCluster, error) {
 	}
 	clientTr, err := transport.NewRPC(msg.ClientEndpoint, ClientAddr, peers, nil)
 	if err != nil {
-		return nil, fmt.Errorf("client endpoint on %s: %w", ClientAddr, err)
+		return nil, fmt.Errorf("client endpoint on %s: %w (another run may still be going, "+
+			"or an earlier one left its replicas behind: stop every 'bank node' process and try again)",
+			ClientAddr, err)
 	}
 	c := &ProcCluster{ctrl: map[string]*rpc.Client{}, client: clientTr}
 	var peerList []string
@@ -106,26 +110,40 @@ func StartProcCluster(exe string, verbose bool) (*ProcCluster, error) {
 	}
 	for _, id := range msg.NodeIDs() {
 		args := []string{"node", "--id", id, "--listen", addrs[id],
-			"--peers", strings.Join(peerList, ","), "--client", ClientAddr}
+			"--peers", strings.Join(peerList, ","), "--client", ClientAddr,
+			"--exit-with-parent"}
 		if verbose {
 			args = append(args, "--verbose")
 		}
 		cmd := exec.Command(exe, args...)
 		cmd.Stdout = os.Stdout
 		cmd.Stderr = os.Stderr
+		// The replica watches this pipe and leaves when it closes, which
+		// happens as soon as this process is gone however it died. Replicas
+		// that outlive their driver would hold 9101-9107 and break every later
+		// run with a bind error that says nothing about the original crash.
+		alive, err := cmd.StdinPipe()
+		if err != nil {
+			c.Close()
+			return nil, fmt.Errorf("pipe for %s: %w", id, err)
+		}
 		if err := cmd.Start(); err != nil {
+			_ = alive.Close()
 			c.Close()
 			return nil, fmt.Errorf("starting %s: %w", id, err)
 		}
 		c.cmds = append(c.cmds, cmd)
+		c.alive = append(c.alive, alive)
 	}
 	deadline := time.Now().Add(20 * time.Second)
 	for _, id := range msg.NodeIDs() {
 		for {
 			cl, err := transport.Dial(addrs[id], 500*time.Millisecond)
 			if err == nil {
+				// The port answers a little before the replica behind it
+				// exists; a blank Node field means it is not there yet.
 				var resp msg.ControlResp
-				if err := cl.Call("Peer.Control", &msg.ControlReq{Op: msg.OpPrintDB}, &resp); err == nil {
+				if err := cl.Call("Peer.Control", &msg.ControlReq{Op: msg.OpPrintDB}, &resp); err == nil && resp.Node == id {
 					c.ctrl[id] = cl
 					break
 				}
@@ -133,7 +151,8 @@ func StartProcCluster(exe string, verbose bool) (*ProcCluster, error) {
 			}
 			if time.Now().After(deadline) {
 				c.Close()
-				return nil, fmt.Errorf("replica %s did not come up on %s", id, addrs[id])
+				return nil, fmt.Errorf("replica %s did not come up on %s "+
+					"(its own error, if any, was printed above)", id, addrs[id])
 			}
 			time.Sleep(50 * time.Millisecond)
 		}
@@ -149,7 +168,7 @@ func (c *ProcCluster) Control(id string, req msg.ControlReq) (msg.ControlResp, e
 	}
 	var resp msg.ControlResp
 	if err := cl.Call("Peer.Control", &req, &resp); err != nil {
-		return msg.ControlResp{}, err
+		return msg.ControlResp{}, fmt.Errorf("%s on %s: %w", req.Op, id, err)
 	}
 	return resp, nil
 }
@@ -162,6 +181,12 @@ func (c *ProcCluster) Close() {
 	for _, cl := range c.ctrl {
 		_ = cl.Close()
 	}
+	// Closing the write ends asks the replicas to leave on their own; the kill
+	// below is the backstop for one that is wedged.
+	for _, a := range c.alive {
+		_ = a.Close()
+	}
+	c.alive = nil
 	for _, cmd := range c.cmds {
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()

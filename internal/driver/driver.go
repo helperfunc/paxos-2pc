@@ -56,6 +56,10 @@ type SetResult struct {
 	Balances   map[string][]int // node -> balances in client order
 	Consistent bool
 	Conserved  bool
+	// Unreachable holds one line per replica that did not answer the
+	// inspection calls at the end of the set. A replica that dies is a result
+	// to report, not a reason to abandon the remaining sets.
+	Unreachable []string
 }
 
 // Driver runs sets against a cluster.
@@ -92,7 +96,7 @@ func (d *Driver) Flush(s testcase.Set) error {
 			cfg.Attacks = s.Attacks
 		}
 		if _, err := d.cluster.Control(id, msg.ControlReq{Op: msg.OpFlush, Cfg: cfg}); err != nil {
-			return err
+			return fmt.Errorf("flushing %s for set %d: %w", id, s.Number, err)
 		}
 	}
 	d.hub.Reset(d.cfg.Verbose)
@@ -177,7 +181,10 @@ func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
 	for _, id := range msg.NodeIDs() {
 		r, err := d.cluster.Control(id, msg.ControlReq{Op: msg.OpPrintDB})
 		if err != nil {
-			return res, err
+			// A replica that has gone away costs us its row; it must not cost
+			// us the report for this set or the sets that follow.
+			res.Unreachable = append(res.Unreachable, fmt.Sprintf("%s: %v", id, err))
+			continue
 		}
 		res.Balances[id] = r.Balances
 		if r.View > res.FinalView && s.IsLive(id) && !s.IsByzantine(id) {
@@ -251,7 +258,11 @@ func (d *Driver) invariants(s testcase.Set, res SetResult) (consistent, conserve
 	var reference []int
 	var refNode string
 	for _, id := range s.Live {
-		bal := res.Balances[id]
+		bal, ok := res.Balances[id]
+		if !ok {
+			// The replica did not answer; SetResult.Unreachable already says so.
+			continue
+		}
 		sum := 0
 		for _, b := range bal {
 			sum += b
@@ -330,6 +341,9 @@ func (d *Driver) Summary(res SetResult) {
 		res.FinalView, res.Installed, res.Rounds)
 	d.printf("money conserved on every live replica: %v; honest live replicas agree: %v\n",
 		res.Conserved, res.Consistent)
+	for _, u := range res.Unreachable {
+		d.printf("  ! replica did not answer the inspection calls: %s\n", u)
+	}
 }
 
 // PrintDB prints the datastore of every replica.
@@ -499,6 +513,7 @@ func (d *Driver) Run(sets []testcase.Set, in io.Reader) error {
 		want[s] = true
 	}
 	rd := bufio.NewReader(in)
+	var failed []int
 	for _, s := range sets {
 		if len(want) > 0 && !want[s.Number] {
 			continue
@@ -507,7 +522,12 @@ func (d *Driver) Run(sets []testcase.Set, in io.Reader) error {
 		d.printf("Running set %d (%d transactions)\n", s.Number, len(s.Txns))
 		res, err := d.RunSet(s)
 		if err != nil {
-			return err
+			// Setting a set up can fail, for instance because a replica has
+			// died, but that is this set's problem. Say so where the report
+			// would have been and carry on with the next one.
+			d.printf("\n!! set %d could not be run: %v\n", s.Number, err)
+			failed = append(failed, s.Number)
+			continue
 		}
 		d.Summary(res)
 		if d.cfg.Auto {
@@ -518,8 +538,11 @@ func (d *Driver) Run(sets []testcase.Set, in io.Reader) error {
 			continue
 		}
 		if quit := d.prompt(rd, s); quit {
-			return nil
+			break
 		}
+	}
+	if len(failed) > 0 {
+		return fmt.Errorf("could not run set(s) %v; see the messages above", failed)
 	}
 	return nil
 }

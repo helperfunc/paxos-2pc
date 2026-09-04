@@ -7,10 +7,13 @@ package main
 import (
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"pbftbank/internal/client"
@@ -45,6 +48,7 @@ func usage() {
 
 usage:
   bank node --id <nX> --listen <addr> --peers n1=addr,...,n7=addr --client <addr> [--verbose]
+            [--exit-with-parent]
   bank run  --tests <file.csv> [--auto] [--sets 1,5] [--verbose] [--in-process]
 
 'bank run' spawns the seven replica processes itself; 'bank node' is what it
@@ -59,6 +63,8 @@ func runNode(args []string) {
 	peers := fs.String("peers", "", "comma separated id=addr list of all replicas")
 	clientAddr := fs.String("client", driver.ClientAddr, "address of the client process")
 	verbose := fs.Bool("verbose", false, "log protocol events")
+	withParent := fs.Bool("exit-with-parent", false,
+		"shut down as soon as standard input reports end of file; 'bank run' passes this and holds the write end of the pipe")
 	_ = fs.Parse(args)
 	if *id == "" || *listen == "" || *peers == "" {
 		fs.Usage()
@@ -75,21 +81,49 @@ func runNode(args []string) {
 	}
 	table[msg.ClientEndpoint] = *clientAddr
 
-	var n *node.Node
+	// The listener starts accepting inside NewRPC, before the replica itself
+	// exists, and 'bank run' probes every replica with a control call the
+	// moment its port answers. The handler therefore has to cope with that
+	// window instead of dereferencing a nil replica; the empty response leaves
+	// the Node field blank, which is how the probe tells "not ready yet" from
+	// a real answer.
+	var holder atomic.Pointer[node.Node]
 	tr, err := transport.NewRPC(*id, *listen, table, func(req msg.ControlReq) msg.ControlResp {
+		n := holder.Load()
+		if n == nil {
+			return msg.ControlResp{}
+		}
 		return n.Control(req)
 	})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "%s: %v\n", *id, err)
 		os.Exit(1)
 	}
-	n = node.New(*id, tr, *verbose)
+	holder.Store(node.New(*id, tr, *verbose))
 	if *verbose {
 		fmt.Printf("replica %s listening on %s\n", *id, tr.Addr())
 	}
+
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt)
-	<-sig
+
+	// Leave with the driver. 'bank run' hands every replica a pipe on standard
+	// input and keeps the write end for as long as it lives, so the read below
+	// returns as soon as the driver is gone however it died. Without this a
+	// driver that is killed rather than shut down leaves seven replicas holding
+	// 9101-9107, and every later run then dies at start-up with a bind error.
+	parentGone := make(chan struct{})
+	if *withParent {
+		go func() {
+			_, _ = io.Copy(io.Discard, os.Stdin)
+			close(parentGone)
+		}()
+	}
+
+	select {
+	case <-sig:
+	case <-parentGone:
+	}
 	tr.Close()
 }
 
@@ -149,10 +183,22 @@ func runDriver(args []string) {
 	}
 	defer cl.Close()
 
+	// No exit from here on may be silent: a run that stops without saying why
+	// is indistinguishable from a hang, and it must never leave the replicas
+	// behind either.
+	defer func() {
+		if r := recover(); r != nil {
+			cl.Close()
+			fmt.Fprintf(os.Stderr, "bank run: panic: %v\n%s\n", r, debug.Stack())
+			os.Exit(1)
+		}
+	}()
+
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt)
 	go func() {
 		<-sig
+		fmt.Fprintf(os.Stderr, "bank run: interrupted; stopping the replicas\n")
 		cl.Close()
 		os.Exit(130)
 	}()
@@ -160,7 +206,7 @@ func runDriver(args []string) {
 	hub := client.New(cl.ClientTransport(), cfg.ClientTimeout, cfg.MaxRetries)
 	d := driver.New(cfg, cl, hub, os.Stdout)
 	if err := d.Run(sets, os.Stdin); err != nil {
-		fmt.Fprintf(os.Stderr, "run failed: %v\n", err)
+		fmt.Fprintf(os.Stderr, "bank run: %v\n", err)
 		cl.Close()
 		os.Exit(1)
 	}
