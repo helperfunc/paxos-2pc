@@ -1,2 +1,4 @@
-bin/
+# Built binaries only. /bin/ is anchored to the repository root so that the
+# pattern can never hide a source directory further down the tree.
+/bin/
 *.exe

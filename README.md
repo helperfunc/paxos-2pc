@@ -15,25 +15,25 @@ Go 1.25 is assumed to be on `PATH` (on the development machine it lives at
 
 ```powershell
 cd C:\Users\huixu3\code\distributed_systems\project1
-go build -o bin\bank.exe .\cmd\bank
+go build -o bin\paxosbank.exe .\cmd\bank
 ```
 
 ### Run the supplied test files
 
 ```powershell
 # interactive: prompts before each set, and lets you call the print functions
-.\bin\bank.exe run --tests tests\testcases.csv
+.\bin\paxosbank.exe run --tests tests\testcases.csv
 
 # non-interactive: runs every set back to back and dumps all four print
 # functions after each set
-.\bin\bank.exe run --tests tests\testcases.csv --auto
-.\bin\bank.exe run --tests tests\demo.csv      --auto
+.\bin\paxosbank.exe run --tests tests\testcases.csv --auto
+.\bin\paxosbank.exe run --tests tests\demo.csv      --auto
 
 # only some sets
-.\bin\bank.exe run --tests tests\testcases.csv --auto --sets 1,2,3
+.\bin\paxosbank.exe run --tests tests\testcases.csv --auto --sets 1,2,3
 
 # full protocol trace
-.\bin\bank.exe run --tests tests\testcases.csv --auto --verbose
+.\bin\paxosbank.exe run --tests tests\testcases.csv --auto --verbose
 ```
 
 `run` spawns the five replicas as child processes and kills them on exit,
@@ -61,7 +61,7 @@ started manually in five terminals (replace the loopback addresses with real
 host addresses to run across machines):
 
 ```powershell
-.\bin\bank.exe node --id n1 --listen 127.0.0.1:9001 `
+.\bin\paxosbank.exe node --id n1 --listen 127.0.0.1:9001 `
   --peers n1=127.0.0.1:9001,n2=127.0.0.1:9002,n3=127.0.0.1:9003,n4=127.0.0.1:9004,n5=127.0.0.1:9005 `
   --client 127.0.0.1:9000
 ```
@@ -83,7 +83,10 @@ go test -race ./... # needs a C compiler (see "Known limitations")
 
 ## 2. Architecture
 
-Single module `paxosbank`, single binary `cmd/bank` with two subcommands.
+Single module `paxosbank`, single binary built from `cmd/bank` with two
+subcommands. The binary is always built as `paxosbank.exe` (never plain
+`bank.exe`), so that it cannot be confused with — or cleaned up by name
+together with — the binaries of the other course projects.
 
 | package | role |
 |---|---|
@@ -334,7 +337,7 @@ the system is always 100, and the integration test asserts it after every set.
 
 ## 6. Expected results
 
-`bank run --tests tests/testcases.csv --auto` (all balances below are what
+`paxosbank run --tests tests/testcases.csv --auto` (all balances below are what
 every connected replica reports at the end of the set):
 
 | set | live | result |

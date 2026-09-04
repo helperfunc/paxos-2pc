@@ -1,10 +1,12 @@
-// Command bank is the whole project in one binary.
+// Command bank is the whole project in one binary. It is built as
+// paxosbank.exe, a name unique to this project, so that it is never confused
+// with the binaries of the sibling course projects.
 //
-//	bank node --id n1 --listen 127.0.0.1:9001 \
+//	paxosbank node --id n1 --listen 127.0.0.1:9001 \
 //	          --peers n1=127.0.0.1:9001,...,n5=127.0.0.1:9005 \
 //	          --client 127.0.0.1:9000 [--verbose]
 //
-//	bank run  --tests tests/testcases.csv [--auto] [--sets 1,2,3] [--verbose]
+//	paxosbank run  --tests tests/testcases.csv [--auto] [--sets 1,2,3] [--verbose]
 //
 // "node" runs one replica; "run" is the driver, which spawns five replicas,
 // hosts the ten clients and executes the CSV test sets.
@@ -43,8 +45,8 @@ const (
 
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
-  bank node --id n1 --listen 127.0.0.1:9001 --peers n1=...,n5=... --client 127.0.0.1:9000 [--verbose]
-  bank run  --tests tests/testcases.csv [--auto] [--sets 1,2,3] [--verbose]
+  paxosbank node --id n1 --listen 127.0.0.1:9001 --peers n1=...,n5=... --client 127.0.0.1:9000 [--verbose]
+  paxosbank run  --tests tests/testcases.csv [--auto] [--sets 1,2,3] [--verbose]
 `)
 }
 

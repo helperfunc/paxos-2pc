@@ -48,11 +48,11 @@ func TestProcessClusterSmoke(t *testing.T) {
 		t.Skip("go toolchain not on PATH; cannot build the node binary")
 	}
 	dir := t.TempDir()
-	exe := filepath.Join(dir, "bank.exe")
+	exe := filepath.Join(dir, "paxosbank.exe")
 	build := exec.Command(goBin, "build", "-o", exe, "./cmd/bank")
 	build.Dir = "../.."
 	if out, err := build.CombinedOutput(); err != nil {
-		t.Fatalf("build bank: %v\n%s", err, out)
+		t.Fatalf("build paxosbank: %v\n%s", err, out)
 	}
 
 	ports, err := freePorts(6)
