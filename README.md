@@ -445,11 +445,11 @@ honest live replica that was not kept in the dark ends each set with an
 identical datastore.
 
 Measured on this machine, process deployment: set 10 runs 50 transfers in
-108 ms — **461.9 replies/s at 4.4 ms average latency**. Under the timing attack
+108 ms — **462 replies/s at ~4 ms average latency**. Under the timing attack
 (set 4) the average latency is 397 ms, which is the expected `3 × ta` plus
-processing. The whole `testcases.csv` run takes about 37 s, almost all of it
+processing. The whole `testcases.csv` run takes about 41 s, 27 s of which is
 set 7 waiting for the clients' retry budget to run out. `demo.csv` takes
-about 6 s.
+about 7 s.
 
 ---
 
