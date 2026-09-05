@@ -1,0 +1,586 @@
+# CSE 535 Project 1 — Stable-Leader Paxos Banking Application (C++23)
+
+A Multi-Paxos ("stable leader") replicated banking service in C++23, with five
+replicas (2f + 1, f = 2) and ten clients A..J that each start with 10 units and
+submit transfer transactions `(sender, receiver, amount)`.
+
+This is a **port of a verified Go implementation** of the same project (the
+sibling directory `../../project1`), not a redesign: the same protocol
+decisions, the same tuned timer values, the same CSV handling, the same Print
+functions and the same measured results. Where the C++ version deliberately
+differs — always in structure, never in protocol — it is listed in §8.
+
+The standard library plus the OS API only. The one third-party component is
+doctest, used for the tests (§9).
+
+---
+
+## 1. Build and run (Windows 11, no Visual Studio)
+
+The toolchain is GCC 16.2 (MinGW-w64, winlibs) with the CMake and Ninja that
+ship with it. In Git Bash:
+
+```bash
+export PATH="/c/Users/huixu3/tools/mingw64/bin:$PATH"
+cd /c/Users/huixu3/code/distributed_systems/cpp/project1
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+
+In PowerShell:
+
+```powershell
+$env:PATH = "C:\Users\huixu3\tools\mingw64\bin;$env:PATH"
+cd C:\Users\huixu3\code\distributed_systems\cpp\project1
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+```
+
+The binary is `build\paxosbank_cpp.exe` — a name unique to this project, so it
+is never confused with the Go `paxosbank.exe` or with the sibling course
+projects. It is linked `-static`, so it runs without the MinGW runtime DLLs.
+
+### Run the supplied test files
+
+```powershell
+# interactive: prompts before each set, and lets you call the print functions
+.\build\paxosbank_cpp.exe run --tests tests\testcases.csv
+
+# non-interactive: runs every set back to back and dumps all four print
+# functions after each set
+.\build\paxosbank_cpp.exe run --tests tests\testcases.csv --auto
+.\build\paxosbank_cpp.exe run --tests tests\demo.csv      --auto
+
+# only some sets
+.\build\paxosbank_cpp.exe run --tests tests\testcases.csv --auto --sets 1,2,3
+
+# full protocol trace (every message, on the replicas' stderr)
+.\build\paxosbank_cpp.exe run --tests tests\testcases.csv --auto --verbose
+```
+
+`run` spawns the five replicas as child processes and kills them on exit,
+including on Ctrl+C and including if the driver is killed outright (§3).
+
+### Interactive commands
+
+```
+next              run the next set of transactions
+skip              skip the next set without running it
+printdb           print the datastore of every node          (PrintDB)
+printlog <node>   print a node's log, e.g. "printlog n1"     (PrintLog)
+printstatus <s>   status of sequence number s at every node  (PrintStatus)
+printstatus all   status of every sequence number
+printview         the new-view messages exchanged            (PrintView)
+state             compact per-node status table
+help              show the command list
+quit              stop the run and shut the nodes down
+```
+
+### Starting nodes by hand (multi-machine demo)
+
+The driver just runs the binary with the flags below, so the same replicas can
+be started manually in five terminals (replace the loopback addresses with real
+host addresses to run across machines):
+
+```powershell
+.\build\paxosbank_cpp.exe node --id n1 --listen 127.0.0.1:9301 `
+  --peers n1=127.0.0.1:9301,n2=127.0.0.1:9302,n3=127.0.0.1:9303,n4=127.0.0.1:9304,n5=127.0.0.1:9305 `
+  --client 127.0.0.1:9300
+```
+
+**Ports.** Replicas use `127.0.0.1:9301..9305`, the client process listens on
+`127.0.0.1:9300`, and the process smoke test uses `9330..9335`. These are
+deliberately different from the Go implementation's `9000..9005`, so both can
+run at the same time on one machine. Use `--base-port` and `--client-port` on
+`run` to move them. Everything binds to loopback only, so no firewall prompt
+ever appears.
+
+### Flags
+
+| subcommand | flag | default | meaning |
+|---|---|---|---|
+| `node` | `--id` | — | this replica's id, `n1`..`n5` |
+| | `--listen` | the peer entry for `--id` | address to listen on |
+| | `--peers` | — | comma separated `id=host:port` for every replica |
+| | `--client` | `127.0.0.1:9300` | address of the client process |
+| | `--verbose` | off | log every protocol message |
+| `run` | `--tests` | `tests/testcases.csv` | CSV test input file |
+| | `--auto` | off | run every selected set without prompting |
+| | `--sets` | all | comma separated set numbers to run |
+| | `--verbose` | off | protocol trace on the replicas |
+| | `--base-port` | 9301 | TCP port of n1; n2..n5 follow |
+| | `--client-port` | 9300 | TCP port the clients listen on |
+| | `--client-timeout` | 1000 (ms) | client timer duration |
+| | `--client-sends` | 5 | transmissions before a client gives up |
+
+### Tests
+
+```bash
+cmake --build build
+ctest --test-dir build --output-on-failure
+```
+
+Six CTest entries, one per doctest suite. Measured on the development machine:
+
+```
+1/6 codec ..........  0.08 s
+2/6 testcase .......  0.07 s
+3/6 replica ........  0.13 s
+4/6 client .........  0.42 s
+5/6 integration .... 22.60 s
+6/6 smoke ..........  1.62 s
+100% tests passed out of 6
+```
+
+A Release build with `-Wall -Wextra -Wpedantic -Wshadow -Wconversion` on all
+project targets is warning-free, and so is a Debug build (which additionally
+defines `_GLIBCXX_ASSERTIONS`).
+
+---
+
+## 2. Architecture
+
+One static library `paxoscore` and one binary with two subcommands, mirroring
+the Go packages:
+
+| directory | role |
+|---|---|
+| `src/common` | `codec` (binary serialization), `net` (Winsock/BSD shim + framing), `proc` (child processes + job object), `eventloop` (task queue + timer heap) |
+| `src/msg` | wire types: `Ballot`, `Txn`, `Request`, `LogEntry`, `Envelope`, and the control-plane snapshot types, each with `encode`/`decode` |
+| `src/transport` | `Transport`/`Inbox` interfaces with two implementations: `TcpTransport`/`TcpServer` (real) and `MemNet` (in-process, used by the tests) |
+| `src/node` | `Replica` — the Paxos and banking state machine; `Node` — the same state machine inside an event loop; `Ctrl` — the control plane |
+| `src/client` | the ten clients, one state record and one timer each, in one hub loop |
+| `src/testcase` | CSV parser |
+| `src/driver` | `Cluster` (with `MemCluster` and `ProcCluster`), `Runner` — set orchestration, the interactive prompt, and the aggregated print functions |
+| `test` | doctest suites: codec, testcase, replica, client, integration, smoke |
+| `third_party/doctest` | vendored doctest 2.4.12 |
+
+**Concurrency model — single-threaded state machines.** Each replica and the
+client hub own an `EventLoop`: a mutex-guarded task queue plus a timer heap,
+drained by exactly one thread that waits on a condition variable until the next
+deadline. Inbound network messages, the 20 ms tick, the client timers and the
+control-plane requests all merely *post* into that queue; a control request is a
+task carrying a `std::promise` for its reply. There is therefore exactly one
+writer of replica state at any instant, and no handler blocks on I/O. This is
+the port's main defence against data races, because MinGW ships neither TSan nor
+ASan. (The Go version used a mutex-guarded state machine instead; the visible
+behaviour is the same, see §8.)
+
+`Replica` itself contains no threading at all: every entry point takes the
+current time and every outbound message goes through a sender callback. The
+same class is driven by the event loop in production and directly by the unit
+tests, which is why the protocol tests need no timing at all.
+
+**Control plane.** `SetLive`, `BeginSet`, `Status`, `DB`, `Log`, `SeqStatus`,
+`Views` and `Shutdown` travel over the same TCP port as the protocol messages
+but as request/reply frames, and are deliberately *out of band*: they work even
+while a replica is disconnected, so the driver can inspect a failed node.
+
+**Disconnection.** "Failed" means the node process keeps running but drops every
+inbound and outbound message and stops its timers. On reconnect it resumes as a
+backup — it never assumes it is still the leader — and immediately sends a
+`SYNC` to everyone.
+
+---
+
+## 3. Wire format and process control
+
+**Framing.** Every connection speaks length-prefixed frames: a `uint32`
+little-endian length followed by the payload. The payload's first byte is a
+frame tag — `0` protocol envelope, `1` control request, `2` control reply — so
+protocol traffic and the control plane share one port without a second listener.
+
+**Codec.** A hand-written `Writer`/`Reader` pair over `std::vector<std::byte>` /
+`std::span<const std::byte>`: fixed-width little-endian integers,
+length-prefixed strings and vectors, a message-type tag byte. `Reader` is
+bounds-checked with a sticky failure flag, refuses absurd length prefixes, and
+rejects unknown message tags; `TcpServer` also caps a frame at 16 MB. Every
+message type has a round-trip unit test (`test/test_codec.cpp`).
+
+**TCP transport.** One persistent connection per directed peer pair, lazily
+connected and reconnected, with a writer thread per destination and a bounded
+drop-oldest queue (8192 frames). A send therefore never blocks the state
+machine and never reports failure — like a real network it may silently drop.
+One reader thread per accepted connection decodes frames and posts envelopes
+into the owning node's event queue.
+
+**Child processes.** `ProcessGroup` creates the replicas with `CreateProcessW`
+inside a job object carrying `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so every
+child dies when the driver dies for *any* reason — this is the one place the
+port improves on the Go version, which had to chase orphaned replicas. Children
+are addressed only by handle, never by image name, because sibling course
+projects run on the same machine. A `posix_spawn` path behind `#ifndef _WIN32`
+keeps the code portable.
+
+---
+
+## 4. Message formats
+
+All messages travel in one `Envelope`; only the fields relevant to the kind are
+populated.
+
+| kind | fields | meaning |
+|---|---|---|
+| `REQUEST` | from, req{client, ts, txn} | client request `<REQUEST, t, τ, c>`; also used when a backup relays to the leader |
+| `PREPARE` | from, ballot | `<PREPARE, b>` |
+| `ACK` | from, ballot, entries | promise `<ACK, b, AcceptLog>`; entries are `(AcceptNum, AcceptSeq, AcceptVal)` triples |
+| `NEW-VIEW` | from, ballot, entries | `<NEW-VIEW, b, AcceptLog>`, one entry per sequence number 1..max |
+| `ACCEPT` | from, ballot, seq, req | `<ACCEPT, b, s, m>` |
+| `ACCEPTED` | from, ballot, seq, req | `<ACCEPTED, b, s, m, n>` |
+| `COMMIT` | from, ballot, seq, req | `<COMMIT, b, s, m>` |
+| `REPLY` | from, ballot, ts, client, result | `<REPLY, b, τ, c, r>`, `r` ∈ {success, failed} |
+| `NACK` | from, ballot, high | rejection carrying the higher ballot the sender has promised. Also sent to a *client* (populating `client` instead of `ballot`) by a backup the client addressed directly: `high` is that backup's current view, so the message reads "I am not the leader; the leader of view `high` is". See §5.11 |
+| `SYNC` | from, from_seq | catch-up request: "send me committed instances from from_seq" |
+| `SYNC-RESP` | from, ballot, entries | the committed instances the peer has, plus its current view |
+
+`NACK` and `SYNC`/`SYNC-RESP` are additions to the spec's message set; the
+reasons are in §5.3 and §5.5.
+
+---
+
+## 5. Protocol decisions
+
+These are ported unchanged from the Go implementation.
+
+### 5.1 Election timer — spec strategy 2
+
+A replica starts its election timer when it is holding a client request it has
+not yet executed — whether the request arrived from the client directly, was
+relayed by another node, or arrived inside an `ACCEPT`/`COMMIT`/`NEW-VIEW`. It
+stops the timer when nothing is outstanding. At startup no leader exists, so n1
+starts an election as soon as it receives the first request and becomes leader
+with ballot `(1, n1)`.
+
+On expiry, the replica proposes `PREPARE(highestRoundSeen + 1, self)` — unless
+it has seen a `PREPARE` in the last `tp` ms, in which case it stands down for
+this round and lets the other candidate finish. A leader whose own timer expires
+never proposes against itself; it simply restarts the timer.
+
+### 5.2 Prepare acceptance
+
+A replica promises to a `PREPARE` if the ballot is higher than any it has
+promised **and** it is not currently defending a live leader. "Defending" means
+it has an outstanding request *and* its own election timer has not expired yet.
+A prepare received while defending is buffered, and the highest buffered prepare
+is answered the moment the timer expires.
+
+An **idle** replica therefore promises immediately. This is what stops a fresh
+election from deadlocking when nobody's timer is running because nobody is
+holding a request (for example after an `LF` between two transactions).
+
+Once a replica's timer has expired while work is outstanding it stays "stalled"
+until its pending set empties, so it keeps promising to higher ballots rather
+than flip-flopping back into defending the dead leader. A leader that promises
+to a higher ballot steps down.
+
+### 5.3 Duplicate and stale leaders
+
+An `ACCEPT` (or `PREPARE`) whose ballot is lower than the receiver's promised
+ballot is answered with a `NACK` carrying that higher ballot. An old leader that
+reconnects therefore learns in one round trip that it is no longer the leader,
+instead of retransmitting into the void. A replica also adopts the leader of any
+higher ballot it sees on any message.
+
+### 5.4 Retransmission
+
+While it is the leader, a replica re-sends, every 200 ms, an `ACCEPT` for every
+uncommitted instance above its execution point and a `COMMIT` for every
+committed one. This is what lets an instance accepted by only a minority during
+a set with no quorum complete once enough replicas reconnect — correct Paxos
+behaviour, and exactly what set 6 of `testcases.csv` depends on. The loop is
+naturally quiet: once everything is executed there is nothing above the
+execution point to resend.
+
+### 5.5 Catch-up — active pull (`SYNC`)
+
+Every replica broadcasts `SYNC(lastExecuted + 1)` to its peers every 500 ms, and
+immediately (rate-limited to 100 ms) whenever it notices a gap below a sequence
+number it has just heard about, and on reconnect. A peer answers with
+`SYNC-RESP` only if it actually holds committed instances at or above the
+requested sequence number, so a converged system generates no catch-up traffic
+at all. A replica also catches up passively from the `NEW-VIEW` of any leader
+elected after it fell behind.
+
+Why pull rather than the alternatives:
+
+* *Purely passive (wait for the next new-view).* Cheapest, but a replica that
+  falls behind stays behind for as long as the current leader survives, which in
+  this workload can be several test sets, and makes recovery latency unbounded.
+* *Leader push (leader tracks each backup's progress).* Fast, but it makes the
+  leader stateful about every backup and adds a failure mode when the leader's
+  idea of a backup's progress is stale.
+* *Active pull (chosen).* The replica that is behind is the one that knows it is
+  behind, so no other node keeps state about it, and any peer — not just the
+  leader — can answer. It costs four small messages per replica per 500 ms and
+  bounds recovery by that period. With five replicas and no checkpointing that
+  is a very cheap price for recovery that does not depend on the leader being
+  alive or on a view change happening.
+
+Committed values are safe to adopt unconditionally, so `SYNC-RESP` needs no
+ballot check; it also carries the responder's current view, so a reconnecting
+replica learns who the leader is without waiting for the next `ACCEPT`.
+
+### 5.6 Exactly-once semantics
+
+Every replica keeps a table `client -> (last timestamp, last reply)`, consulted
+twice:
+
+* when a `REQUEST` arrives — a request whose timestamp is not newer than the
+  stored one is answered by re-sending the stored reply, and is never proposed
+  again;
+* when an instance is executed — a request whose timestamp is not newer than the
+  stored one is executed as a no-op, so the transfer is applied exactly once
+  even if the same client request ends up committed at two different sequence
+  numbers (which happens when a new leader both recovers a request into its
+  new-view and re-proposes it because a pending copy was relayed to it).
+
+Timestamps are per-client and strictly increasing for the whole run.
+
+### 5.7 Timer values (tuned; identical to the Go implementation)
+
+| timer | value | where |
+|---|---|---|
+| replica tick | 20 ms | `node::Config::tick` |
+| election timer `t` | 300 ms + backoff + 0..199 ms jitter | `node::Config::election_timeout` |
+| prepare quiet period `tp` | 150 ms | `node::Config::prepare_quiet` |
+| leader retransmission | 200 ms | `node::Config::retransmit` |
+| catch-up probe | 500 ms | `node::Config::sync_every` |
+| promise grace window | 60 ms | `node::kPromiseGrace` |
+| client timer | 1 s | `run --client-timeout` |
+| client gives up after | 5 transmissions (1 + 4 retries) | `run --client-sends` |
+| settle after applying a live-node list | 300 ms | `driver::Options::settle_after_live` |
+| convergence wait per set | 20 s cap, 3 stable polls of 150 ms | `driver::Options::converge_timeout` |
+
+The backoff adds `100 ms × min(failed attempts, 8)`, so repeated failed
+elections (a set with no quorum) back off instead of flooding the network. The
+jitter breaks symmetry when several replicas' timers expire together.
+
+The *promise grace window* is a recovery optimisation, not a safety
+requirement: after the (f+1)-th promise arrives the candidate waits up to 60 ms
+for the remaining promises before building its new-view. A quorum of three out
+of five can legitimately exclude both replicas that hold a value accepted by a
+minority, in which case the new leader would fill that sequence number with a
+no-op; collecting the extra AcceptLogs makes that much less likely.
+Correctness does not depend on it, because a replica still holding an unexecuted
+request re-relays it to every new leader (§5.8).
+
+Clients give up after four timeouts and record `no reply` for that transaction,
+so a set with no quorum (set 5 of `testcases.csv`, live `[n1, n2]`) terminates
+in about five seconds instead of hanging. A stale reply arriving after a client
+gave up is matched by timestamp and ignored.
+
+### 5.8 Relaying and re-proposal
+
+A replica that is not the leader relays a request it is holding to the leader it
+knows about, and re-relays everything still outstanding on every catch-up tick
+and whenever it learns of a new leader. A newly elected leader proposes every
+outstanding request that is not already somewhere in its log. Together these are
+what make the interdependent sets work: the two transactions of set 5 complete
+during set 6, and the last two transactions of set 8 complete during set 9.
+
+### 5.9 `LF` handling
+
+On an `LF` row the driver first waits for every transaction issued so far in the
+set to finish (replied or given up), then asks every connected replica whether
+it is the leader (falling back to the leader most recently reported to any
+client), disconnects that node, and continues with the rest of the set. The node
+stays failed until the end of the set; the next set's live-node list decides
+whether it comes back. If no leader exists at that moment the row is a no-op and
+the driver says so.
+
+### 5.10 Result of a transfer
+
+`success` if the sender's balance is at least the amount at execution time,
+otherwise `failed`; no-ops and duplicates change nothing. The total money in the
+system is always 100, and the integration test asserts it after every set.
+
+### 5.11 Per-client leader hints
+
+Each of the ten clients keeps its **own** belief about who the leader is, as the
+spec requires: it starts at n1, and every message that client receives updates
+it from the ballot the message carries — the `REPLY` to its own request, and the
+redirect below. A ballot lower than the one a client has already recorded is
+ignored, so a replica that has fallen behind cannot send a client back to a
+leader that has already been replaced. The only state shared between clients is
+the timestamp counter, plus a copy of the last leader seen that the driver
+reports and uses as its `LF` fallback (§5.9) but that no client routes by.
+
+When a client's timer expires it stops trusting its hint and broadcasts the
+request to all five replicas, which is how it discovers a leader that has died.
+A stale hint pointing at a live replica costs nothing — that replica relays the
+request (§5.8) and the leader's reply comes straight back — and the backup also
+answers the client with a `NACK` carrying its current view, so the client
+repairs its hint immediately. A request *relayed* by a peer is not redirected:
+the client never addressed that replica, so its hint is not the stale one.
+
+---
+
+## 6. The print functions
+
+* **`PrintDB`** — the datastore (client → balance) of every replica, with the
+  total, and a `*` marking replicas that are currently disconnected. Because
+  disconnected replicas are shown too, you can see directly how far behind a
+  node is.
+* **`PrintLog <node>`** — one line per sequence number in that replica's Paxos
+  log: sequence number, the ballot the value was accepted under, the A/C/E
+  status, the execution result, and the client request (client, timestamp,
+  transaction) or `no-op`. The header gives the replica's view, leader flag,
+  execution point and pending count.
+* **`PrintStatus <seq>`** — the status of that sequence number at each of the
+  five replicas: `A` accepted, `C` committed, `E` executed, `X` no status.
+  `printstatus all` prints the same as a table covering every sequence number
+  any replica has heard of, which is what `--auto` dumps.
+* **`PrintView`** — every `NEW-VIEW` message. Each replica records the new-views
+  it sent or accepted, tagged with the test set during which it was exchanged;
+  the driver queries all five replicas, merges by ballot (so a new-view survives
+  the failure of the leader that sent it) and prints them in ballot order with
+  the full AcceptLog. The new-views of the current set are listed first with
+  their count, followed by the earlier ones and the total since startup. The
+  startup election counts as a new-view (with an empty AcceptLog).
+
+After each set, `--auto` dumps PrintDB, PrintView, PrintStatus-all and PrintLog
+for all five nodes, in that order, preceded by the per-transaction results with
+latency and send count and by the reply-count/throughput line.
+
+---
+
+## 7. Measured results
+
+Produced with the real binary, GCC 16.2.0 (MinGW-W64 x86_64-ucrt-posix-seh),
+Release build, on the development machine.
+
+### `paxosbank_cpp run --tests tests/testcases.csv --auto`
+
+Balances are what every *connected* replica reports at the end of the set.
+
+| set | live | replied | new-views | datastore at the end of the set |
+|---|---|---|---|---|
+| 1 | all | 5/5 | 1 | `A=7 B=6 C=9 D=11 E=14 F=8 G=12 H=8 I=12 J=13` |
+| 2 | n1..n4 | 2/2 | 0 | `A=7 B=4 C=13 D=11 E=14 F=8 G=12 H=8 I=14 J=9` (n5 is behind, catches up in set 3) |
+| 3 | n1,n3,n5 (exactly a quorum) | 2/2 | 0 | `A=9 B=1 C=11 D=11 E=14 F=11 G=12 H=8 I=14 J=9` |
+| 4 | n1,n2,n3,n5 | 2/2 | 0 | `A=6 B=1 C=11 D=11 E=14 F=11 G=12 H=11 I=14 J=9` — `(B,F,3)` **failed**, B has 1 |
+| 5 | n1,n2 | **0/2** (≈5.1 s) | 0 | unchanged: no quorum, nothing commits, both clients give up |
+| 6 | all, one LF | 3/3 | **2** | `A=2 B=6 C=10 D=11 E=12 F=13 G=12 H=11 I=12 J=11` — the two set-5 transactions complete here |
+| 7 | all | 3/3 | 0 | `A=6 B=6 C=10 D=11 E=12 F=11 G=11 H=12 I=12 J=9` |
+| 8 | n1,n2,n3, LF after four | 4/6 | 1 | `A=9 B=8 C=8 D=13 E=9 F=11 G=9 H=14 I=10 J=9` — the last two cannot commit, only two nodes left |
+| 9 | all, two LFs | 4/4 | **3** | `A=10 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=9` — the two set-8 transactions complete here |
+| 10 | all | **50/50**, avg latency **1 ms**, ≈6600 txn/s | 0 | unchanged: fifty transactions whose net effect on every client is zero |
+
+Final state after set 10, identical on all five replicas, total 100:
+
+```
+n1  A=10 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=9  (total=100)
+n2  A=10 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=9  (total=100)
+n3  A=10 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=9  (total=100)
+n4  A=10 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=9  (total=100)
+n5  A=10 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=9  (total=100)
+```
+
+This is exactly the table in the Go README §6 and the balance maps in the Go
+integration test.
+
+### `paxosbank_cpp run --tests tests/demo.csv --auto`
+
+Final state `A..H = 10, I = 9, J = 11`: set 4 contains two `LF` rows and starts
+with four connected nodes, so its last transaction `(J, I, 1)` is left with only
+two connected replicas and cannot commit. Per set: 2/2, 2/2, 2/2, 3/4 replied,
+with the leader failed once in set 3 and twice in set 4.
+
+### Timing
+
+| run | wall time |
+|---|---|
+| `testcases.csv --auto` | 22.1 s, 22.1 s, 24.0 s across three runs |
+| `demo.csv --auto` | 11.3 s, 12.9 s |
+| `ctest` (all six suites) | 24.9 s |
+
+Almost all of it is the deliberate client give-up delay in sets 5 and 8 and the
+leader-election latency after each `LF`. This matches the Go implementation
+(about 25 s and about 12 s) as expected: the port keeps the same timer values,
+and the run time is dominated by timeouts, not by execution speed.
+
+---
+
+## 8. Where the C++ version deliberately differs from the Go version
+
+Nothing in the protocol differs. The differences are structural, and each is
+either required by CONVENTIONS.md or an improvement that cannot change
+behaviour:
+
+1. **Single-threaded event loops instead of mutex-guarded state machines.** The
+   Go replica took a mutex on every inbound message and every 20 ms tick; the
+   C++ replica posts both into one queue drained by one thread. The ordering
+   guarantees are the same (one writer at a time, messages processed in arrival
+   order) and the tick period is unchanged, so the protocol behaves identically.
+   The reason for the change is that MinGW has no ThreadSanitizer, so the port
+   removes shared mutable state instead of trying to test for races in it.
+2. **Ten client state records in one loop instead of ten goroutines.** Each
+   client still has its own timer, its own leader hint and its own closed-loop
+   queue, and clients of different letters still progress independently. The one
+   visible consequence is that timestamps are now handed out in submission order
+   rather than in whichever order ten goroutines happened to reach the counter;
+   the spec only requires them to be per-client and strictly increasing.
+3. **A hand-written binary codec instead of `net/rpc` + `gob`.** Same message
+   set, same semantics; the frame format is documented in §3 and every type has
+   a round-trip test. The control plane is a request/reply frame on the same
+   port instead of a second `net/rpc` service.
+4. **A Windows job object owns the replicas.** The Go driver killed its children
+   explicitly, which left orphans if the driver itself was killed. Here
+   `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` makes the OS guarantee it.
+5. **Different ports** (9301–9305 / 9300 instead of 9001–9005 / 9000), so the Go
+   and C++ implementations can run side by side.
+6. **`Replica` is separated from `Node`.** The state machine has no threading
+   and no clock of its own, which is what lets the protocol unit tests drive it
+   deterministically without any sleeping.
+7. **Convergence-wait message text.** The Go version printed a Go `Duration`
+   (`20s`); the C++ version prints `20000 ms`. Cosmetic.
+
+---
+
+## 9. Known limitations
+
+* **Bonus parts are not implemented**, matching the Go version: there is no
+  checkpointing and no SmallBank benchmark. Without checkpointing, the
+  `AcceptLog` in a promise is the replica's whole accepted log and a new-view
+  carries one entry per sequence number from 1; that is what the spec describes,
+  but both grow linearly with the number of instances.
+* **Exactly-once versus abandoned requests.** A request a client gave up on can
+  still commit later (that is the point of sets 5→6 and 8→9). If the same client
+  were to issue a *newer* request that commits *before* the abandoned one, the
+  abandoned one would then be executed as a no-op, because its timestamp is
+  older than the last reply recorded for that client. This follows directly from
+  the spec's exactly-once rule and does not arise in the supplied test files.
+* **No sanitizers.** MinGW provides neither ASan nor TSan, so the port relies on
+  the single-threaded design, `-Wconversion`-clean code, `_GLIBCXX_ASSERTIONS`
+  in Debug builds and bounds-checked decoding instead. The equivalent Go code
+  was verified race-clean with `go test -race -count=3`, and the protocol logic
+  here is a line-by-line port of it.
+* The driver waits for the connected replicas to converge (same execution point
+  and same datastore, stable for three polls) before reporting a set, so the
+  print functions always describe a settled system.
+
+---
+
+## 10. Third-party code and licences
+
+* `third_party/doctest` — **doctest 2.4.12**, MIT licence, © Viktor Kirilov.
+  Used only by the test binary; the shipped `paxosbank_cpp.exe` does not link
+  it. The licence text is kept at `third_party/doctest/LICENSE.txt`.
+
+Nothing else. Networking, serialization, threading, timers and process control
+are written by hand on the C++ standard library and the Win32/POSIX APIs. No
+Boost, no gRPC, no protobuf.
+
+---
+
+## 11. Acknowledgments
+
+This code was written with the assistance of an AI coding tool (Claude, by
+Anthropic), used for design discussion, code generation and debugging. All
+design decisions recorded above were reviewed and are explainable by the author.
+No other person's code was consulted, and no existing Paxos implementation was
+copied. The protocol follows the course lecture notes, the project specification
+in `docs/spec.txt`, and Lamport's *Paxos Made Simple*. The behavioural reference
+for this port is the author's own Go implementation of the same project.
+
+These are study materials (the course ran in Fall 2025), not submissions.
