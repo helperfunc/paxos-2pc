@@ -52,6 +52,10 @@ class MemCluster final : public Cluster {
   // node_for exposes a replica so the unit tests can inspect it.
   node::Node* node_for(const std::string& id);
 
+  // network exposes the bus so a test can hold a message back and deliver it
+  // by hand, which is how the flush-epoch tests replay a previous set.
+  transport::MemNetwork* network() { return &net_; }
+
  private:
   transport::MemNetwork net_;
   std::map<std::string, std::unique_ptr<node::Node>> nodes_;

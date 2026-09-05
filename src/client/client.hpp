@@ -66,9 +66,11 @@ class Hub {
   void start();
   void stop();
 
-  // reset clears every client's state; it is called as part of the per-set
-  // flush.
-  void reset(bool verbose);
+  // reset clears every client's state and adopts the set's flush epoch; it is
+  // called as part of the per-set flush. Every request the clients sign from
+  // now on carries that epoch, and a reply that carries another one belongs to
+  // a set that is over and is dropped.
+  void reset(int set_epoch, bool verbose);
   void set_timings(Millis timeout, int max_retries);
 
   // run_segment issues every row and returns once each of them has an outcome,
@@ -120,7 +122,10 @@ class Hub {
   std::map<std::string, ClientState> clients_;
   Millis timeout_;
   int max_retries_;
+  // epoch_ discards the hub's own timers when a set ends; set_epoch_ is the
+  // epoch the driver assigned to the set and travels in every signed body.
   int epoch_ = 0;
+  int set_epoch_ = 0;
   bool verbose_ = false;
   Segment seg_;
 };

@@ -55,6 +55,7 @@ std::string kind_name(Kind k) {
 std::vector<std::uint8_t> Request::sign_bytes() const {
   common::SignEnc e;
   e.s("REQUEST");
+  e.i(epoch);
   e.s(client);
   e.i(static_cast<std::int64_t>(type));
   e.s(sender);
@@ -86,6 +87,7 @@ RequestPtr no_op_request() {
 std::vector<std::uint8_t> PrePrepare::sign_bytes() const {
   common::SignEnc e;
   e.s("PRE-PREPARE");
+  e.i(epoch);
   e.i(view);
   e.i(seq);
   e.s(digest);
@@ -96,6 +98,7 @@ std::vector<std::uint8_t> PrePrepare::sign_bytes() const {
 std::vector<std::uint8_t> Prepare::sign_bytes() const {
   common::SignEnc e;
   e.s("PREPARE");
+  e.i(epoch);
   e.i(view);
   e.i(seq);
   e.s(digest);
@@ -106,6 +109,7 @@ std::vector<std::uint8_t> Prepare::sign_bytes() const {
 std::vector<std::uint8_t> PrepareCert::sign_bytes() const {
   common::SignEnc e;
   e.s("PREPARE-CERT");
+  e.i(epoch);
   e.i(view);
   e.i(seq);
   e.s(digest);
@@ -117,6 +121,7 @@ std::vector<std::uint8_t> PrepareCert::sign_bytes() const {
 std::vector<std::uint8_t> Commit::sign_bytes() const {
   common::SignEnc e;
   e.s("COMMIT");
+  e.i(epoch);
   e.i(view);
   e.i(seq);
   e.s(digest);
@@ -127,6 +132,7 @@ std::vector<std::uint8_t> Commit::sign_bytes() const {
 std::vector<std::uint8_t> CommitCert::sign_bytes() const {
   common::SignEnc e;
   e.s("COMMIT-CERT");
+  e.i(epoch);
   e.i(view);
   e.i(seq);
   e.s(digest);
@@ -138,6 +144,7 @@ std::vector<std::uint8_t> CommitCert::sign_bytes() const {
 std::vector<std::uint8_t> Reply::sign_bytes() const {
   common::SignEnc e;
   e.s("REPLY");
+  e.i(epoch);
   e.i(view);
   e.i(timestamp);
   e.s(client);
@@ -153,6 +160,7 @@ std::string Reply::outcome() const { return std::format("{}|{}", result, balance
 std::vector<std::uint8_t> ViewChange::sign_bytes() const {
   common::SignEnc e;
   e.s("VIEW-CHANGE");
+  e.i(epoch);
   e.i(new_view);
   e.i(min_s);
   e.s(from);
@@ -168,6 +176,7 @@ std::vector<std::uint8_t> ViewChange::sign_bytes() const {
 std::vector<std::uint8_t> NewView::sign_bytes() const {
   common::SignEnc e;
   e.s("NEW-VIEW");
+  e.i(epoch);
   e.i(view);
   e.s(from);
   e.i(static_cast<std::int64_t>(v.size()));
@@ -229,6 +238,7 @@ std::vector<std::shared_ptr<const T>> decode_vec(common::Reader& r, F dec) {
 }  // namespace
 
 void encode(common::Writer& w, const Request& m) {
+  w.i32(m.epoch);
   w.str(m.client);
   w.i32(static_cast<std::int32_t>(m.type));
   w.str(m.sender);
@@ -240,6 +250,7 @@ void encode(common::Writer& w, const Request& m) {
 
 common::Result<Request> decode_request(common::Reader& r) {
   Request m;
+  m.epoch = r.i32();
   m.client = r.str();
   m.type = static_cast<ReqType>(r.i32());
   m.sender = r.str();
@@ -252,6 +263,7 @@ common::Result<Request> decode_request(common::Reader& r) {
 }
 
 void encode(common::Writer& w, const PrePrepare& m) {
+  w.i32(m.epoch);
   w.i32(m.view);
   w.i32(m.seq);
   w.str(m.digest);
@@ -262,6 +274,7 @@ void encode(common::Writer& w, const PrePrepare& m) {
 
 common::Result<PrePrepare> decode_pre_prepare(common::Reader& r) {
   PrePrepare m;
+  m.epoch = r.i32();
   m.view = r.i32();
   m.seq = r.i32();
   m.digest = r.str();
@@ -272,6 +285,7 @@ common::Result<PrePrepare> decode_pre_prepare(common::Reader& r) {
 }
 
 void encode(common::Writer& w, const Prepare& m) {
+  w.i32(m.epoch);
   w.i32(m.view);
   w.i32(m.seq);
   w.str(m.digest);
@@ -281,6 +295,7 @@ void encode(common::Writer& w, const Prepare& m) {
 
 common::Result<Prepare> decode_prepare(common::Reader& r) {
   Prepare m;
+  m.epoch = r.i32();
   m.view = r.i32();
   m.seq = r.i32();
   m.digest = r.str();
@@ -290,6 +305,7 @@ common::Result<Prepare> decode_prepare(common::Reader& r) {
 }
 
 void encode(common::Writer& w, const PrepareCert& m) {
+  w.i32(m.epoch);
   w.i32(m.view);
   w.i32(m.seq);
   w.str(m.digest);
@@ -302,6 +318,7 @@ void encode(common::Writer& w, const PrepareCert& m) {
 
 common::Result<PrepareCert> decode_prepare_cert(common::Reader& r) {
   PrepareCert m;
+  m.epoch = r.i32();
   m.view = r.i32();
   m.seq = r.i32();
   m.digest = r.str();
@@ -313,6 +330,7 @@ common::Result<PrepareCert> decode_prepare_cert(common::Reader& r) {
 }
 
 void encode(common::Writer& w, const Commit& m) {
+  w.i32(m.epoch);
   w.i32(m.view);
   w.i32(m.seq);
   w.str(m.digest);
@@ -322,6 +340,7 @@ void encode(common::Writer& w, const Commit& m) {
 
 common::Result<Commit> decode_commit(common::Reader& r) {
   Commit m;
+  m.epoch = r.i32();
   m.view = r.i32();
   m.seq = r.i32();
   m.digest = r.str();
@@ -331,6 +350,7 @@ common::Result<Commit> decode_commit(common::Reader& r) {
 }
 
 void encode(common::Writer& w, const CommitCert& m) {
+  w.i32(m.epoch);
   w.i32(m.view);
   w.i32(m.seq);
   w.str(m.digest);
@@ -342,6 +362,7 @@ void encode(common::Writer& w, const CommitCert& m) {
 
 common::Result<CommitCert> decode_commit_cert(common::Reader& r) {
   CommitCert m;
+  m.epoch = r.i32();
   m.view = r.i32();
   m.seq = r.i32();
   m.digest = r.str();
@@ -352,6 +373,7 @@ common::Result<CommitCert> decode_commit_cert(common::Reader& r) {
 }
 
 void encode(common::Writer& w, const Reply& m) {
+  w.i32(m.epoch);
   w.i32(m.view);
   w.i64(m.timestamp);
   w.str(m.client);
@@ -364,6 +386,7 @@ void encode(common::Writer& w, const Reply& m) {
 
 common::Result<Reply> decode_reply(common::Reader& r) {
   Reply m;
+  m.epoch = r.i32();
   m.view = r.i32();
   m.timestamp = r.i64();
   m.client = r.str();
@@ -376,6 +399,7 @@ common::Result<Reply> decode_reply(common::Reader& r) {
 }
 
 void encode(common::Writer& w, const ViewChange& m) {
+  w.i32(m.epoch);
   w.i32(m.new_view);
   w.i32(m.min_s);
   w.count(m.p.size());
@@ -393,6 +417,7 @@ void encode(common::Writer& w, const ViewChange& m) {
 
 common::Result<ViewChange> decode_view_change(common::Reader& r) {
   ViewChange m;
+  m.epoch = r.i32();
   m.new_view = r.i32();
   m.min_s = r.i32();
   const std::size_t n = r.count();
@@ -412,6 +437,7 @@ common::Result<ViewChange> decode_view_change(common::Reader& r) {
 }
 
 void encode(common::Writer& w, const NewView& m) {
+  w.i32(m.epoch);
   w.i32(m.view);
   w.count(m.v.size());
   for (const auto& x : m.v) encode(w, *x);
@@ -423,6 +449,7 @@ void encode(common::Writer& w, const NewView& m) {
 
 common::Result<NewView> decode_new_view(common::Reader& r) {
   NewView m;
+  m.epoch = r.i32();
   m.view = r.i32();
   m.v = decode_vec<ViewChange>(r, &decode_view_change);
   m.o = decode_vec<PrePrepare>(r, &decode_pre_prepare);

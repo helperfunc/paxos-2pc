@@ -42,9 +42,9 @@ std::vector<std::string> Node::log_lines() const {
                             msg::leader_of(view_), describe_attacks(byz_)));
   out.push_back(std::format(
       "executed={} pre-prepares-sent={} view-changes-sent={} new-views-sent={} "
-      "invalid-signatures-dropped={} in-dark-drops={} other-rejects={}",
+      "invalid-signatures-dropped={} foreign-epoch-drops={} in-dark-drops={} other-rejects={}",
       stats_.executed, stats_.pre_prepares_sent, stats_.view_changes_sent, stats_.new_views_sent,
-      stats_.invalid_sigs, stats_.dark_drops, stats_.rejected));
+      stats_.invalid_sigs, stats_.stale_epoch, stats_.dark_drops, stats_.rejected));
 
   if (log_.empty()) out.emplace_back("  (log is empty)");
   for (const auto& [s, inst] : log_) {

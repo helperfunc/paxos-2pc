@@ -28,6 +28,11 @@ struct AttackSpec {
 // as part of the flush operation.
 struct SetConfig {
   int set_number = 0;
+  // epoch is the flush epoch the driver assigns to this set. The replica
+  // stamps it into every message it signs and drops every message that carries
+  // a different one, so nothing left over from the previous set can be acted
+  // on after the flush.
+  int epoch = 0;
   bool alive = false;
   AttackSpec attacks;
   int replica_timeout_ms = 0;
@@ -88,6 +93,7 @@ struct NodeStats {
   int view_changes_sent = 0;
   int new_views_sent = 0;
   int invalid_sigs = 0;
+  int stale_epoch = 0;
   int dark_drops = 0;
   int rejected = 0;
 };

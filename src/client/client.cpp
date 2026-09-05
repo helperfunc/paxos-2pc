@@ -36,9 +36,10 @@ void Hub::start() {
 
 void Hub::stop() { loop_.stop(); }
 
-void Hub::reset(bool verbose) {
+void Hub::reset(int set_epoch, bool verbose) {
   loop_.call([&] {
     ++epoch_;
+    set_epoch_ = set_epoch;
     if (seg_.active) abandon("the client hub was reset");
     for (auto& [id, c] : clients_) {
       c.ts = 0;
@@ -117,6 +118,7 @@ void Hub::begin_row(const std::string& id) {
 
   ++c.ts;
   auto req = std::make_shared<msg::Request>();
+  req->epoch = set_epoch_;
   req->client = id;
   req->type = row.type;
   req->sender = row.sender;
@@ -272,6 +274,13 @@ void Hub::abandon(const std::string& why) {
 void Hub::deliver(const msg::EnvelopePtr& env) {
   if (env->kind != msg::Kind::kReply || !env->reply) return;
   const msg::Reply& r = *env->reply;
+  if (r.epoch != set_epoch_) {
+    // A reply to a request of a set that has already been flushed away. The
+    // timestamps restart at every flush, so without the epoch this reply would
+    // look exactly like an answer to the client's current request.
+    if (verbose_) std::println("[client] dropped REPLY from {}: it belongs to another set", r.from);
+    return;
+  }
   if (!keys::check(r)) {
     if (verbose_) std::println("[client] dropped REPLY from {}: invalid signature", r.from);
     return;

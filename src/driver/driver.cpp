@@ -1,6 +1,7 @@
 #include "driver/driver.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <format>
 #include <iostream>
@@ -27,11 +28,27 @@ Driver::Driver(Config cfg, Cluster* cluster, client::Hub* hub, Sink out)
 // Running a set
 // ---------------------------------------------------------------------------
 
+// next_epoch hands out the flush epochs. They only have to be unique within a
+// run and to keep increasing, so that nothing a replica or a client signed
+// before a flush can be mistaken for part of the set that follows it. The
+// counter is process-wide because the tests build several drivers over one
+// cluster.
+namespace {
+
+int next_epoch() {
+  static std::atomic<int> counter{0};
+  return counter.fetch_add(1) + 1;
+}
+
+}  // namespace
+
 std::expected<void, std::string> Driver::flush(const testcase::Set& s) {
+  const int epoch = next_epoch();
   for (const auto& id : msg::node_ids()) {
     msg::ControlReq req;
     req.op = msg::kOpFlush;
     req.cfg.set_number = s.number;
+    req.cfg.epoch = epoch;
     req.cfg.alive = s.is_live(id);
     req.cfg.replica_timeout_ms = static_cast<int>(cfg_.replica_timeout.count());
     req.cfg.delay_ms = static_cast<int>(cfg_.delay.count());
@@ -40,7 +57,7 @@ std::expected<void, std::string> Driver::flush(const testcase::Set& s) {
     auto resp = cluster_->control(id, req);
     if (!resp) return std::unexpected(std::format("flushing {} for set {}: {}", id, s.number, resp.error()));
   }
-  hub_->reset(cfg_.verbose);
+  hub_->reset(epoch, cfg_.verbose);
   hub_->set_timings(cfg_.client_timeout, cfg_.max_retries);
   return {};
 }

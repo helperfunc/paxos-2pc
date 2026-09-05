@@ -48,6 +48,11 @@ enum class ReqType : std::int32_t {
 };
 
 struct Request {
+  // epoch is the flush epoch of the test set this message belongs to. Every
+  // signed body carries it and every receiver checks it, so a message that was
+  // still in flight when the driver flushed cannot be acted on by the set that
+  // is starting. See README section 9.
+  int epoch = 0;
   std::string client;
   ReqType type = ReqType::kTransfer;
   std::string sender;
@@ -71,7 +76,8 @@ struct Request {
 using RequestPtr = std::shared_ptr<const Request>;
 
 // no_op_request builds the null request used to fill a gap at a sequence
-// number.
+// number. It carries no epoch: it is never signed by a client and never
+// travels on its own, only inside a pre-prepare that carries one.
 RequestPtr no_op_request();
 
 // ---------------------------------------------------------------------------
@@ -79,6 +85,7 @@ RequestPtr no_op_request();
 // ---------------------------------------------------------------------------
 
 struct PrePrepare {
+  int epoch = 0;
   int view = 0;
   int seq = 0;
   std::string digest;
@@ -92,6 +99,7 @@ struct PrePrepare {
 using PrePreparePtr = std::shared_ptr<const PrePrepare>;
 
 struct Prepare {
+  int epoch = 0;
   int view = 0;
   int seq = 0;
   std::string digest;
@@ -107,6 +115,7 @@ using PreparePtr = std::shared_ptr<const Prepare>;
 // originating pre-prepare travels with it so a replica that missed the
 // pre-prepare can still adopt the request.
 struct PrepareCert {
+  int epoch = 0;
   int view = 0;
   int seq = 0;
   std::string digest;
@@ -121,6 +130,7 @@ struct PrepareCert {
 using PrepareCertPtr = std::shared_ptr<const PrepareCert>;
 
 struct Commit {
+  int epoch = 0;
   int view = 0;
   int seq = 0;
   std::string digest;
@@ -133,6 +143,7 @@ struct Commit {
 using CommitPtr = std::shared_ptr<const Commit>;
 
 struct CommitCert {
+  int epoch = 0;
   int view = 0;
   int seq = 0;
   std::string digest;
@@ -146,6 +157,7 @@ struct CommitCert {
 using CommitCertPtr = std::shared_ptr<const CommitCert>;
 
 struct Reply {
+  int epoch = 0;
   int view = 0;
   std::int64_t timestamp = 0;
   std::string client;
@@ -179,6 +191,7 @@ struct Prepared {
 // ViewChange asks to move to new_view. min_s is always 0 because checkpointing
 // is not implemented.
 struct ViewChange {
+  int epoch = 0;
   int new_view = 0;
   int min_s = 0;
   std::vector<Prepared> p;
@@ -193,6 +206,7 @@ using ViewChangePtr = std::shared_ptr<const ViewChange>;
 // NewView installs a view. v is the set of view-change messages that justify
 // it and o the pre-prepares that must be re-proposed in the new view.
 struct NewView {
+  int epoch = 0;
   int view = 0;
   std::vector<ViewChangePtr> v;
   std::vector<PrePreparePtr> o;

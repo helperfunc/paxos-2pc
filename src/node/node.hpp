@@ -96,6 +96,7 @@ class Node {
   Status status_of(int seq) const;
   int balance_of(const std::string& client) const;
   int current_view() const { return view_; }
+  int current_epoch() const { return set_epoch_; }
   int current_seq_counter() const { return seq_counter_; }
   const std::map<int, Instance>& log_entries() const { return log_; }
   const msg::NodeStats& counters() const { return stats_; }
@@ -107,7 +108,7 @@ class Node {
 
   // build_o is exposed so the view-change unit test can check the O set
   // reconstruction directly.
-  static std::vector<msg::PrePreparePtr> build_o(int view, const std::vector<msg::ViewChangePtr>& v,
+  static std::vector<msg::PrePreparePtr> build_o(int epoch, int view, const std::vector<msg::ViewChangePtr>& v,
                                                  const std::string& from, const Signer& sign);
 
  private:
@@ -127,6 +128,9 @@ class Node {
 
   // --- delivery
   void handle(const msg::Envelope& env);
+  // in_epoch reports whether env belongs to the set this replica is running.
+  // A message from another set is dropped and counted; see README section 9.
+  bool in_epoch(const msg::Envelope& env);
   void bad_sig(const char* what);
 
   // --- client requests
@@ -190,7 +194,12 @@ class Node {
   msg::AttackSpec byz_;
   std::chrono::milliseconds base_to_{1200};
   std::chrono::milliseconds delay_{150};
+  // epoch_ counts the flushes this replica has seen; it discards the loop
+  // timers and delayed sends of the set that has just ended. set_epoch_ is the
+  // epoch the driver assigned to the set, which travels in every signed
+  // message body and is checked on receipt.
   int epoch_ = 0;
+  int set_epoch_ = 0;
 
   // Protocol state.
   int view_ = 1;

@@ -117,12 +117,13 @@ Ctrl+C.
 ctest --test-dir build --output-on-failure
 ```
 
-Four CTest entries, all green:
+Five CTest entries, all green:
 
 | test | what it covers | time |
 | --- | --- | --- |
 | `unit` | codec round trips and bounds checking, the canonical signing encoding, the PKI, the CSV parser and the attack grammar | 0.05 s |
 | `protocol` | the replica state machine driven message by message | 0.2 s |
+| `flush` | messages held back from one set and delivered into the next; see §9 | 1.2 s |
 | `integration` | both CSV files replayed end to end in one process, plus the set-7 and failure-handling regressions | 44 s |
 | `process` | seven real replica processes over TCP, and the shutdown guarantee | 12 s |
 
@@ -182,8 +183,10 @@ from the Go structure rather than from its behaviour:
 
 * **The timing attack is a scheduled event, not a sleeping thread.** A leader
   running the `time` attack schedules the send as a loop timer, tagged with the
-  set's epoch counter, so an in-flight delayed message from the previous set is
-  discarded rather than delivered late.
+  replica's own flush counter, so a delayed send left over from the previous set
+  is dropped before it reaches the wire. That guard is local to the sender; what
+  protects a *receiver* from every other stale message is the flush epoch inside
+  the message body (§9).
 * **The in-dark filter and the equivocation split live in the replica's send
   path**, per target: `send()` drops a message addressed to a node listed in
   `dark(...)`, and the equivocating leader picks the low or the high pre-prepare
@@ -242,17 +245,21 @@ sequences can produce the same bytes — `{sender:"AB", receiver:"C"}` and
 the wire codec: the wire format may change, the bytes a signature covers may
 not.
 
+Every body begins with the message name and the **flush epoch** of the test set
+it belongs to (§9), so the epoch is covered by the signature and cannot be
+rewritten by whoever relays the message.
+
 | message | signed body |
 | --- | --- |
-| `REQUEST` | `"REQUEST"`, client, type, sender, receiver, amount, timestamp |
-| `PRE-PREPARE` | `"PRE-PREPARE"`, view, seq, digest, from |
-| `PREPARE` | `"PREPARE"`, view, seq, digest, from |
-| `PREPARE-CERT` | `"PREPARE-CERT"`, view, seq, digest, from, number of prepares |
-| `COMMIT` | `"COMMIT"`, view, seq, digest, from |
-| `COMMIT-CERT` | `"COMMIT-CERT"`, view, seq, digest, from, number of commits |
-| `REPLY` | `"REPLY"`, view, timestamp, client, from, result, balance, read-only flag |
-| `VIEW-CHANGE` | `"VIEW-CHANGE"`, new view, min-s, from, and (seq, view, digest) for every entry of P |
-| `NEW-VIEW` | `"NEW-VIEW"`, view, from, the (from, view) of every view-change in V, and the (seq, digest) of every pre-prepare in O |
+| `REQUEST` | `"REQUEST"`, epoch, client, type, sender, receiver, amount, timestamp |
+| `PRE-PREPARE` | `"PRE-PREPARE"`, epoch, view, seq, digest, from |
+| `PREPARE` | `"PREPARE"`, epoch, view, seq, digest, from |
+| `PREPARE-CERT` | `"PREPARE-CERT"`, epoch, view, seq, digest, from, number of prepares |
+| `COMMIT` | `"COMMIT"`, epoch, view, seq, digest, from |
+| `COMMIT-CERT` | `"COMMIT-CERT"`, epoch, view, seq, digest, from, number of commits |
+| `REPLY` | `"REPLY"`, epoch, view, timestamp, client, from, result, balance, read-only flag |
+| `VIEW-CHANGE` | `"VIEW-CHANGE"`, epoch, new view, min-s, from, and (seq, view, digest) for every entry of P |
+| `NEW-VIEW` | `"NEW-VIEW"`, epoch, view, from, the (from, view) of every view-change in V, and the (seq, digest) of every pre-prepare in O |
 
 A certificate's own signature covers only its header; the messages it carries
 are verified individually, so a forged member of a certificate is caught even
@@ -263,7 +270,8 @@ signed body, rendered as hex, so it is the request's identity independent of who
 relays it.
 
 Every message is verified on receipt and dropped if it does not verify;
-`PrintLog` reports the count as `invalid-signatures-dropped`.
+`PrintLog` reports the count as `invalid-signatures-dropped`, and the messages
+dropped for carrying another set's epoch as `foreign-epoch-drops`.
 
 ### Wire codec
 
@@ -494,8 +502,51 @@ executed/timestamp tables, the pending set, all view-change state, the
 statistics and the event trace; it sets the view back to 1 and the sequence
 counter back to 0; and it installs the set's liveness and Byzantine
 configuration. The clients' timestamp counters and view estimates are reset too.
-Every set is therefore completely independent. In-flight timers and delayed
-messages from the previous set are discarded by an epoch counter.
+Every set is therefore completely independent.
+
+### The flush epoch
+
+A flush cannot reach into the network. When it happens, a message of the set
+that is ending may still be sitting in a TCP writer queue, waiting on a
+delayed-send timer inside the timing attack, halfway through a reader thread, or
+about to be retransmitted by a timer that fires a moment later. Delivered after
+the flush, such a message would be indistinguishable from part of the new set —
+and it would be acted on: a `VIEW-CHANGE` for view 2 would push the replicas out
+of view 1, a `PRE-PREPARE` would occupy a sequence number, and a `REPLY` would
+answer a client's new request, because the clients' timestamps restart at the
+flush and the old and the new request therefore carry the same timestamp value.
+
+So the flush assigns an **epoch**, and the epoch is checked on the receiving
+side. Precisely:
+
+* The driver draws a fresh, strictly increasing epoch for each set and hands it
+  to all seven replicas, in the `flush` control message, and to the client hub.
+* Every replica and every client stamps that epoch into **every message body it
+  signs** — requests, pre-prepares, prepares, commits, both certificates,
+  view-changes, new-views and replies — so it is covered by the signature and by
+  the request digest (§3), and cannot be altered in transit.
+* Every replica checks the epoch of every message it receives, before anything
+  else, and again on each message nested inside a certificate, a view-change or
+  a new-view. The client hub checks the epoch of every reply. A message from
+  another set is dropped and counted; `PrintLog` shows the total as
+  `foreign-epoch-drops`.
+* Separately from that, each replica and the hub keep a local flush counter that
+  makes their own loop timers and delayed sends no-ops once the set they were
+  armed in has ended. The epoch covers what arrives; the counter covers what was
+  scheduled.
+
+What the epoch does **not** cover: the no-op request a new leader fills a gap
+with, which is not signed by any client and travels only inside a pre-prepare
+that does carry the epoch; and the driver's own control messages, which are
+answered synchronously on the connection they arrived on and are not part of the
+protocol. Nothing else in the design depends on the network being quiet at the
+moment of a flush.
+
+`test/test_flush.cpp` holds a message back from one set and delivers it into the
+next: a quorum of `VIEW-CHANGE` messages for view 2, a `PRE-PREPARE` for
+sequence 1, and the three `REPLY` messages that would answer a client's request
+with the timestamp the client is about to reuse. Each is dropped and counted,
+and the set that is starting finishes exactly as documented.
 
 A replica that is not in the set's `Live` list drops every protocol message,
 sends nothing, and runs no timers — it simply does not participate. The
@@ -554,7 +605,7 @@ by hand on the standard library and the OS API.
 | library | version | licence | used for |
 | --- | --- | --- | --- |
 | [Monocypher](https://monocypher.org/) | 4.0.2 | CC0 1.0 / BSD-2-Clause (`third_party/monocypher/LICENCE.md`) | ed25519 signatures (`crypto_ed25519_key_pair`, `crypto_ed25519_sign`, `crypto_ed25519_check`) and SHA-512 (`crypto_sha512`) |
-| [doctest](https://github.com/doctest/doctest) | 2.4.12 | MIT (`third_party/doctest/LICENSE.txt`) | the unit, protocol, integration and process test suites |
+| [doctest](https://github.com/doctest/doctest) | 2.4.12 | MIT (`third_party/doctest/LICENSE.txt`) | the unit, protocol, flush, integration and process test suites |
 
 ---
 
@@ -589,6 +640,13 @@ port had to make.
    single-threaded design in §2 and the `_GLIBCXX_ASSERTIONS` Debug build are
    what stand in for it. The integration suite's `PBFT_TIME_SCALE` plays the role
    the Go suite's race-build time scaling played.
+8. **Every signed message body carries the set's flush epoch** (§9). The Go
+   version relies on the network being quiet when the driver flushes between
+   sets; here the epoch makes that assumption unnecessary, because a message of
+   the previous set is recognised and dropped by whoever receives it. It changes
+   no outcome — no set of either CSV file drops a single message this way — but
+   it closes a race that the port's queued TCP writers and scheduled delayed
+   sends would otherwise leave open.
 
 ---
 

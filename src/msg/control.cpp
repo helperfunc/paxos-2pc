@@ -47,6 +47,7 @@ std::vector<int> read_ints(common::Reader& r) {
 void encode(common::Writer& w, const ControlReq& m) {
   w.str(m.op);
   w.i32(m.cfg.set_number);
+  w.i32(m.cfg.epoch);
   w.boolean(m.cfg.alive);
   w.boolean(m.cfg.attacks.sign);
   w.boolean(m.cfg.attacks.crash);
@@ -63,6 +64,7 @@ common::Result<ControlReq> decode_control_req(common::Reader& r) {
   ControlReq m;
   m.op = r.str();
   m.cfg.set_number = r.i32();
+  m.cfg.epoch = r.i32();
   m.cfg.alive = r.boolean();
   m.cfg.attacks.sign = r.boolean();
   m.cfg.attacks.crash = r.boolean();
@@ -116,6 +118,7 @@ void encode(common::Writer& w, const ControlResp& m) {
   w.i32(m.stats.view_changes_sent);
   w.i32(m.stats.new_views_sent);
   w.i32(m.stats.invalid_sigs);
+  w.i32(m.stats.stale_epoch);
   w.i32(m.stats.dark_drops);
   w.i32(m.stats.rejected);
 }
@@ -173,6 +176,7 @@ common::Result<ControlResp> decode_control_resp(common::Reader& r) {
   m.stats.view_changes_sent = r.i32();
   m.stats.new_views_sent = r.i32();
   m.stats.invalid_sigs = r.i32();
+  m.stats.stale_epoch = r.i32();
   m.stats.dark_drops = r.i32();
   m.stats.rejected = r.i32();
   return common::finish(r, "CONTROL-RESP", std::move(m));

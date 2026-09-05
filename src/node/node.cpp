@@ -70,6 +70,7 @@ void Node::reset() {
   stats_ = msg::NodeStats{};
   events_.clear();
   alive_ = false;
+  set_epoch_ = 0;
   byz_ = msg::AttackSpec{};
 }
 
@@ -80,6 +81,7 @@ msg::ControlResp Node::control(const msg::ControlReq& req) {
     if (req.op == msg::kOpFlush) {
       reset();
       set_number_ = req.cfg.set_number;
+      set_epoch_ = req.cfg.epoch;
       alive_ = req.cfg.alive;
       byz_ = req.cfg.attacks;
       if (req.cfg.replica_timeout_ms > 0) base_to_ = std::chrono::milliseconds(req.cfg.replica_timeout_ms);
@@ -164,8 +166,35 @@ void Node::event(std::string line) {
 // Delivery
 // ---------------------------------------------------------------------------
 
+// in_epoch compares the epoch inside the message with the one the driver
+// assigned to this set. Everything a replica or a client signs carries it, so
+// a message that was queued in a writer thread, delayed by the timing attack
+// or retransmitted by a timer that fired late cannot be mistaken for part of
+// the set that is starting.
+bool Node::in_epoch(const msg::Envelope& env) {
+  switch (env.kind) {
+    case msg::Kind::kRequest:
+    case msg::Kind::kReadRequest: return env.request && env.request->epoch == set_epoch_;
+    case msg::Kind::kPrePrepare: return env.pre_prepare && env.pre_prepare->epoch == set_epoch_;
+    case msg::Kind::kPrepare: return env.prepare && env.prepare->epoch == set_epoch_;
+    case msg::Kind::kPrepareCert: return env.prepare_cert && env.prepare_cert->epoch == set_epoch_;
+    case msg::Kind::kCommit: return env.commit && env.commit->epoch == set_epoch_;
+    case msg::Kind::kCommitCert: return env.commit_cert && env.commit_cert->epoch == set_epoch_;
+    case msg::Kind::kViewChange: return env.view_change && env.view_change->epoch == set_epoch_;
+    case msg::Kind::kNewView: return env.new_view && env.new_view->epoch == set_epoch_;
+    case msg::Kind::kReply:
+    case msg::Kind::kNone: break;
+  }
+  return true;
+}
+
 void Node::handle(const msg::Envelope& env) {
   if (!alive_) return;
+  if (!in_epoch(env)) {
+    ++stats_.stale_epoch;
+    event(std::format("dropped {} from {}: it belongs to another set", msg::kind_name(env.kind), env.from));
+    return;
+  }
   switch (env.kind) {
     case msg::Kind::kRequest: handle_request(env.request); break;
     case msg::Kind::kReadRequest: handle_read_request(env.request); break;
@@ -241,6 +270,7 @@ void Node::handle_read_request(const msg::RequestPtr& req) {
 
 void Node::send_reply(const ExecResult& res, bool read_only) {
   auto r = std::make_shared<msg::Reply>();
+  r->epoch = set_epoch_;
   r->view = view_;
   r->timestamp = res.timestamp;
   r->client = res.client;
@@ -280,6 +310,7 @@ int Node::next_seq() { return ++seq_counter_; }
 
 msg::PrePreparePtr Node::make_pre_prepare(int view, int seq, const msg::RequestPtr& req) const {
   auto pp = std::make_shared<msg::PrePrepare>();
+  pp->epoch = set_epoch_;
   pp->view = view;
   pp->seq = seq;
   pp->digest = req->digest;
@@ -346,6 +377,7 @@ void Node::adopt_own_pre_prepare(const msg::PrePreparePtr& pp) {
   if (inst == nullptr) return;
   if (inst->status < Status::kPP) inst->status = Status::kPP;
   auto pr = std::make_shared<msg::Prepare>();
+  pr->epoch = set_epoch_;
   pr->view = pp->view;
   pr->seq = pp->seq;
   pr->digest = pp->digest;
@@ -398,6 +430,10 @@ Instance* Node::instance_for(const msg::PrePreparePtr& pp) {
 
 bool Node::valid_pre_prepare(const msg::PrePrepare& pp) {
   if (!pp.req) return false;
+  if (pp.epoch != set_epoch_) {
+    ++stats_.stale_epoch;
+    return false;
+  }
   if (pp.from != msg::leader_of(pp.view)) {
     ++stats_.rejected;
     event(std::format("rejected PRE-PREPARE seq={}: {} is not the leader of view {}", pp.seq, pp.from, pp.view));
@@ -407,7 +443,13 @@ bool Node::valid_pre_prepare(const msg::PrePrepare& pp) {
     bad_sig("PRE-PREPARE");
     return false;
   }
+  // The no-op a new view fills a gap with is signed by nobody and carries no
+  // epoch of its own; the pre-prepare around it carries both.
   if (pp.req->type != msg::ReqType::kNoOp) {
+    if (pp.req->epoch != set_epoch_) {
+      ++stats_.stale_epoch;
+      return false;
+    }
     if (!keys::check(*pp.req)) {
       bad_sig("PRE-PREPARE request");
       return false;
@@ -439,6 +481,7 @@ void Node::send_prepare(Instance& inst) {
     return;
   }
   auto pr = std::make_shared<msg::Prepare>();
+  pr->epoch = set_epoch_;
   pr->view = inst.view;
   pr->seq = inst.seq;
   pr->digest = inst.digest;
@@ -502,6 +545,7 @@ void Node::check_prepare_cert(Instance& inst) {
   }
   auto prepares = first_quorum(inst.prepares);
   auto cert = std::make_shared<msg::PrepareCert>();
+  cert->epoch = set_epoch_;
   cert->view = inst.view;
   cert->seq = inst.seq;
   cert->digest = inst.digest;
@@ -528,6 +572,7 @@ void Node::apply_prepared(Instance& inst, std::vector<msg::PreparePtr> proof) {
   if (inst.status < Status::kP) inst.status = Status::kP;
   if (inst.sent_commit) return;
   auto cm = std::make_shared<msg::Commit>();
+  cm->epoch = set_epoch_;
   cm->view = inst.view;
   cm->seq = inst.seq;
   cm->digest = inst.digest;
@@ -588,7 +633,7 @@ bool Node::valid_prepare_proof(int view, int seq, const std::string& digest,
   }
   std::set<std::string> seen;
   for (const auto& pr : prepares) {
-    if (!pr || pr->view != view || pr->seq != seq || pr->digest != digest) {
+    if (!pr || pr->epoch != set_epoch_ || pr->view != view || pr->seq != seq || pr->digest != digest) {
       ++stats_.rejected;
       return false;
     }
@@ -629,6 +674,7 @@ void Node::check_commit_cert(Instance& inst) {
   if (!is_leader() || inst.ccert_sent || inst.view != view_ || byz_.crash) return;
   if (static_cast<int>(inst.commits.size()) < msg::kQuorum) return;
   auto cert = std::make_shared<msg::CommitCert>();
+  cert->epoch = set_epoch_;
   cert->view = inst.view;
   cert->seq = inst.seq;
   cert->digest = inst.digest;
@@ -661,8 +707,8 @@ void Node::handle_commit_cert(const msg::CommitCertPtr& cert) {
   }
   std::set<std::string> seen;
   for (const auto& cm : cert->commits) {
-    if (!cm || cm->view != cert->view || cm->seq != cert->seq || cm->digest != cert->digest ||
-        seen.count(cm->from) != 0) {
+    if (!cm || cm->epoch != set_epoch_ || cm->view != cert->view || cm->seq != cert->seq ||
+        cm->digest != cert->digest || seen.count(cm->from) != 0) {
       ++stats_.rejected;
       return;
     }
@@ -812,6 +858,7 @@ void Node::begin_view_change(int target) {
   ++consecutive_;
   vc_rounds_.push_back(target);
   auto vc = std::make_shared<msg::ViewChange>();
+  vc->epoch = set_epoch_;
   vc->new_view = target;
   vc->min_s = 0;
   vc->p = prepared_set();
@@ -833,6 +880,10 @@ void Node::begin_view_change(int target) {
 void Node::record_view_change(const msg::ViewChangePtr& vc) { vc_msgs_[vc->new_view][vc->from] = vc; }
 
 bool Node::valid_view_change(const msg::ViewChange& vc) {
+  if (vc.epoch != set_epoch_) {
+    ++stats_.stale_epoch;
+    return false;
+  }
   if (!keys::check(vc)) {
     bad_sig("VIEW-CHANGE");
     return false;
@@ -896,8 +947,9 @@ void Node::maybe_send_new_view(int view) {
   for (const auto& f : froms) v.push_back(msgs[f]);
 
   auto signer = [this](const std::vector<std::uint8_t>& body) { return sign_msg_bytes(body); };
-  auto o = build_o(view, v, id_, signer);
+  auto o = build_o(set_epoch_, view, v, id_, signer);
   auto nv = std::make_shared<msg::NewView>();
+  nv->epoch = set_epoch_;
   nv->view = view;
   nv->v = v;
   nv->o = o;
@@ -917,7 +969,7 @@ void Node::maybe_send_new_view(int view) {
 // build_o reconstructs the O set of a new-view message: for every sequence
 // number from 1 to the highest prepared one, the request from the P-set entry
 // with the highest view, or a no-op when nothing was prepared there.
-std::vector<msg::PrePreparePtr> Node::build_o(int view, const std::vector<msg::ViewChangePtr>& v,
+std::vector<msg::PrePreparePtr> Node::build_o(int epoch, int view, const std::vector<msg::ViewChangePtr>& v,
                                               const std::string& from, const Signer& sign) {
   std::map<int, const msg::Prepared*> best;
   int max_s = 0;
@@ -933,6 +985,7 @@ std::vector<msg::PrePreparePtr> Node::build_o(int view, const std::vector<msg::V
   o.reserve(static_cast<std::size_t>(std::max(max_s, 0)));
   for (int s = 1; s <= max_s; ++s) {
     auto pp = std::make_shared<msg::PrePrepare>();
+    pp->epoch = epoch;
     pp->view = view;
     pp->seq = s;
     pp->from = from;
@@ -977,7 +1030,7 @@ void Node::handle_new_view(const msg::NewViewPtr& nv) {
     seen.insert(vc->from);
   }
   // Re-derive O and compare it with the one the new leader proposed.
-  const auto want = build_o(nv->view, nv->v, nv->from, nullptr);
+  const auto want = build_o(set_epoch_, nv->view, nv->v, nv->from, nullptr);
   if (want.size() != nv->o.size()) {
     ++stats_.rejected;
     event(std::format("rejected NEW-VIEW {}: O has {} entries, expected {}", nv->view, nv->o.size(), want.size()));

@@ -299,7 +299,7 @@ TEST_CASE("build_o fills the gaps and prefers the highest view") {
   // seq 3 holds request C.
   std::vector<msg::ViewChangePtr> v{make_vc("n4", 3, {prepared(1, 1, req_a, "n1")}),
                                     make_vc("n5", 3, {prepared(1, 2, req_b, "n2"), prepared(3, 2, req_c, "n2")})};
-  auto o = node::Node::build_o(3, v, "n3",
+  auto o = node::Node::build_o(0, 3, v, "n3",
                                [](const std::vector<std::uint8_t>& body) { return keys::sign_as("n3", body); });
   REQUIRE(o.size() == 3);
   CHECK(o[0]->digest == req_b->digest);
