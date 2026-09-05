@@ -117,14 +117,15 @@ Ctrl+C.
 ctest --test-dir build --output-on-failure
 ```
 
-Five CTest entries, all green:
+Six CTest entries, all green:
 
 | test | what it covers | time |
 | --- | --- | --- |
-| `unit` | codec round trips and bounds checking, the canonical signing encoding, the PKI, the CSV parser and the attack grammar | 0.05 s |
-| `protocol` | the replica state machine driven message by message | 0.2 s |
+| `unit` | codec round trips and bounds checking, the canonical signing encoding, the PKI, the CSV parser and the attack grammar | 2.6 s |
+| `protocol` | the replica state machine driven message by message, including the four view-change rules of §5.1 one at a time | 1.7 s |
 | `flush` | messages held back from one set and delivered into the next; see §9 | 1.2 s |
-| `integration` | both CSV files replayed end to end in one process, plus the set-7 and failure-handling regressions | 44 s |
+| `integration` | both CSV files replayed end to end in one process, plus the set-7, agreement-check and failure-handling regressions | 45 s |
+| `viewchange` | set 10 run against the stall hook (§9.1.1): a slow leader must not be deposed, and a view change that does fire must not cost a request | 5 s |
 | `process` | seven real replica processes over TCP, and the shutdown guarantee | 12 s |
 
 The `process` suite **skips cleanly** (it reports a message and passes) when any
@@ -356,6 +357,12 @@ implemented, so `min-s` is always 0 and the P set is never truncated.
 * Every replica keeps a set of **pending** requests: requests it has seen (from
   a client, from a relay, or inside a pre-prepare) that it has not executed. A
   timer runs while that set is non-empty.
+* **The timer is for the earliest request the replica is still waiting to
+  execute**, which is PBFT's rule and matters more than it looks; §5.1 says why.
+  It is started when the pending set becomes non-empty, stopped when the set
+  empties, and **restarted whenever a pending request is executed and others
+  remain**. So the timer measures how long the leader has gone without executing
+  anything, not how long the replica has had work outstanding.
 * When the timer expires the replica stops accepting messages of view `v`
   (except view-change and new-view), and multicasts a signed
   `VIEW-CHANGE(v+1, 0, P, i)`, where `P` holds, for every sequence number it
@@ -366,8 +373,15 @@ implemented, so `min-s` is always 0 and the P set is never truncated.
 * After sending a view-change the replica arms its timer again. If no new-view
   arrives it moves to `v+2`, `v+3`, ... — this is how consecutive view changes
   happen when the next leader is also faulty. The timer **doubles** on each
-  consecutive round (`1.2 s, 2.4 s, 4.8 s, 8 s` and then stays at the 8 s cap)
-  and resets once a new view is installed.
+  consecutive round (`1.2 s, 2.4 s, 4.8 s, 8 s` and then stays at the 8 s cap).
+  It goes back to `1.2 s` when the replica **has caught up** — when its pending
+  set empties — and not merely when a new view is installed; §5.1 says why.
+* The P set a replica puts in its view-change message is built from **what it
+  prepared**, in the highest view in which it prepared it, and not from the
+  current status of the log entry. A new view that re-proposes a slot resets that
+  entry to `PP`, but the certificate from the earlier view keeps travelling in
+  every later `VIEW-CHANGE` (there is no checkpointing to retire it). This is
+  what makes PBFT's intersection argument hold across *consecutive* view changes.
 * The leader of `v+1`, once it holds `2f+1` valid view-change messages
   (including its own), computes `max-s`, the highest prepared sequence number in
   any of them, and builds `O`: for every `n` in `1..max-s` a
@@ -388,6 +402,67 @@ implemented, so `min-s` is always 0 and the P set is never truncated.
 A sequence number already executed keeps status `E` when a new view re-proposes
 it; the replica still votes so the new leader can make progress, and execution
 is idempotent.
+
+### 5.1 Why the timer and the back-off are worded that way
+
+Four rules above look like details and are not. Together they are what keeps a
+*spurious* view change — one called against a leader that is alive, honest and
+working, because the machine took it off the CPU — from costing a request.
+`test/test_node.cpp` pins them one at a time and `test/test_viewchange.cpp` is
+the end-to-end regression; §14.1 has the measurements.
+
+**The timer is restarted by execution, not by arrival.** An earlier version
+armed the timer once, when the pending set became non-empty, and let it run to
+expiry however much progress the leader made in the meantime. Set 10 submits
+fifty transfers over half a second and the pending set is never empty while the
+burst is in flight, so that timer measured "time since the first request of the
+burst" and fired 1.2 s in — while the leader was executing steadily. On a loaded
+machine the burst takes longer than 1.2 s and a healthy leader was deposed every
+time.
+
+**The timer is *not* restarted by a pre-prepare or a certificate**, tempting as
+that is. A leader that keeps producing pre-prepares is not necessarily making
+progress: the equivocating leader of sets 5 and 8 produces them forever and
+nothing ever executes, and those sets depend on the view change firing. Execution
+is the only evidence that cannot be faked by a leader that is ordering but not
+delivering.
+
+**The P set is built from what was prepared, not from the current status.** This
+is the rule that actually loses requests when it is wrong, and it is only visible
+once there are *two* view changes. A slot prepared in view 1 and re-proposed by
+view 2 has its log entry reset to `PP`; if the P set is read off that entry's
+status, the view-1 certificate has disappeared by the time the replica sends its
+view-change for view 3. It then reports nothing prepared, the new leader's `O`
+set comes back empty, `max-s` collapses to 0, and everything the first round had
+agreed on is thrown away and re-ordered from scratch. Beyond the liveness cost
+this breaks PBFT's intersection argument, which assumes a correct replica that
+prepared something keeps saying so until a checkpoint retires it. The certificate
+is therefore snapshotted on the log entry when it is formed
+(`Instance::prepared_view` and friends) and survives re-proposal.
+
+**The back-off is cleared by catching up, not by installing a view.** Every round
+of the storm in §14.1 *did* install its new view, so clearing the back-off there
+put the timeout straight back to 1.2 s, the next round fired 1.2 s later, and the
+rounds fed themselves. Clearing it on the first execution in the new view is not
+enough either: the timeout drops back to its shortest value while the backlog is
+still there and the cluster oscillates between working and deposing. An empty
+pending set is the evidence that the current timeout is long enough for this
+cluster.
+
+**A request that will never execute still has to leave the pending set.** An
+instance whose request is refused at execution time for carrying a stale
+timestamp — the client has already moved on — used to stay pending, which kept
+the timer running for a request that could never complete: an endless supply of
+view changes.
+
+**What happens after a spurious view change.** The new leader replays `O`, then
+pre-prepares, at fresh sequence numbers above `max-s`, every pending request it
+knows about that `O` did not cover; every other replica forwards its own pending
+requests to the new leader as it installs the view; and the clients broadcast to
+all seven replicas on every retransmission, so a request that reached only the
+deposed leader is re-injected anyway. Duplicates are filtered by digest and by
+the exactly-once table. The result is that a view change costs latency and
+re-ordering, and cannot cost a request.
 
 ---
 
@@ -466,7 +541,7 @@ the control channel and render it; nothing is scraped from replica stdout.
 
 | quantity | value | why |
 | --- | --- | --- |
-| replica view-change timer | 1200 ms, doubling per consecutive round, capped at 8 s | long enough that the 450 ms worst case of the timing attack never trips it, short enough that a set needing two consecutive view changes still finishes in under 4 s |
+| replica view-change timer | 1200 ms for the earliest request still waiting, restarted on every execution, doubling per consecutive round, capped at 8 s | long enough that the 450 ms worst case of the timing attack never trips it, short enough that a set needing two consecutive view changes still finishes in under 5 s. Because it is restarted by execution, the *length of a burst* does not enter into it — see §5.1 |
 | client timer | 3000 ms | more than twice the replica timer, so one view change completes before the client gives up on an attempt |
 | `ta` (timing attack) | 150 ms | one eighth of the replica timer |
 | client retry bound | 4 timeouts | bounds sets that can never reach a quorum (set 7) so the run terminates |
@@ -504,7 +579,7 @@ counter back to 0; and it installs the set's liveness and Byzantine
 configuration. The clients' timestamp counters and view estimates are reset too.
 Every set is therefore completely independent.
 
-### The flush epoch
+### 9.1 The flush epoch
 
 A flush cannot reach into the network. When it happens, a message of the set
 that is ending may still be sitting in a TCP writer queue, waiting on a
@@ -547,6 +622,26 @@ next: a quorum of `VIEW-CHANGE` messages for view 2, a `PRE-PREPARE` for
 sequence 1, and the three `REPLY` messages that would answer a client's request
 with the timestamp the client is about to reuse. Each is dropped and counted,
 and the set that is starting finishes exactly as documented.
+
+### 9.1.1 The stall hook
+
+`SetConfig` carries one fault injector that is not a Byzantine behaviour and that
+no test file can ask for: the **stall hook**. A replica configured with it stops
+sending for `stall_ms`, queueing everything it would have sent, releases the
+queue in order, sends freely for `stall_run_ms`, and stalls again, up to
+`stall_cycles` times. `stall_after_sends` says how many messages it may send
+before the first stall.
+
+It exists because the failure in §14.1 is a scheduling failure, and the way to
+study a scheduling failure is to schedule it. A stalled replica is not crashed
+and not uniformly slow: it is absent for a while and then catches up, and — this
+is the part that matters — **its timers keep running while it is absent**,
+because a timer callback is a wakeup rather than work. That asymmetry is exactly
+what an oversubscribed machine does to a replica, and it is what the `time`
+attack cannot express. `test/test_viewchange.cpp` uses it to reproduce the storm
+on demand; nothing on the command line turns it on.
+
+### 9.2 A replica that is not in the set
 
 A replica that is not in the set's `Live` list drops every protocol message,
 sends nothing, and runs no timers — it simply does not participate. The
@@ -690,14 +785,29 @@ TCP, measured on this machine. Every row matches the Go implementation.
 | 4 | `n1` time + dark(n6) | no view change; n1–n5 execute; `n6` stays `X` and stale | 0 | `9 10 10 10 11 10 10 10 10 10` on n1–n5 | 747 ms |
 | 5 | `n1` equivocation(n6,n7) | gaps at the odd sequence numbers stall execution, timers fire, `n2` takes over and fills 1,3,5,7 with no-ops; all execute | 1 (view 2) | `9 9 9 9 10 10 11 11 11 11` on all 7 | 1.34 s |
 | 6 | `n1` time + dark(n6) + equivocation(n7) | same as set 5; `n6` also catches up under the honest new leader | 1 (view 2) | `9 9 9 9 14 10 10 10 10 10` on all 7 | 1.50 s |
-| 7 | `n3` sign, 5 live | only 4 valid replicas — **no agreement**; replied 0, no reply 5; every instance stays `PP` on n1–n5 and `X` on n6–n7 | 0 completed (6 rounds attempted) | `10` everywhere | 27.2 s |
+| 7 | `n3` sign, 5 live | only 4 valid replicas — **no agreement**; replied 0, no reply 5; every instance stays `PP` on n1–n5 and `X` on n6–n7 | 0 completed (5 rounds attempted) | `10` everywhere | 27.2 s |
 | 8 | `n1` equivocation(n5,n6), 6 live | neither subset reaches a quorum, everything stalls at `PP`, `n2` takes over with an **empty `O`** and re-orders the four requests at 1–4 | 1 (view 2) | `9 11 8 12 7 13 6 14 10 10` on n1–n6 | 1.29 s |
 | 9 | `n1`,`n2` crash | two consecutive view-change rounds (view 2 dies with the crashed `n2`), `n3` leads view 3 and everything executes; `n1`,`n2` stay `PP` | 1 completed, 2 rounds | `9 11 9 11 9 11 9 11 10 10` on n3–n7 | 3.70 s |
 | 10 | `n7` dark(n1,n2), 50 transfers | all 50 execute on all 7 replicas | 0 | `10` everywhere (the workload is a closed ring) | 143 ms |
 
+Set 7 attempts five rounds rather than six because the timer doubles across
+consecutive rounds and is only cleared by catching up (§5.1); a set that can
+never agree therefore backs off instead of spinning. The outcome — no agreement,
+everything `PP`, five give-ups, no view installed — is unchanged.
+
 Money is conserved (100 units) on every live replica in every set, and every
 honest live replica that was not kept in the dark ends each set with an identical
-datastore.
+datastore. The `honest live replicas agree` line of each set's report is that
+second claim: the driver picks a **reference replica that is live, honest and not
+a target a Byzantine replica kept in the dark**, and compares every other replica
+of that same description against it. Picking the reference any other way makes
+the check quietly vacuous — taking the first live replica made it so in set 10,
+where the first live replica `n1` is one of the two that `n7` keeps in the dark,
+so every comparison was skipped as a legitimate difference and the line said
+`true` whatever the replicas held. `test/test_integration.cpp` corrupts one
+replica's reported balances (moving a unit, so the conservation check is not the
+one that fires) and asserts the line says `false`, and that doing the same to a
+replica in the dark still says `true`.
 
 Set 10 runs 50 transfers in 143 ms — **350 replies/s at ~10 ms average
 latency**. Under the timing attack (set 4) the average latency is 436 ms, the
@@ -714,6 +824,65 @@ expected `3 × ta` plus processing. The whole `testcases.csv` run takes **39.8 s
 | 3 | `n1` equivocation(n6,n7) | 1 (view 2) | `9 11 9 11 9 11 9 11 9 11` on all 7 | 1.40 s |
 | 4 | `n1`,`n2` crash | 1 completed, 2 rounds | `9 11 9 11 9 11 9 11 9 11` on n3–n7 | 3.66 s |
 | 5 | `n7` dark(n1,n2), 20 transfers | 0 | `10` everywhere | 110 ms |
+
+### 14.1 Set 10 under load
+
+Set 10 is the set that notices how busy the machine is, and it used to notice
+badly. Fifty transfers are in flight at once, so a replica's pending set stays
+non-empty for the whole burst; on a machine with nothing else to do the burst
+takes about a fifth of a second, and on a heavily loaded one it takes seconds.
+
+**What went wrong.** With the timer armed once and never restarted (§5.1), a
+loaded run deposed the leader 1.2 s into a burst it was working through perfectly
+well. That first view change was spurious but survivable. What followed was not:
+the new view was installed, its leader was equally starved, the back-off had been
+cleared by the installation, so 1.2 s later the next round started, and so on.
+Each round also *forgot* what the round before it had prepared, because a slot
+re-proposed by a new view lost its prepared status and so vanished from the P set
+of the next view-change — so the `O` sets came back empty and the sequence-number
+space grew without anything ever executing.
+
+**Measurements.** `--sets 10` against the seven-process deployment, with N
+busy-loop processes of twelve threads each competing for twelve cores, six runs
+per row, the two binaries alternating inside one load window so both see the same
+machine.
+
+The unloaded case is the set-10 row of the table above: 50/50 with no view
+change, before and after alike.
+
+| load | before | after |
+| --- | --- | --- |
+| 4 × 12 threads | 50/50, 0 rounds in 6 of 6, bursts 0.34–1.6 s | 50/50, 0 rounds in 6 of 6, bursts 0.38–1.9 s |
+| 8 × 12 threads | 50/50, 0 rounds in 6 of 6, bursts 0.37–0.71 s | 50/50, 0 rounds in 6 of 6, bursts 0.61–0.78 s |
+| 16 × 12 threads | 50/50, 0 rounds in 6 of 6, bursts 1.0–1.5 s | 50/50, 0 rounds in 6 of 6, bursts 1.3–1.6 s |
+| 32 × 12 threads | **0–7 of 50**, 9–18 rounds, views 2–14, every run running out the clients' budget at ~63 s | 19–50 of 50, 0–5 rounds, views 1–5; **50/50 in view 1** in 2 of 6, 9.5–55.6 s |
+
+This port is several times faster than the race-instrumented Go binary the same
+experiment was run against, so it takes about four times the load to reach the
+same place: at four, eight and sixteen busy-loop processes both binaries finish
+in view 1, and the interesting row is the last one. There the storm is
+unmistakable — the old binary answered nothing in a minute across up to eighteen
+rounds and reached view 14 — and it is gone: the rounds no longer feed
+themselves, so the worst observed outcome went from "3 of 50 across ten rounds"
+to "the cluster keeps executing, more slowly, across a handful".
+
+What is left in the partial runs after the fix is not a lost request. Four
+attempts at 3 s is a twelve-second budget per request, and a machine
+oversubscribed thirty-two times delivers a small fraction of its usual
+throughput, so clients give up while the replicas are still working through the
+backlog: in those runs the replicas had executed 20, 26 and 20 of the transfers
+and were still holding pending requests when the clients stopped asking.
+Repeating that load with `--max-retries 20` — the client budget widened, the
+replica timer untouched — gave 50/50 in view 1 in 9.7 s once, and twice ran into
+the 90 s per-set deadline at 25/50 and 28/50 over eight rounds. At thirty-two
+times oversubscription a replica really does go whole timeouts without being
+scheduled, so those view changes are not spurious and no timer rule should
+prevent them; the set deadline of §8, which the supplied files never approach,
+is what ends those runs. Which load level a given machine falls off at is a
+property of that machine, not of the protocol. What the protocol now guarantees
+is that falling off costs latency and view changes rather than agreement or
+requests — and that a leader which is merely slow is not deposed at all, which is
+what the four lighter loads show.
 
 ---
 

@@ -48,11 +48,29 @@ struct Instance {
   std::vector<msg::PreparePtr> proof;  // the 2f+1 prepares that made us prepared
   Status status = Status::kNone;
 
+  // The highest view in which this replica became prepared for this sequence
+  // number, with the certificate that proves it. This is what the P set of a
+  // view-change message is built from, and it is deliberately kept apart from
+  // the fields above: a new view that re-proposes the slot puts view, digest
+  // and status back to the new view's pre-prepare, but what a quorum already
+  // prepared stays prepared and has to keep travelling in every later
+  // VIEW-CHANGE until a checkpoint retires it. See README §5.1.
+  int prepared_view = 0;
+  std::string prepared_digest;
+  msg::PrePreparePtr prepared_pre_prep;
+  std::vector<msg::PreparePtr> prepared_proof;
+
   bool sent_prepare = false;
   bool sent_commit = false;
   bool cert_sent = false;
   bool ccert_sent = false;
   bool crash_noted = false;
+};
+
+// StalledSend is one message the stall hook is holding back.
+struct StalledSend {
+  std::string to;
+  msg::EnvelopePtr env;
 };
 
 struct ExecResult {
@@ -101,6 +119,8 @@ class Node {
   const std::map<int, Instance>& log_entries() const { return log_; }
   const msg::NodeStats& counters() const { return stats_; }
   std::size_t applied_count() const { return applied_.size(); }
+  std::size_t pending_count() const { return pending_.size(); }
+  int consecutive_rounds() const { return consecutive_; }
 
   // Signer produces the signature over a message body. A Byzantine replica
   // running the sign attack hands build_o one that corrupts what it signs.
@@ -125,6 +145,11 @@ class Node {
   void send(const std::string& to, msg::EnvelopePtr env);
   void broadcast(const msg::EnvelopePtr& env);
   void event(std::string line);
+  // The stall hook: hold_for_stall queues what this replica would have sent
+  // while it is stalled, release_stall flushes the queue in order and opens the
+  // window before the next stall. See README §9.1.1.
+  bool hold_for_stall(const std::string& to, const msg::EnvelopePtr& env);
+  void release_stall(int epoch);
 
   // --- delivery
   void handle(const msg::Envelope& env);
@@ -226,6 +251,19 @@ class Node {
   common::Loop::TimerId timer_id_ = 0;
   bool timer_armed_ = false;
   int timer_gen_ = 0;
+
+  // The stall hook. It is not a Byzantine behaviour and no test file asks for
+  // it: it is the fault injector that reproduces a replica the operating system
+  // has taken off the CPU, by holding everything the replica sends for a while
+  // and then releasing it in order. See README §9.1.1.
+  std::chrono::milliseconds stall_for_{0};
+  std::chrono::milliseconds stall_run_for_{0};
+  int stall_after_ = 0;
+  int stall_left_ = 0;
+  int send_count_ = 0;
+  bool stalling_ = false;
+  common::Loop::Clock::time_point stall_resume_{};
+  std::vector<StalledSend> stalled_;
 
   msg::NodeStats stats_;
   std::vector<std::string> events_;

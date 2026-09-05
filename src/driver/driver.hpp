@@ -30,6 +30,18 @@ struct Config {
   Millis delay{150};
   int max_retries = 4;
   Millis set_deadline{90000};
+  // The stall hook: each replica in stall_nodes alternates between holding
+  // everything it sends for stall_for and sending freely for stall_run_for,
+  // starting once it has sent stall_after messages in the set and lasting
+  // stall_cycles stalls (zero means the rest of the set). It reproduces
+  // replicas that an oversubscribed machine keeps taking off the CPU. Nothing
+  // on the command line sets these; the view-change regression tests do. See
+  // README §9.1.1.
+  std::vector<std::string> stall_nodes;
+  Millis stall_for{0};
+  Millis stall_run_for{0};
+  int stall_after = 0;
+  int stall_cycles = 0;
 };
 
 Config default_config();

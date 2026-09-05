@@ -5,6 +5,8 @@
 #include <atomic>
 #include <chrono>
 #include <memory>
+#include <mutex>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -22,13 +24,13 @@ struct Fixture {
   transport::MemNetwork net;
   std::unique_ptr<node::Node> n;
 
-  explicit Fixture(const std::string& id, msg::AttackSpec attacks = {}) {
+  explicit Fixture(const std::string& id, msg::AttackSpec attacks = {}, int timeout_ms = 60000) {
     n = std::make_unique<node::Node>(id, net.endpoint(id), false);
     n->start();
     msg::ControlReq req;
     req.op = msg::kOpFlush;
     req.cfg.alive = true;
-    req.cfg.replica_timeout_ms = 60000;
+    req.cfg.replica_timeout_ms = timeout_ms;
     req.cfg.attacks = std::move(attacks);
     n->control(req);
   }
@@ -144,6 +146,81 @@ const std::vector<std::string>& quorum_ids() {
 void deliver_pp(Fixture& f, const msg::PrePreparePtr& pp) {
   f.deliver(msg::Kind::kPrePrepare, [&](msg::Envelope& e) { e.pre_prepare = pp; });
 }
+
+// prepared_entry is one P-set entry: the pre-prepare plus the quorum of
+// prepares that proves the slot was prepared in that view.
+msg::Prepared prepared_entry(int seq, int view, const msg::RequestPtr& req, const std::string& leader) {
+  msg::Prepared p;
+  p.seq = seq;
+  p.view = view;
+  p.digest = req->digest;
+  p.pre_prep = pre_prepare(leader, view, seq, req);
+  p.prepares = prepares_of(view, seq, req->digest, quorum_ids());
+  return p;
+}
+
+// new_view builds a NEW-VIEW that a replica will accept: a quorum of
+// view-change messages, one of them carrying p, and the O set recomputed from
+// them.
+msg::NewViewPtr new_view(int view, const std::string& leader, const std::vector<msg::Prepared>& p) {
+  std::vector<msg::ViewChangePtr> v;
+  for (const auto& id : quorum_ids()) {
+    auto vc = std::make_shared<msg::ViewChange>();
+    vc->new_view = view;
+    vc->from = id;
+    if (id == "n5") vc->p = p;
+    vc->sig = keys::sign_as(id, vc->sign_bytes());
+    v.push_back(vc);
+  }
+  auto nv = std::make_shared<msg::NewView>();
+  nv->view = view;
+  nv->v = v;
+  nv->from = leader;
+  nv->o = node::Node::build_o(0, view, v, leader,
+                              [&](const std::vector<std::uint8_t>& body) { return keys::sign_as(leader, body); });
+  nv->sig = keys::sign_as(leader, nv->sign_bytes());
+  return nv;
+}
+
+// join_view_change delivers the f+1 view-change messages for target that make a
+// replica join a round its own timer has not called for. It is the message-level
+// way into begin_view_change, which is private.
+void join_view_change(Fixture& f, int target) {
+  for (const auto& id : {"n4", "n5", "n6"}) {
+    auto vc = std::make_shared<msg::ViewChange>();
+    vc->new_view = target;
+    vc->from = id;
+    vc->sig = keys::sign_as(id, vc->sign_bytes());
+    f.deliver(msg::Kind::kViewChange, [&](msg::Envelope& e) { e.view_change = vc; });
+  }
+}
+
+// Capture records everything a replica sends to one peer, so a test can read the
+// messages it broadcast rather than reaching into its state. The buffer is held
+// by shared_ptr because the sink outlives the Capture: the replica keeps sending
+// until its fixture closes the network.
+struct Capture {
+  struct State {
+    std::mutex mu;
+    std::vector<msg::EnvelopePtr> seen;
+  };
+  std::shared_ptr<State> st = std::make_shared<State>();
+
+  Capture(transport::MemNetwork& net, const std::string& peer) {
+    net.endpoint(peer)->set_sink([s = st](msg::EnvelopePtr env) {
+      std::lock_guard<std::mutex> lk(s->mu);
+      s->seen.push_back(std::move(env));
+    });
+  }
+  std::vector<msg::ViewChangePtr> view_changes(int target) const {
+    std::lock_guard<std::mutex> lk(st->mu);
+    std::vector<msg::ViewChangePtr> out;
+    for (const auto& env : st->seen)
+      if (env->kind == msg::Kind::kViewChange && env->view_change && env->view_change->new_view == target)
+        out.push_back(env->view_change);
+    return out;
+  }
+};
 
 }  // namespace
 
@@ -407,6 +484,125 @@ TEST_CASE("a crashed backup logs the pre-prepare but never votes") {
 
   net.close();
   n->shutdown();
+}
+
+// ---------------------------------------------------------------------------
+// The four rules that keep a spurious view change from costing a request.
+// README §5.1 says why each of them is worded the way it is; these pin them one
+// at a time, and test/test_viewchange.cpp is the end-to-end regression.
+// ---------------------------------------------------------------------------
+
+// A replica prepares seq 1 in view 1, then enters view 2, which re-proposes the
+// same slot and puts the status back to PP. If it now has to call a third view
+// change before it has prepared the slot again, the certificate from view 1 must
+// still be in the P set it sends. Losing it is how a second round comes up with
+// an empty O set and discards everything the first round had already agreed on
+// — and it is a safety hole as well, because the new leader is then free to put
+// a no-op where a quorum had prepared a request.
+TEST_CASE("the certificate prepared in an earlier view survives a view change") {
+  Fixture f("n3");
+  Capture cap(f.net, "n1");
+  auto req = transfer_request("A", "A", "B", 1, 1);
+  auto pp = pre_prepare("n1", 1, 1, req);
+  deliver_pp(f, pp);
+  f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = prepare_cert("n1", pp, quorum_ids()); });
+  REQUIRE(f.status_of(1) == node::Status::kP);
+
+  // View 2 re-proposes seq 1. The replica votes again but nothing makes it
+  // prepared in view 2, so its status drops back to PP.
+  f.deliver(msg::Kind::kNewView,
+            [&](msg::Envelope& e) { e.new_view = new_view(2, "n2", {prepared_entry(1, 1, req, "n1")}); });
+  REQUIRE(f.view() == 2);
+  REQUIRE(f.status_of(1) == node::Status::kPP);
+
+  // The next round has to carry the view-1 certificate all the same.
+  join_view_change(f, 3);
+  const auto sent = cap.view_changes(3);
+  REQUIRE(sent.size() == 1);
+  const auto& p = sent[0]->p;
+  REQUIRE(p.size() == 1);
+  CHECK(p[0].seq == 1);
+  CHECK(p[0].view == 1);
+  CHECK(p[0].digest == req->digest);
+  CHECK(p[0].pre_prep != nullptr);
+  CHECK(static_cast<int>(p[0].prepares.size()) >= msg::kQuorum);
+}
+
+// PBFT's timer rule: the timer is for the earliest request the replica is
+// waiting to execute, so executing one while others are still pending restarts
+// it. Before this the timer was armed once, when the pending set became
+// non-empty, and ran to expiry however much progress the leader made — which is
+// what deposed a healthy leader in the middle of set 10's burst.
+TEST_CASE("executing a request restarts the view-change timer") {
+  Fixture f("n3", {}, 600);
+  auto first = transfer_request("A", "A", "B", 1, 1);
+  auto second = transfer_request("C", "C", "D", 1, 1);
+  auto pp1 = pre_prepare("n1", 1, 1, first);
+  deliver_pp(f, pp1);
+  deliver_pp(f, pre_prepare("n1", 1, 2, second));
+
+  // Execute seq 1 just before the timer would expire. The replica is still
+  // waiting for seq 2 the whole time, so under the old rule the timer would fire
+  // regardless; under PBFT's it is restarted by the execution.
+  std::this_thread::sleep_for(std::chrono::milliseconds(400));
+  f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = prepare_cert("n1", pp1, quorum_ids()); });
+  f.deliver(msg::Kind::kCommitCert,
+            [&](msg::Envelope& e) { e.commit_cert = commit_cert("n1", 1, 1, pp1->digest, quorum_ids()); });
+  REQUIRE(f.status_of(1) == node::Status::kE);
+  std::this_thread::sleep_for(std::chrono::milliseconds(400));  // 800ms after the first request arrived
+  CHECK(f.stats().view_changes_sent == 0);
+
+  // And the timer still works: stop executing and it fires.
+  std::this_thread::sleep_for(std::chrono::milliseconds(700));
+  CHECK(f.stats().view_changes_sent > 0);
+}
+
+// The other half of the storm. Every round of it did install its view, so
+// clearing the back-off on installation kept the timeout at its shortest value
+// round after round. Only catching up may clear it.
+TEST_CASE("the view-change back-off survives an installed view") {
+  Fixture f("n3");
+  auto req = transfer_request("A", "A", "B", 1, 1);
+  deliver_pp(f, pre_prepare("n1", 1, 1, req));
+
+  join_view_change(f, 2);
+  REQUIRE(f.n->run_on([&] { return f.n->consecutive_rounds(); }) == 1);
+
+  f.deliver(msg::Kind::kNewView, [&](msg::Envelope& e) { e.new_view = new_view(2, "n2", {}); });
+  REQUIRE(f.view() == 2);
+  CHECK_MESSAGE(f.n->run_on([&] { return f.n->consecutive_rounds(); }) == 1,
+                "installing a view that has executed nothing cleared the back-off, so the next round "
+                "gets the same short timeout again");
+
+  // Executing something in the new view is the evidence that clears it.
+  auto pp = pre_prepare("n2", 2, 1, req);
+  f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = prepare_cert("n2", pp, quorum_ids()); });
+  f.deliver(msg::Kind::kCommitCert,
+            [&](msg::Envelope& e) { e.commit_cert = commit_cert("n2", 2, 1, pp->digest, quorum_ids()); });
+  REQUIRE(f.status_of(1) == node::Status::kE);
+  CHECK(f.n->run_on([&] { return f.n->consecutive_rounds(); }) == 0);
+}
+
+// The pending-set leak: an instance whose request the replica refuses to execute
+// because the client has already moved past it still has to leave the pending
+// set. Leaving it there keeps the view-change timer running for a request that
+// can never complete, which is an endless supply of view changes.
+TEST_CASE("a request refused for a stale timestamp is not stranded in the pending set") {
+  Fixture f("n3");
+  auto newer = transfer_request("A", "A", "B", 1, 2);
+  auto older = transfer_request("A", "A", "B", 1, 1);
+  int seq = 0;
+  for (const auto& req : {newer, older}) {
+    auto pp = pre_prepare("n1", 1, ++seq, req);
+    deliver_pp(f, pp);
+    f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = prepare_cert("n1", pp, quorum_ids()); });
+    f.deliver(msg::Kind::kCommitCert,
+              [&](msg::Envelope& e) { e.commit_cert = commit_cert("n1", 1, pp->seq, pp->digest, quorum_ids()); });
+  }
+  REQUIRE(f.status_of(2) == node::Status::kE);
+  CHECK_MESSAGE(f.n->run_on([&] { return f.n->pending_count(); }) == 0,
+                "the request the replica refused to re-execute is stranded and will keep firing the "
+                "view-change timer");
 }
 
 }  // TEST_SUITE

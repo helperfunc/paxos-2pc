@@ -72,6 +72,14 @@ void Node::reset() {
   alive_ = false;
   set_epoch_ = 0;
   byz_ = msg::AttackSpec{};
+  stall_for_ = std::chrono::milliseconds{0};
+  stall_run_for_ = std::chrono::milliseconds{0};
+  stall_after_ = 0;
+  stall_left_ = 0;
+  send_count_ = 0;
+  stalling_ = false;
+  stall_resume_ = common::Loop::Clock::time_point{};
+  stalled_.clear();
 }
 
 msg::ControlResp Node::control(const msg::ControlReq& req) {
@@ -86,6 +94,12 @@ msg::ControlResp Node::control(const msg::ControlReq& req) {
       byz_ = req.cfg.attacks;
       if (req.cfg.replica_timeout_ms > 0) base_to_ = std::chrono::milliseconds(req.cfg.replica_timeout_ms);
       if (req.cfg.delay_ms > 0) delay_ = std::chrono::milliseconds(req.cfg.delay_ms);
+      stall_for_ = std::chrono::milliseconds(req.cfg.stall_ms);
+      stall_run_for_ = std::chrono::milliseconds(req.cfg.stall_run_ms);
+      if (stall_run_for_.count() <= 0) stall_run_for_ = stall_for_;
+      stall_after_ = req.cfg.stall_after_sends;
+      stall_left_ = req.cfg.stall_cycles;
+      if (stall_left_ <= 0) stall_left_ = -1;  // keep cycling for the rest of the set
       verbose_ = req.cfg.verbose;
     } else if (req.op == msg::kOpQuiesce || req.op == msg::kOpShutdown) {
       // Stop making progress but keep the state for the print functions.
@@ -137,6 +151,7 @@ void Node::send(const std::string& to, msg::EnvelopePtr env) {
     ++stats_.dark_drops;
     return;
   }
+  if (stall_for_.count() > 0 && hold_for_stall(to, env)) return;
   if (byz_.time && is_leader() && delay_.count() > 0) {
     // The timing attack is a delayed-send event in this replica's own loop,
     // not a sleeping thread: it is discarded together with the rest of the
@@ -148,6 +163,48 @@ void Node::send(const std::string& to, msg::EnvelopePtr env) {
     return;
   }
   tr_->send(to, std::move(env));
+}
+
+// hold_for_stall implements the stall hook. Once the replica has issued
+// stall_after_ messages in this set it stops sending for stall_for_, queueing
+// everything it would have sent; when the stall ends it releases the queue in
+// order and sends freely for stall_run_for_, and then it stalls again. It keeps
+// cycling until it has done so stall_left_ times, so stall_for_ and
+// stall_run_for_ together set the share of the machine this replica is getting
+// and stall_left_ says how long the squeeze lasts. A stall_left_ of -1 means the
+// rest of the set.
+//
+// That is what a replica looks like from the outside on a machine that is badly
+// oversubscribed: it is not crashed and it is not uniformly slow, it simply does
+// not run for a while, then catches up, then does not run again. The timers keep
+// running throughout — a timer callback is a wakeup, not work — which is
+// precisely the asymmetry that makes a loaded cluster depose leaders it should
+// have kept.
+bool Node::hold_for_stall(const std::string& to, const msg::EnvelopePtr& env) {
+  ++send_count_;
+  if (!stalling_) {
+    if (stall_left_ == 0 || send_count_ <= stall_after_ || common::Loop::Clock::now() < stall_resume_) return false;
+    if (stall_left_ > 0) --stall_left_;
+    stalling_ = true;
+    event(std::format("stall hook: holding everything this replica sends for {}ms", stall_for_.count()));
+    const int epoch = epoch_;
+    loop_.after(stall_for_, [this, epoch] { release_stall(epoch); });
+  }
+  stalled_.push_back(StalledSend{to, env});
+  return true;
+}
+
+// release_stall ends one stall, flushes what it held in the order it was
+// produced, and opens the window before the next one.
+void Node::release_stall(int epoch) {
+  if (epoch_ != epoch) return;
+  auto queued = std::move(stalled_);
+  stalled_.clear();
+  stalling_ = false;
+  stall_resume_ = common::Loop::Clock::now() + stall_run_for_;
+  event(std::format("stall hook: releasing {} held message(s)", queued.size()));
+  if (!alive_) return;
+  for (auto& s : queued) tr_->send(s.to, std::move(s.env));
 }
 
 void Node::broadcast(const msg::EnvelopePtr& env) {
@@ -299,7 +356,34 @@ void Node::remove_pending(const std::string& digest) {
   if (pending_.erase(digest) == 0) return;
   const auto it = std::find(pending_order_.begin(), pending_order_.end(), digest);
   if (it != pending_order_.end()) pending_order_.erase(it);
-  if (pending_.empty() && !view_changing_) stop_timer();
+  if (view_changing_) {
+    // The timer is counting down to the next view-change round; a request
+    // leaving the pending set does not make the round any less necessary.
+    return;
+  }
+  if (pending_.empty()) {
+    // The replica has caught up, which is the evidence that the current timeout
+    // is long enough for this cluster, so the back-off goes away. Installing a
+    // new view is not that evidence and must not clear it: under load every
+    // round installed its view and then failed to execute anything before the
+    // next timeout, and clearing the back-off there is what let one spurious
+    // view change turn into a storm. Clearing it on the first execution instead
+    // is not enough either — the timeout drops straight back to its shortest
+    // value while the backlog is still there, and the cluster oscillates
+    // between working and deposing. See README §5.1.
+    consecutive_ = 0;
+  }
+  // PBFT's timer rule: the timer runs for the earliest request the replica is
+  // waiting to execute. It stops when the replica is no longer waiting for
+  // anything, and it is *restarted* when it is still waiting for something
+  // else. Without the restart the timer measures the age of the oldest request
+  // the replica has ever had rather than the time the leader has gone without
+  // executing anything, and a leader that is merely slow — a burst of fifty
+  // transfers on a loaded machine — is deposed while it is visibly making
+  // progress. arm_timer() does nothing when there is nothing left to wait for,
+  // so this covers both halves of the rule.
+  stop_timer();
+  arm_timer();
 }
 
 // ---------------------------------------------------------------------------
@@ -412,6 +496,10 @@ Instance* Node::instance_for(const msg::PrePreparePtr& pp) {
     inst.pre_prep = pp;
     inst.prepares.clear();
     inst.commits.clear();
+    // The votes of the abandoned view are gone, but what was prepared in it is
+    // not: the prepared_view / prepared_proof snapshot survives so the next
+    // VIEW-CHANGE still carries the certificate.
+    inst.proof.clear();
     inst.sent_prepare = false;
     inst.sent_commit = false;
     inst.cert_sent = false;
@@ -570,6 +658,17 @@ void Node::apply_prepared(Instance& inst, std::vector<msg::PreparePtr> proof) {
   }
   inst.proof = std::move(proof);
   if (inst.status < Status::kP) inst.status = Status::kP;
+  // Remember what was prepared, and in which view, independently of the live
+  // status: a later new view re-proposes this slot and puts the status back to
+  // PP, but this certificate has to keep appearing in the P set of every
+  // VIEW-CHANGE this replica sends from now on. Dropping it is how a second
+  // view change loses the work the first one had already agreed on.
+  if (inst.view >= inst.prepared_view) {
+    inst.prepared_view = inst.view;
+    inst.prepared_digest = inst.digest;
+    inst.prepared_pre_prep = inst.pre_prep;
+    inst.prepared_proof = inst.proof;
+  }
   if (inst.sent_commit) return;
   auto cm = std::make_shared<msg::Commit>();
   cm->epoch = set_epoch_;
@@ -765,6 +864,11 @@ void Node::execute(Instance& inst) {
   const auto ts = last_ts_.find(req->client);
   if (ts != last_ts_.end() && req->timestamp < ts->second) {
     event(std::format("seq={} carries a stale timestamp for {}; not executed", inst.seq, req->client));
+    // The client has moved on, so nobody is waiting for this reply — but the
+    // request has to leave the pending set all the same. Leaving it there keeps
+    // the view-change timer running for a request that can never be executed,
+    // which is an endless supply of view changes.
+    remove_pending(d);
     return;
   }
   ExecResult res;
@@ -835,13 +939,15 @@ void Node::on_timeout(int epoch, int gen) {
 std::vector<msg::Prepared> Node::prepared_set() const {
   std::vector<msg::Prepared> out;
   for (const auto& [s, inst] : log_) {
-    if (inst.status < Status::kP || static_cast<int>(inst.proof.size()) < msg::kQuorum || !inst.pre_prep) continue;
+    // The entry comes from what was prepared, not from the live status: see the
+    // comment on Instance::prepared_view.
+    if (static_cast<int>(inst.prepared_proof.size()) < msg::kQuorum || !inst.prepared_pre_prep) continue;
     msg::Prepared p;
     p.seq = inst.seq;
-    p.view = inst.view;
-    p.digest = inst.digest;
-    p.pre_prep = inst.pre_prep;
-    p.prepares = inst.proof;
+    p.view = inst.prepared_view;
+    p.digest = inst.prepared_digest;
+    p.pre_prep = inst.prepared_pre_prep;
+    p.prepares = inst.prepared_proof;
     out.push_back(std::move(p));
   }
   return out;
@@ -1053,7 +1159,9 @@ void Node::enter_new_view(const msg::NewViewPtr& nv) {
   vc_target_ = 0;
   assigned_.clear();
   new_views_.push_back(nv);
-  consecutive_ = 0;
+  // consecutive_ is deliberately *not* cleared here. Installing a view is not
+  // evidence that the timeout is long enough for this cluster; catching up is,
+  // so remove_pending() clears it when the pending set empties. See README §5.1.
   int max_s = 0;
   for (const auto& pp : nv->o)
     if (pp->seq > max_s) max_s = pp->seq;

@@ -151,6 +151,10 @@ TEST_CASE("control requests and responses survive the wire") {
   req.cfg.attacks.equiv = {"n7"};
   req.cfg.replica_timeout_ms = 1200;
   req.cfg.delay_ms = 150;
+  req.cfg.stall_ms = 900;
+  req.cfg.stall_run_ms = 300;
+  req.cfg.stall_after_sends = 6;
+  req.cfg.stall_cycles = 4;
   common::Writer w;
   msg::encode(w, req);
   common::Reader r(w.data());
@@ -160,6 +164,10 @@ TEST_CASE("control requests and responses survive the wire") {
   CHECK(back->cfg.attacks.time);
   CHECK(back->cfg.attacks.dark == std::vector<std::string>{"n6"});
   CHECK(back->cfg.attacks.equiv == std::vector<std::string>{"n7"});
+  CHECK(back->cfg.stall_ms == 900);
+  CHECK(back->cfg.stall_run_ms == 300);
+  CHECK(back->cfg.stall_after_sends == 6);
+  CHECK(back->cfg.stall_cycles == 4);
 
   msg::ControlResp resp;
   resp.node = "n4";

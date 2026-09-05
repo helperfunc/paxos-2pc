@@ -37,6 +37,18 @@ struct SetConfig {
   AttackSpec attacks;
   int replica_timeout_ms = 0;
   int delay_ms = 0;
+  // These four drive the stall hook, the fault injector that stands in for a
+  // replica the operating system has stopped scheduling: once the replica has
+  // sent stall_after_sends messages in this set it holds everything it sends
+  // for stall_ms, releases it in order, sends freely for stall_run_ms, and
+  // stalls again, up to stall_cycles times (zero means for the rest of the
+  // set). A stall_ms of zero means no stall at all, which is what every
+  // supplied test file asks for; only the view-change regression tests turn it
+  // on. See README §9.1.1.
+  int stall_ms = 0;
+  int stall_run_ms = 0;
+  int stall_after_sends = 0;
+  int stall_cycles = 0;
   bool verbose = false;
 };
 

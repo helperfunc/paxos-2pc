@@ -54,6 +54,13 @@ std::expected<void, std::string> Driver::flush(const testcase::Set& s) {
     req.cfg.delay_ms = static_cast<int>(cfg_.delay.count());
     req.cfg.verbose = cfg_.verbose;
     if (s.is_byzantine(id)) req.cfg.attacks = s.attacks;
+    if (cfg_.stall_for.count() > 0 &&
+        std::find(cfg_.stall_nodes.begin(), cfg_.stall_nodes.end(), id) != cfg_.stall_nodes.end()) {
+      req.cfg.stall_ms = static_cast<int>(cfg_.stall_for.count());
+      req.cfg.stall_run_ms = static_cast<int>(cfg_.stall_run_for.count());
+      req.cfg.stall_after_sends = cfg_.stall_after;
+      req.cfg.stall_cycles = cfg_.stall_cycles;
+    }
     auto resp = cluster_->control(id, req);
     if (!resp) return std::unexpected(std::format("flushing {} for set {}: {}", id, s.number, resp.error()));
   }
@@ -181,23 +188,29 @@ bool dark_target(const testcase::Set& s, const std::string& id) {
 std::pair<bool, bool> Driver::invariants(const testcase::Set& s, const SetResult& res) {
   bool consistent = true;
   bool conserved = true;
+  // comparable is the set the agreement claim is about: live replicas that are
+  // honest and that no Byzantine replica kept in the dark. The reference has to
+  // come from that set too. Taking the first live replica instead is what made
+  // this check vacuous in set 10, where n1 — the first live replica — is one of
+  // the two the Byzantine n7 keeps in the dark: every comparison was skipped
+  // because one side was a dark target, and the report said the replicas agreed
+  // whatever they held.
+  auto comparable = [&](const std::string& id) { return !s.is_byzantine(id) && !dark_target(s, id); };
   const std::vector<int>* reference = nullptr;
-  std::string ref_node;
+  for (const auto& id : s.live) {
+    const auto it = res.balances.find(id);
+    if (it == res.balances.end() || !comparable(id)) continue;
+    reference = &it->second;
+    break;
+  }
   for (const auto& id : s.live) {
     const auto it = res.balances.find(id);
     if (it == res.balances.end()) continue;  // did not answer; already reported
     int sum = 0;
     for (int b : it->second) sum += b;
     if (sum != msg::kStartingBalance * msg::kNumClients) conserved = false;
-    if (s.is_byzantine(id)) continue;
-    if (reference == nullptr) {
-      reference = &it->second;
-      ref_node = id;
-      continue;
-    }
-    if (!equal_ints(*reference, it->second)) {
-      if (!dark_target(s, id) && !dark_target(s, ref_node)) consistent = false;
-    }
+    if (!comparable(id) || reference == nullptr) continue;
+    if (!equal_ints(*reference, it->second)) consistent = false;
   }
   return {consistent, conserved};
 }

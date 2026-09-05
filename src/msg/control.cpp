@@ -56,6 +56,10 @@ void encode(common::Writer& w, const ControlReq& m) {
   write_strings(w, m.cfg.attacks.equiv);
   w.i32(m.cfg.replica_timeout_ms);
   w.i32(m.cfg.delay_ms);
+  w.i32(m.cfg.stall_ms);
+  w.i32(m.cfg.stall_run_ms);
+  w.i32(m.cfg.stall_after_sends);
+  w.i32(m.cfg.stall_cycles);
   w.boolean(m.cfg.verbose);
   w.i32(m.seq);
 }
@@ -73,6 +77,10 @@ common::Result<ControlReq> decode_control_req(common::Reader& r) {
   m.cfg.attacks.equiv = read_strings(r);
   m.cfg.replica_timeout_ms = r.i32();
   m.cfg.delay_ms = r.i32();
+  m.cfg.stall_ms = r.i32();
+  m.cfg.stall_run_ms = r.i32();
+  m.cfg.stall_after_sends = r.i32();
+  m.cfg.stall_cycles = r.i32();
   m.cfg.verbose = r.boolean();
   m.seq = r.i32();
   return common::finish(r, "CONTROL-REQ", std::move(m));

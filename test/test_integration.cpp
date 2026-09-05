@@ -308,6 +308,74 @@ TEST_CASE("a replica that stops answering costs its row, not the run") {
   mem.close();
 }
 
+// SkewedCluster moves a unit between two clients in one replica's PrintDB
+// answer, the way a replica whose datastore had diverged would report it. The
+// total stays at 100, so it is the agreement check and only the agreement check
+// that has to notice.
+class SkewedCluster final : public driver::Cluster {
+ public:
+  SkewedCluster(driver::Cluster* inner, std::string node) : inner_(inner), node_(std::move(node)) {}
+
+  driver::ControlResult control(const std::string& id, const msg::ControlReq& req) override {
+    auto r = inner_->control(id, req);
+    if (r && id == node_ && req.op == msg::kOpPrintDB && r->balances.size() >= 2) {
+      ++r->balances[0];
+      --r->balances[1];
+    }
+    return r;
+  }
+  transport::TransportPtr client_transport() override { return inner_->client_transport(); }
+  void close() override { inner_->close(); }
+
+ private:
+  driver::Cluster* inner_;
+  std::string node_;
+};
+
+// The reference replica of the agreement check has to be one whose state can be
+// compared at all. Set 10 is where getting that wrong showed: `n7` keeps `n1`
+// and `n2` in the dark, so taking the first live replica as the reference made
+// every comparison a no-op and the check reported agreement whatever the
+// replicas held. These two runs pin both halves of the rule.
+TEST_CASE("the agreement check notices a replica that disagrees") {
+  auto sets = testcase::load(tests_dir() + "testcases.csv");
+  REQUIRE(sets.has_value());
+  testcase::Set set;
+  for (const auto& s : *sets)
+    if (s.number == 10) set = s;
+  REQUIRE(set.number == 10);
+  const auto cfg = test_config();
+
+  auto run_with_skew = [&](const std::string& node) {
+    driver::MemCluster mem(false);
+    SkewedCluster skewed(&mem, node);
+    client::Hub hub(mem.client_transport(), cfg.client_timeout, cfg.max_retries);
+    hub.start();
+    std::string out;
+    driver::Driver d(cfg, &skewed, &hub, driver::string_sink(&out));
+    auto res = d.run_set(set);
+    REQUIRE(res.has_value());
+    d.summary(*res);
+    hub.stop();
+    mem.close();
+    return std::pair<driver::SetResult, std::string>{*res, out};
+  };
+
+  SUBCASE("an honest replica that was not kept in the dark") {
+    const auto [res, out] = run_with_skew("n3");
+    CHECK_FALSE(res.consistent);
+    CHECK(res.conserved);  // the skew moves a unit; it does not create one
+    CHECK(out.find("honest live replicas agree: false") != std::string::npos);
+  }
+  SUBCASE("a replica the Byzantine replica kept in the dark") {
+    // n1 is one of n7's dark targets, so it may legitimately fall behind and a
+    // difference there is not disagreement.
+    const auto [res, out] = run_with_skew("n1");
+    CHECK(res.consistent);
+    CHECK(out.find("honest live replicas agree: true") != std::string::npos);
+  }
+}
+
 TEST_CASE("a set that cannot even be set up does not abort the run") {
   auto sets = testcase::load(tests_dir() + "demo.csv");
   REQUIRE(sets.has_value());
