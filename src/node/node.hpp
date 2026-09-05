@@ -1,0 +1,266 @@
+// A replica: Multi-Paxos for intra-cluster replication, a lock table, a
+// write-ahead log, and the coordinator and participant roles of two-phase
+// commit for cross-shard transactions.
+//
+// Every field below is touched by the node's event-loop thread only.  The
+// transport posts incoming messages into that loop and the loop fires the
+// periodic tick, so the replica is a genuine single-threaded state machine and
+// needs no locks.  The state is public because the unit tests drive it
+// directly, exactly as the Go implementation's in-package tests do.
+#pragma once
+
+#include <chrono>
+#include <cstdint>
+#include <expected>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <vector>
+
+#include "common/eventloop.hpp"
+#include "msg/msg.hpp"
+#include "store/store.hpp"
+#include "transport/transport.hpp"
+
+namespace node {
+
+using common::Clock;
+using common::TimePoint;
+using Duration = std::chrono::steady_clock::duration;
+
+// Timers collects every protocol timeout; the defaults are the values the Go
+// README records.
+struct Timers {
+    Duration tick = std::chrono::milliseconds(20);         // granularity of the background timer
+    Duration election = std::chrono::milliseconds(300);    // silence before the leader is presumed dead
+    Duration elect_delay = std::chrono::milliseconds(40);  // per-node stagger before an election
+    Duration heartbeat = std::chrono::milliseconds(60);    // leader heartbeat period
+    Duration retransmit = std::chrono::milliseconds(200);  // re-send of uncommitted ACCEPTs
+    Duration prepared = std::chrono::milliseconds(2000);   // coordinator waiting for PREPARED
+    Duration resend = std::chrono::milliseconds(500);      // 2PC COMMIT/ABORT re-send until ACK
+    Duration read_wait = std::chrono::milliseconds(800);   // longest a read waits for the log to drain
+    Duration inquire_wait = std::chrono::milliseconds(3000); // participant waiting for an outcome
+};
+
+struct Options {
+    std::string id;
+    std::string dir = "data";
+    bool verbose = false;
+    Timers timers;
+    msg::Config config;
+};
+
+// Outcome is the reply a transaction produced, cached for exactly-once
+// semantics.
+struct Outcome {
+    std::string status;
+    std::string reason;
+    std::int64_t balance = 0;
+};
+
+struct PendingRead {
+    msg::Txn txn;
+    int wait_seq = 0;
+    TimePoint deadline;
+};
+
+// CoordState is the coordinator cluster's view of one cross-shard transaction.
+struct CoordState {
+    msg::Txn txn;
+    int seq = 0;        // sequence number of the P entry; the C/A entry reuses it
+    int part = 0;       // participant cluster
+    bool prepared = false;
+    bool part_aborted = false;
+    bool own_done = false; // our own P entry has executed
+    bool own_ok = false;   // ... and the debit actually happened
+    bool proposed = false; // the second-round entry has been proposed
+    bool decided = false;
+    msg::Phase decision = msg::Phase::Noop;
+    bool acked = false;
+    TimePoint deadline; // waiting for PREPARED
+    TimePoint last_send;
+    int sends = 0;
+};
+
+// PartState is the participant cluster's view of one cross-shard transaction.
+struct PartState {
+    msg::Txn txn;
+    int seq = 0;
+    bool prepared = false; // our P entry executed (the credit was applied)
+    bool voted = false;
+    bool vote_abort = false;
+    bool proposed = false;
+    bool decided = false;
+    msg::Kind pending = msg::Kind::Unknown; // decision that arrived before our prepare executed
+    bool inquire = false;
+    TimePoint next_ask;
+    TimePoint give_up;
+};
+
+class Node {
+public:
+    static std::expected<std::unique_ptr<Node>, std::string> create(Options o);
+    ~Node();
+
+    Node(const Node&) = delete;
+    Node& operator=(const Node&) = delete;
+
+    const std::string& id() const { return id_; }
+
+    // set_transport wires the replica to the network; call it before start.
+    void set_transport(transport::Transport* tr) { tr_ = tr; }
+
+    // deliver is the transport callback: it posts the message into the loop.
+    void deliver(msg::Message&& m);
+
+    void start();
+    void stop();
+
+    // run_on_loop executes fn on the loop thread and waits for it; the tests
+    // and the in-process deployment use it to inspect the replica.
+    void run_on_loop(const std::function<void()>& fn) { loop_.call(fn); }
+
+    // ---------------------------------------------------------- state ------
+    // Only the loop thread touches anything below.
+
+    std::string id_;
+    int idx_ = 0;
+    int cl_ = 0;
+    transport::Transport* tr_ = nullptr;
+    Timers tm_;
+    std::string dir_;
+    bool verbose_ = false;
+
+    msg::Config cfg_;
+    std::vector<std::string> peers_; // node ids of my cluster, including me
+    int quorum_ = 2;
+
+    std::unique_ptr<store::Store> db_;
+    bool failed_ = false;
+
+    // --- Multi-Paxos ---
+    msg::Ballot promised_; // highest ballot promised
+    msg::Ballot ballot_;   // ballot of the current view
+    bool is_leader_ = false;
+    std::string leader_;
+    TimePoint last_leader_;
+    bool candidate_ = false;
+    std::map<std::string, std::vector<msg::Entry>> promises_;
+    TimePoint elect_at_; // default-constructed when no election is scheduled
+
+    std::map<int, msg::Entry> seq_log_; // Noop / Intra / Prep / standalone abort vote
+    std::map<int, msg::Entry> ca_log_;  // second-round Cmt / Abrt of a cross-shard txn
+    std::map<msg::Key, std::set<std::string>> votes_;
+    std::map<msg::Key, TimePoint> sent_;
+
+    int last_exec_ = 0; // highest sequence number executed (contiguous)
+    int max_seq_ = 0;   // highest sequence number known
+    int next_seq_ = 1;  // next sequence number this leader will hand out
+    std::set<int> ca_done_;
+
+    // --- application state ---
+    std::map<int, std::string> locks_;                       // item -> owning transaction id
+    std::map<std::string, std::map<int, std::int64_t>> wal_; // txn id -> applied deltas, negate to undo
+    std::map<std::string, bool> prep_;                       // txn id -> the prepare phase moved money
+    std::map<std::string, Outcome> done_;                    // txn id -> reply already produced
+    std::set<std::string> live_txns_;                        // transactions currently being processed
+
+    // --- two-phase commit ---
+    std::map<std::string, CoordState> coords_;
+    std::map<std::string, PartState> parts_;
+
+    // --- misc ---
+    std::vector<msg::NewViewRecord> views_;
+    std::vector<msg::Message> pending_; // client / 2PC work buffered while there is no leader
+    std::vector<PendingRead> reads_;
+    TimePoint last_beat_;
+
+    // ---------------------------------------------------------- protocol ---
+    void handle(msg::Message& m);
+    void tick();
+    void reset(const msg::Config& cfg);
+    bool owns(int id) const { return cfg_.cluster_of(id) == cl_; }
+
+    void send(const std::string& to, msg::Message m);
+    void send_admin(const std::string& to, msg::Message m);
+    void broadcast(const msg::Message& m);
+    void broadcast_cluster(int cl, const msg::Message& m);
+
+    void handle_admin(const msg::Message& m);
+    std::vector<int> locked_items() const;
+
+    // paxos.cpp
+    void start_election();
+    std::vector<msg::Entry> snapshot_entries() const;
+    void on_prepare(const msg::Message& m);
+    void on_promise(const msg::Message& m);
+    void check_promises(const msg::Ballot& b);
+    void record_view(const std::string& leader, const msg::Ballot& b,
+                     const std::vector<msg::Entry>& entries, const std::vector<int>& noops);
+    void on_new_view(const msg::Message& m);
+    void on_heartbeat(const msg::Message& m);
+    void store_entry(const msg::Entry& e);
+    void propose(msg::Entry e);
+    void on_accept(const msg::Message& m);
+    msg::Entry* lookup(int seq, bool second);
+    void on_accepted(const msg::Message& m);
+    void check_accept_quorum(const msg::Key& k);
+    void on_commit(const msg::Message& m);
+    void commit_entry(const msg::Entry& e);
+    void advance();
+    void retransmit(TimePoint now);
+    void request_sync();
+    void on_sync(const msg::Message& m);
+    void on_sync_reply(const msg::Message& m);
+    void schedule_election();
+    void replay_pending();
+    void buffer(const msg::Message& m);
+
+    // exec.cpp
+    bool locked(int id) const { return locks_.contains(id); }
+    void lock(int id, const std::string& txn);
+    void release(const std::string& txn);
+    void reply(const msg::Txn& t, const std::string& status, const std::string& reason, std::int64_t bal);
+    void finish(const msg::Txn& t, const std::string& status, const std::string& reason, std::int64_t bal);
+    void on_request(const msg::Message& m);
+    void start_intra(const msg::Txn& t);
+    void start_read(const msg::Txn& t);
+    void tick_reads(TimePoint now);
+    void exec_seq(const msg::Entry& e);
+    void exec_prepare(const msg::Entry& e);
+    void exec_ca(const msg::Entry& e);
+
+    // twopc.cpp
+    void start_cross(const msg::Txn& t, int rc);
+    void on_two_pc(const msg::Message& m);
+    bool leader_or_defer(const msg::Message& m);
+    void on_prepare_request(const msg::Txn& t);
+    void on_decision(const msg::Message& m);
+    void on_inquire(const msg::Message& m);
+    void send_decision(CoordState& c, TimePoint now);
+    void tick_coordinators(TimePoint now);
+    void tick_participants(TimePoint now);
+    void recover_in_doubt();
+
+    void vlog(const std::string& text) const;
+
+private:
+    Node() = default;
+
+    common::EventLoop loop_;
+    bool started_ = false;
+};
+
+// elapsed reports how long ago t was, treating a default-constructed time
+// point as "never", which is what the Go zero time.Time did.
+inline Duration elapsed(TimePoint now, TimePoint t)
+{
+    if (t == TimePoint{}) {
+        return std::chrono::hours(24);
+    }
+    return now - t;
+}
+
+} // namespace node
