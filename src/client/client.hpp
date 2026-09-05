@@ -1,0 +1,128 @@
+// The ten banking clients.
+//
+// They all live in one process and on one event loop, but each keeps its own
+// timer, timestamp counter and view estimate, and each is closed-loop: it does
+// not issue a request until the previous one has finished. Different clients
+// run in parallel, as the specification asks.
+//
+// The Go original blocked a goroutine per client inside Submit. Here the hub
+// drives the whole submission plan itself — the driver hands it a segment of
+// rows and waits for one future — because the port runs the clients on a single
+// event loop rather than on ten blocking threads.
+#pragma once
+
+#include <chrono>
+#include <cstdint>
+#include <deque>
+#include <future>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "common/loop.hpp"
+#include "msg/msg.hpp"
+#include "transport/transport.hpp"
+
+namespace client {
+
+using Millis = std::chrono::milliseconds;
+
+// Outcome is what a client reports back about one submitted request.
+struct Outcome {
+  msg::RequestPtr req;
+  bool ok = false;
+  std::string result;
+  int balance = 0;
+  int view = 0;
+  int replies = 0;
+  int attempts = 0;
+  std::string read_path;  // "read-only", "consensus" or "read-only -> consensus"
+  std::chrono::microseconds latency{0};
+
+  // str renders the outcome for the driver's per-set summary.
+  std::string str() const;
+};
+
+// Row is one transaction the driver asks a client to issue. index is the row's
+// position in the test file, which is what the submission stagger is based on.
+struct Row {
+  int index = 0;
+  msg::ReqType type = msg::ReqType::kTransfer;
+  std::string sender;
+  std::string receiver;
+  int amount = 0;
+  const std::string& client_id() const { return sender; }
+};
+
+class Hub {
+ public:
+  Hub(transport::TransportPtr tr, Millis timeout, int max_retries);
+  ~Hub();
+  Hub(const Hub&) = delete;
+  Hub& operator=(const Hub&) = delete;
+
+  void start();
+  void stop();
+
+  // reset clears every client's state; it is called as part of the per-set
+  // flush.
+  void reset(bool verbose);
+  void set_timings(Millis timeout, int max_retries);
+
+  // run_segment issues every row and returns once each of them has an outcome,
+  // or once deadline has passed, in which case the rows that never finished are
+  // reported as "no reply". Outcomes come back in row order.
+  std::vector<Outcome> run_segment(std::vector<Row> rows, Millis stagger, Millis deadline);
+
+ private:
+  struct Inflight {
+    msg::RequestPtr req;
+    bool read_only = false;
+    bool fell_back = false;
+    std::map<std::string, msg::ReplyPtr> replies;
+    int attempts = 0;
+    common::Loop::Clock::time_point start{};
+    common::Loop::TimerId timer = 0;
+    bool timer_armed = false;
+    int gen = 0;
+    std::size_t row = 0;  // position in the running segment
+  };
+
+  struct ClientState {
+    std::string id;
+    std::int64_t ts = 0;
+    int view = 1;
+    std::optional<Inflight> cur;
+  };
+
+  struct Segment {
+    std::vector<Row> rows;
+    std::vector<Outcome> outcomes;
+    std::map<std::string, std::deque<std::size_t>> queued;
+    std::size_t remaining = 0;
+    bool active = false;
+    std::promise<std::vector<Outcome>> done;
+  };
+
+  void deliver(const msg::EnvelopePtr& env);
+  void begin_row(const std::string& client_id);
+  void dispatch(ClientState& c, Inflight& fl);
+  void arm(ClientState& c, Inflight& fl);
+  void on_timeout(const std::string& id, int gen, int epoch);
+  void finish(ClientState& c, Outcome o);
+  void abandon(const std::string& why);
+  static std::string read_path(const Inflight& fl);
+
+  transport::TransportPtr tr_;
+  common::Loop loop_;
+  std::map<std::string, ClientState> clients_;
+  Millis timeout_;
+  int max_retries_;
+  int epoch_ = 0;
+  bool verbose_ = false;
+  Segment seg_;
+};
+
+}  // namespace client

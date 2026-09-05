@@ -1,0 +1,314 @@
+#include "client/client.hpp"
+
+#include <algorithm>
+#include <format>
+#include <print>
+#include <utility>
+
+#include "keys/keys.hpp"
+
+namespace client {
+
+std::string Outcome::str() const {
+  const std::string what = req ? req->str() : std::string("<none>");
+  const std::string who = req ? req->client : std::string("-");
+  if (!ok) return std::format("{:<14} {:<8} NO REPLY after {} attempt(s)", what, who, attempts);
+  return std::format("{:<14} {:<8} {:<28} balance({})={:<3} view={} replies={} attempts={} {} ({:.0f}ms)", what, who,
+                     result, req ? req->sender : std::string("-"), balance, view, replies, attempts, read_path,
+                     static_cast<double>(latency.count()) / 1000.0);
+}
+
+Hub::Hub(transport::TransportPtr tr, Millis timeout, int max_retries)
+    : tr_(std::move(tr)), timeout_(timeout), max_retries_(max_retries) {
+  for (const auto& c : msg::client_ids()) clients_[c] = ClientState{c, 0, 1, std::nullopt};
+}
+
+Hub::~Hub() { stop(); }
+
+void Hub::start() {
+  loop_.start();
+  tr_->set_sink([this](msg::EnvelopePtr env) {
+    loop_.post([this, env = std::move(env)] {
+      if (env) deliver(env);
+    });
+  });
+}
+
+void Hub::stop() { loop_.stop(); }
+
+void Hub::reset(bool verbose) {
+  loop_.call([&] {
+    ++epoch_;
+    if (seg_.active) abandon("the client hub was reset");
+    for (auto& [id, c] : clients_) {
+      c.ts = 0;
+      c.view = 1;
+      c.cur.reset();
+    }
+    verbose_ = verbose;
+  });
+}
+
+void Hub::set_timings(Millis timeout, int max_retries) {
+  loop_.call([&] {
+    timeout_ = timeout;
+    max_retries_ = max_retries;
+  });
+}
+
+std::string Hub::read_path(const Inflight& fl) {
+  if (!fl.req || fl.req->type != msg::ReqType::kRead) return "consensus";
+  if (fl.fell_back) return "read-only -> consensus";
+  return "read-only";
+}
+
+std::vector<Outcome> Hub::run_segment(std::vector<Row> rows, Millis stagger, Millis deadline) {
+  if (rows.empty()) return {};
+  std::future<std::vector<Outcome>> fut;
+  loop_.call([&] {
+    seg_ = Segment{};
+    seg_.rows = std::move(rows);
+    seg_.outcomes.assign(seg_.rows.size(), Outcome{});
+    seg_.remaining = seg_.rows.size();
+    seg_.active = true;
+    std::vector<std::string> order;
+    for (std::size_t i = 0; i < seg_.rows.size(); ++i) {
+      const std::string& id = seg_.rows[i].client_id();
+      if (seg_.queued.find(id) == seg_.queued.end()) order.push_back(id);
+      seg_.queued[id].push_back(i);
+    }
+    fut = seg_.done.get_future();
+    const int epoch = epoch_;
+    for (const auto& id : order) {
+      // The client's first request is staggered by its position in the file so
+      // that the leader's arrival order matches the order written there. Later
+      // requests of the same client follow its previous reply immediately,
+      // which is what a closed-loop client does.
+      const std::size_t first = seg_.queued[id].front();
+      const auto wait = stagger * seg_.rows[first].index;
+      if (wait.count() <= 0) {
+        begin_row(id);
+      } else {
+        loop_.after(wait, [this, id, epoch] {
+          if (epoch_ != epoch || !seg_.active) return;
+          begin_row(id);
+        });
+      }
+    }
+  });
+
+  if (fut.wait_for(deadline) != std::future_status::ready) {
+    loop_.call([&] {
+      if (seg_.active) abandon("set deadline reached");
+    });
+  }
+  return fut.get();
+}
+
+void Hub::begin_row(const std::string& id) {
+  auto ci = clients_.find(id);
+  if (ci == clients_.end()) return;
+  ClientState& c = ci->second;
+  auto qi = seg_.queued.find(id);
+  if (qi == seg_.queued.end() || qi->second.empty()) return;
+  const std::size_t pos = qi->second.front();
+  qi->second.pop_front();
+  const Row& row = seg_.rows[pos];
+
+  ++c.ts;
+  auto req = std::make_shared<msg::Request>();
+  req->client = id;
+  req->type = row.type;
+  req->sender = row.sender;
+  req->receiver = row.receiver;
+  req->amount = row.amount;
+  req->timestamp = c.ts;
+  req->sig = keys::sign_as(id, req->sign_bytes());
+  req->seal();
+
+  Inflight fl;
+  fl.req = req;
+  fl.read_only = row.type == msg::ReqType::kRead;
+  fl.start = common::Loop::Clock::now();
+  fl.row = pos;
+  c.cur = std::move(fl);
+  dispatch(c, *c.cur);
+  arm(c, *c.cur);
+}
+
+void Hub::dispatch(ClientState& c, Inflight& fl) {
+  auto make = [&](msg::Kind kind) {
+    auto env = std::make_shared<msg::Envelope>();
+    env->kind = kind;
+    env->from = msg::kClientEndpoint;
+    env->request = fl.req;
+    return env;
+  };
+  if (fl.read_only) {
+    // Read-only requests are multicast to every replica.
+    for (const auto& n : msg::node_ids()) tr_->send(n, make(msg::Kind::kReadRequest));
+    return;
+  }
+  if (fl.attempts == 0) {
+    // First attempt of a read-write request goes to the believed leader.
+    tr_->send(msg::leader_of(c.view), make(msg::Kind::kRequest));
+    return;
+  }
+  // After a timeout the client broadcasts to all replicas.
+  for (const auto& n : msg::node_ids()) tr_->send(n, make(msg::Kind::kRequest));
+}
+
+void Hub::arm(ClientState& c, Inflight& fl) {
+  ++fl.gen;
+  const int gen = fl.gen;
+  const int epoch = epoch_;
+  const std::string id = c.id;
+  fl.timer_armed = true;
+  fl.timer = loop_.after(timeout_, [this, id, gen, epoch] { on_timeout(id, gen, epoch); });
+}
+
+void Hub::on_timeout(const std::string& id, int gen, int epoch) {
+  if (epoch_ != epoch) return;
+  auto ci = clients_.find(id);
+  if (ci == clients_.end()) return;
+  ClientState& c = ci->second;
+  if (!c.cur || c.cur->gen != gen) return;
+  Inflight& fl = *c.cur;
+  fl.timer_armed = false;
+  ++fl.attempts;
+  if (fl.read_only) {
+    // Could not gather 2f+1 matching replies: retransmit as an ordinary
+    // read-write request that goes through consensus.
+    fl.read_only = false;
+    fl.fell_back = true;
+    fl.replies.clear();
+    fl.attempts = 0;
+    if (verbose_) std::println("[client {}] read-only path timed out; retrying through consensus", id);
+    auto env = std::make_shared<msg::Envelope>();
+    env->kind = msg::Kind::kRequest;
+    env->from = msg::kClientEndpoint;
+    env->request = fl.req;
+    tr_->send(msg::leader_of(c.view), std::move(env));
+    arm(c, fl);
+    return;
+  }
+  if (fl.attempts >= max_retries_) {
+    Outcome o;
+    o.req = fl.req;
+    o.ok = false;
+    o.attempts = fl.attempts;
+    o.view = c.view;
+    o.read_path = read_path(fl);
+    o.latency = std::chrono::duration_cast<std::chrono::microseconds>(common::Loop::Clock::now() - fl.start);
+    finish(c, std::move(o));
+    return;
+  }
+  if (verbose_)
+    std::println("[client {}] timer expired (attempt {}); broadcasting {} to all replicas", id, fl.attempts,
+                 fl.req->str());
+  dispatch(c, fl);
+  arm(c, fl);
+}
+
+void Hub::finish(ClientState& c, Outcome o) {
+  if (c.cur && c.cur->timer_armed) loop_.cancel(c.cur->timer);
+  const std::size_t pos = c.cur ? c.cur->row : 0;
+  const std::string id = c.id;
+  c.cur.reset();
+  if (!seg_.active) return;
+  seg_.outcomes[pos] = std::move(o);
+  if (seg_.remaining > 0) --seg_.remaining;
+  const auto qi = seg_.queued.find(id);
+  if (qi != seg_.queued.end() && !qi->second.empty()) {
+    begin_row(id);
+    return;
+  }
+  if (seg_.remaining == 0) {
+    seg_.active = false;
+    seg_.done.set_value(seg_.outcomes);
+  }
+}
+
+void Hub::abandon(const std::string& why) {
+  if (!seg_.active) return;
+  if (verbose_) std::println("[client hub] {}", why);
+  for (auto& [id, c] : clients_) {
+    if (!c.cur) continue;
+    if (c.cur->timer_armed) loop_.cancel(c.cur->timer);
+    Outcome o;
+    o.req = c.cur->req;
+    o.ok = false;
+    o.attempts = c.cur->attempts;
+    o.view = c.view;
+    o.read_path = read_path(*c.cur);
+    o.latency = std::chrono::duration_cast<std::chrono::microseconds>(common::Loop::Clock::now() - c.cur->start);
+    seg_.outcomes[c.cur->row] = std::move(o);
+    c.cur.reset();
+  }
+  // Rows that were never started are reported the same way.
+  for (auto& [id, q] : seg_.queued) {
+    while (!q.empty()) {
+      const std::size_t pos = q.front();
+      q.pop_front();
+      Outcome o;
+      auto req = std::make_shared<msg::Request>();
+      req->client = seg_.rows[pos].client_id();
+      req->type = seg_.rows[pos].type;
+      req->sender = seg_.rows[pos].sender;
+      req->receiver = seg_.rows[pos].receiver;
+      req->amount = seg_.rows[pos].amount;
+      req->seal();
+      o.req = req;
+      o.ok = false;
+      o.read_path = req->type == msg::ReqType::kRead ? "read-only" : "consensus";
+      seg_.outcomes[pos] = std::move(o);
+    }
+  }
+  seg_.active = false;
+  seg_.remaining = 0;
+  seg_.done.set_value(seg_.outcomes);
+}
+
+void Hub::deliver(const msg::EnvelopePtr& env) {
+  if (env->kind != msg::Kind::kReply || !env->reply) return;
+  const msg::Reply& r = *env->reply;
+  if (!keys::check(r)) {
+    if (verbose_) std::println("[client] dropped REPLY from {}: invalid signature", r.from);
+    return;
+  }
+  auto ci = clients_.find(r.client);
+  if (ci == clients_.end() || !ci->second.cur) return;
+  ClientState& c = ci->second;
+  Inflight& fl = *c.cur;
+  if (r.timestamp != fl.req->timestamp || r.read_only != fl.read_only) return;
+  fl.replies[r.from] = env->reply;
+
+  const int need = fl.read_only ? msg::kQuorum : msg::kWeakQuorum;
+  std::map<std::string, int> counts;
+  for (const auto& [from, rep] : fl.replies) ++counts[rep->outcome()];
+  for (const auto& [outcome, cnt] : counts) {
+    if (cnt < need) continue;
+    msg::ReplyPtr winner;
+    int view = 0;
+    for (const auto& [from, rep] : fl.replies) {
+      if (rep->outcome() != outcome) continue;
+      if (!winner) winner = rep;
+      if (rep->view > view) view = rep->view;
+    }
+    if (view > c.view) c.view = view;
+    Outcome o;
+    o.req = fl.req;
+    o.ok = true;
+    o.result = winner->result;
+    o.balance = winner->balance;
+    o.view = view;
+    o.replies = cnt;
+    o.attempts = fl.attempts + 1;
+    o.read_path = read_path(fl);
+    o.latency = std::chrono::duration_cast<std::chrono::microseconds>(common::Loop::Clock::now() - fl.start);
+    finish(c, std::move(o));
+    return;
+  }
+}
+
+}  // namespace client
