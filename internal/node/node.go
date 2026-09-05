@@ -84,6 +84,9 @@ type Node struct {
 	peers []string // node ids of my cluster, including me
 	quor  int      // majority of my cluster
 
+	epoch int64 // flush epoch: messages of any other epoch are not ours
+	stale int   // protocol messages dropped because their epoch was foreign
+
 	db     *store.Store
 	failed bool
 
@@ -223,6 +226,8 @@ func (n *Node) reset(cfg msg.Config) {
 	n.cl = msg.ClusterOfNode(n.idx, n.cfg.PerCluster)
 	n.peers = msg.NodesOf(n.cl, n.cfg.PerCluster)
 	n.quor = n.cfg.PerCluster/2 + 1
+	n.epoch = n.cfg.Epoch
+	n.stale = 0
 
 	n.promised = msg.Ballot{}
 	n.ballot = msg.Ballot{}
@@ -265,6 +270,7 @@ func (n *Node) send(to string, m *msg.Message) {
 	m.From = n.id
 	m.To = to
 	m.Cluster = n.cl
+	m.Epoch = n.epoch
 	n.tr.Send(to, m)
 }
 
@@ -277,6 +283,7 @@ func (n *Node) sendAdmin(to string, m *msg.Message) {
 	m.From = n.id
 	m.To = to
 	m.Cluster = n.cl
+	m.Epoch = n.epoch
 	n.tr.Send(to, m)
 }
 
@@ -303,6 +310,14 @@ func (n *Node) Handle(m *msg.Message) {
 	defer n.mu.Unlock()
 	if m.Kind >= msg.AdminFlush {
 		n.handleAdmin(m)
+		return
+	}
+	if m.Epoch != n.epoch {
+		// A message from another test set: it was queued or in flight when the
+		// flush happened.  Acting on it would replay work the flush undid, so
+		// it is dropped and counted instead.
+		n.stale++
+		n.vlog("stale %v from %s: epoch %d, ours is %d", m.Kind, m.From, m.Epoch, n.epoch)
 		return
 	}
 	if n.failed {
@@ -460,8 +475,9 @@ func (n *Node) handleAdmin(m *msg.Message) {
 		rep.OK = n.isLeader
 		rep.Balance = n.db.Total()
 		rep.Items = n.lockedItems()
-		rep.Text = fmt.Sprintf("failed=%v leader=%v ballot=(%d,%d) lastExec=%d maxSeq=%d locks=%v",
-			n.failed, n.isLeader, n.ballot.Round, n.ballot.Node, n.lastExec, n.maxSeq, n.locks)
+		rep.Text = fmt.Sprintf("failed=%v leader=%v ballot=(%d,%d) lastExec=%d maxSeq=%d epoch=%d stale=%d locks=%v",
+			n.failed, n.isLeader, n.ballot.Round, n.ballot.Node, n.lastExec, n.maxSeq,
+			n.epoch, n.stale, n.locks)
 	case msg.AdminExport:
 		vals := make([]int64, 0, len(m.Items))
 		items := make([]int, 0, len(m.Items))

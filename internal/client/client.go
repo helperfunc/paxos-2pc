@@ -77,6 +77,8 @@ type Client struct {
 
 	mu      sync.Mutex
 	cfg     msg.Config
+	epoch   int64           // flush epoch, taken from the config the driver installs
+	stale   int64           // replies dropped because they belong to another set
 	live    map[string]bool // nodes connected for this set, nil means all
 	leaders map[int]string  // cluster -> believed leader
 	rr      map[int]int     // cluster -> round-robin cursor for retries
@@ -107,6 +109,7 @@ func New(o Options) *Client {
 	c := &Client{
 		opts:    o,
 		cfg:     o.Config,
+		epoch:   o.Config.Epoch,
 		leaders: map[int]string{},
 		rr:      map[int]int{},
 		pends:   map[string]*pend{},
@@ -140,12 +143,31 @@ func (c *Client) Config() msg.Config {
 	return cloneConfig(c.cfg)
 }
 
-// SetConfig installs a new layout (used on flush and after resharding).
+// SetConfig installs a new layout (used on flush and after resharding).  The
+// layout carries the flush epoch, so this is also where the client adopts the
+// epoch the driver just handed to every replica.
 func (c *Client) SetConfig(cfg msg.Config) {
 	c.mu.Lock()
 	c.cfg = cloneConfig(cfg)
+	c.epoch = c.cfg.Epoch
+	c.stale = 0
 	c.mu.Unlock()
 	c.resetLeaders()
+}
+
+// Epoch reports the flush epoch the client currently stamps its requests with.
+func (c *Client) Epoch() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.epoch
+}
+
+// StaleDropped counts the replies dropped since the last flush because they
+// carried another set's epoch.
+func (c *Client) StaleDropped() int64 {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stale
 }
 
 // cloneConfig deep-copies the maps of a layout so that the client's own
@@ -258,6 +280,13 @@ func (c *Client) Handle(m *msg.Message) {
 	switch m.Kind {
 	case msg.Reply:
 		c.mu.Lock()
+		if m.Epoch != c.epoch {
+			// A reply to a request of an earlier test set, delivered after the
+			// flush.  It says nothing about the set that is running now.
+			c.stale++
+			c.mu.Unlock()
+			return
+		}
 		if m.Leader != "" {
 			if cl := msg.ClusterOfNode(msg.NodeIndex(m.Leader), c.cfg.PerCluster); cl > 0 {
 				c.leaders[cl] = m.Leader
@@ -365,6 +394,7 @@ func (c *Client) attempt(t msg.Txn) Result {
 	cl := c.cfg.ClusterOf(t.Sender)
 	first := msg.NodeID((cl-1)*c.cfg.PerCluster + 1)
 	target := c.leaders[cl]
+	epoch := c.epoch
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
@@ -380,7 +410,8 @@ func (c *Client) attempt(t msg.Txn) Result {
 		if target == "" {
 			target = first
 		}
-		c.transport().Send(target, &msg.Message{Kind: msg.Request, From: Endpoint, To: target, Txn: t})
+		c.transport().Send(target,
+			&msg.Message{Kind: msg.Request, From: Endpoint, To: target, Txn: t, Epoch: epoch})
 		select {
 		case m := <-p.ch:
 			res.Status = m.Status
@@ -508,6 +539,7 @@ func (c *Client) Admin(node string, m *msg.Message) (*msg.Message, error) {
 	m.ReqID = id
 	m.From = Endpoint
 	m.To = node
+	m.Epoch = c.Epoch()
 	c.transport().Send(node, m)
 	select {
 	case r := <-ch:

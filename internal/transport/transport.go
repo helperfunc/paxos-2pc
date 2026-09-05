@@ -247,11 +247,19 @@ func (t *TCP) Close() error {
 
 // ---------------------------------------------------------------- Mem -----
 
+// Filter inspects a message on its way to the endpoint named to.  Returning
+// false holds the message back: it is not delivered, and the test that
+// installed the filter may hand it over later with Deliver.  It is a test
+// hook -- the nil filter, which is the default, delivers everything -- and it
+// runs on the sending goroutine, so it must not block.
+type Filter func(to string, m *msg.Message) bool
+
 // Net is an in-process network shared by Mem transports.
 type Net struct {
-	mu    sync.RWMutex
-	ends  map[string]*Mem
-	drops map[string]bool
+	mu     sync.RWMutex
+	ends   map[string]*Mem
+	drops  map[string]bool
+	filter Filter
 }
 
 // NewNet creates an empty in-process network.
@@ -262,6 +270,24 @@ func (n *Net) SetDrop(id string, drop bool) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	n.drops[id] = drop
+}
+
+// SetFilter installs f, or removes the current filter when f is nil.
+func (n *Net) SetFilter(f Filter) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.filter = f
+}
+
+// Deliver hands m straight to the endpoint named to, bypassing the filter.
+// Tests use it to release a message the filter held back.
+func (n *Net) Deliver(to string, m *msg.Message) {
+	n.mu.RLock()
+	dst, ok := n.ends[to]
+	n.mu.RUnlock()
+	if ok {
+		dst.deliver(m)
+	}
 }
 
 // Mem is an in-process transport endpoint.
@@ -314,18 +340,27 @@ func (m *Mem) Send(to string, x *msg.Message) {
 	m.net.mu.RLock()
 	dst, ok := m.net.ends[to]
 	drop := m.net.drops[to] || m.net.drops[m.id]
+	f := m.net.filter
 	m.net.mu.RUnlock()
 	if !ok || drop {
 		return
 	}
-	dst.mu.Lock()
-	closed := dst.closed
-	dst.mu.Unlock()
+	if f != nil && !f(to, x) {
+		return
+	}
+	dst.deliver(x)
+}
+
+// deliver queues x on the endpoint's delivery goroutine.
+func (m *Mem) deliver(x *msg.Message) {
+	m.mu.Lock()
+	closed := m.closed
+	m.mu.Unlock()
 	if closed {
 		return
 	}
 	select {
-	case dst.q <- x:
+	case m.q <- x:
 	default:
 	}
 }

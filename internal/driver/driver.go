@@ -30,12 +30,13 @@ type Options struct {
 
 // Driver executes test sets and the interactive commands.
 type Driver struct {
-	cl   *client.Client
-	out  io.Writer
-	win  int
-	vb   bool
-	cfg  msg.Config
-	last *SetResult
+	cl    *client.Client
+	out   io.Writer
+	win   int
+	vb    bool
+	cfg   msg.Config
+	epoch int64 // incremented by every flush and handed to all endpoints
+	last  *SetResult
 }
 
 // SetResult records what happened while a test set ran.
@@ -84,10 +85,19 @@ func (d *Driver) WaitReady(timeout time.Duration) error {
 // drops its log, locks, WAL, views and leadership, and the client forgets its
 // leaders, statistics and history.  Nodes outside live start the set
 // disconnected.
+//
+// The flush also opens a new epoch and hands it to every endpoint, the client
+// included, inside the configuration.  A message of the previous set that is
+// still queued or in flight therefore carries the old epoch when it arrives and
+// is dropped instead of being taken for work of the new set.  A disconnected
+// replica is flushed too -- administrative messages reach it -- so it is in the
+// current epoch when R(ni) reconnects it.
 func (d *Driver) Flush(live map[string]bool) error {
+	d.epoch++
 	cfg := d.cfg
 	cfg.Overrides = nil
 	cfg.Live = live
+	cfg.Epoch = d.epoch
 	d.cl.SetConfig(cfg)
 	d.cl.SetLive(live)
 	d.cl.ResetStats()
@@ -796,6 +806,7 @@ func (d *Driver) Status() {
 			d.printf("  %s: no reply\n", n)
 		}
 	}
+	d.printf("  client: epoch=%d stale=%d\n", d.cl.Epoch(), d.cl.StaleDropped())
 }
 
 // RandSeed exposes a deterministic seed helper for tests.

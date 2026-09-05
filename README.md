@@ -237,6 +237,11 @@ The fields that matter per message kind:
 | `2PC-INQUIRE` / `OUTCOME` | `Txn`, `Outcome` (`"C"` or `"A"`) |
 | admin | `ReqID`, `Config`, `Items`, `Values`, `Views`, `Text`, `OK`, `Balance` |
 
+Every message additionally carries `Epoch`, the sender's flush epoch (see
+section 6). A replica and the client drop any protocol message whose epoch is
+not their own; administrative messages are exempt, because the flush itself is
+one of them.
+
 Cross-cluster 2PC messages are addressed to **every** replica of the target
 cluster, because a cluster cannot know which replica currently leads its peer.
 A replica that is not the leader forwards the message to the leader it knows,
@@ -395,6 +400,29 @@ matching `C`/`A`:
   view records, leadership and ballot. The client resets its leaders (back to
   n1/n4/n7), its statistics, its transaction history and the shard mapping
   (any resharding overrides are discarded).
+* **The flush opens a new epoch.** Dropping the state is not enough on its own:
+  a message of the previous set can still be queued in the network or in a
+  send buffer when the flush happens — a 2PC `PREPARE`/`PREPARED`/`COMMIT`/
+  `ABORT`/`ACK` between two cluster leaders, a retransmitted `ACCEPT` or
+  `COMMIT`, a `SYNC-REPLY`, a late client reply — and the receiver would take
+  it for work of the *new* set. That is a real invariant violation, not a
+  cosmetic one: a stale `2PC-PREPARE` makes the participant cluster elect a
+  leader, lock the receiver and credit it, so the system total becomes 90 001
+  and a lock is left held by a transaction that no longer exists.
+
+  The driver therefore increments an epoch counter on every flush and passes it
+  in the flush's `Config`, so every replica and the client agree on it. Every
+  message carries the sender's epoch and a receiver drops any message that does
+  not carry its own, counting the drop (`--verbose` logs each one; the `status`
+  command prints `epoch=` and `stale=` per replica and for the client). A
+  replica that is disconnected is flushed too — administrative messages are
+  never dropped — so it re-joins the current epoch as soon as `R(ni)`
+  reconnects it. The retransmission loops produce no old-epoch traffic after a
+  flush either, because the flush already clears the pending `ACCEPT` set and
+  the 2PC coordinator and participant tables. The three tests named
+  `...IsNotReplayedIntoTheNextSet` / `TestTheFlushEpochSurvivesAFailedReplica`
+  in `internal/driver/epoch_test.go` hold a message back across a flush and
+  assert this.
 * After the last segment of a set the driver waits (up to 4 s) for the replicas
   to release every lock. Without this, a client that exhausts its retry budget
   while a two-phase commit is still resolving could observe a coordinator that

@@ -222,6 +222,14 @@ type Message struct {
 	To      string
 	Cluster int
 
+	// Epoch is the sender's flush epoch.  Every endpoint -- the replicas and
+	// the client -- adopts the epoch the driver hands out in the flush that
+	// starts a test set, and drops any protocol message that does not carry
+	// it.  Without this a message still in flight when the flush happens (a
+	// retransmitted ACCEPT or COMMIT, a 2PC round, a SYNC reply, a late client
+	// reply) would be delivered into the next set and acted upon there.
+	Epoch int64
+
 	Ballot Ballot
 	Seq    int
 	Phase  Phase
@@ -253,6 +261,7 @@ type Config struct {
 	Clusters   int
 	PerCluster int
 	Items      int
+	Epoch      int64       // flush epoch every endpoint stamps its messages with
 	Start      int64       // starting balance of every item
 	Overrides  map[int]int // item -> cluster, resharding exceptions
 	Addrs      map[string]string
