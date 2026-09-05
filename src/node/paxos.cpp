@@ -127,6 +127,7 @@ void Node::check_promises(const msg::Ballot& b)
     }
     seq_log_.clear();
     ca_log_.clear();
+    ca_scan_ = 0;
     votes_.clear();
     sent_.clear();
     std::vector<msg::Entry> entries;
@@ -223,6 +224,7 @@ void Node::on_new_view(const msg::Message& m)
 
     seq_log_.clear();
     ca_log_.clear();
+    ca_scan_ = 0;
     max_seq_ = 0;
     std::vector<int> noops;
     for (const auto& e : m.entries) {
@@ -246,9 +248,7 @@ void Node::on_heartbeat(const msg::Message& m)
     candidate_ = false;
     is_leader_ = m.from == id_;
     last_leader_ = Clock::now();
-    if (m.commit_upto > max_seq_) {
-        request_sync();
-    }
+    maybe_sync(m.commit_upto);
 }
 
 // ------------------------------------------------------------ replication --
@@ -380,9 +380,7 @@ void Node::on_commit(const msg::Message& m)
         store_entry(e);
         commit_entry(e);
     }
-    if (m.commit_upto > max_seq_) {
-        request_sync();
-    }
+    maybe_sync(m.commit_upto);
 }
 
 // commit_entry runs the execution rules for a newly decided entry.
@@ -448,13 +446,112 @@ void Node::retransmit(TimePoint now)
 
 // --------------------------------------------------------------- catch-up --
 
+// lagging_ca returns the lowest second-round entry that is still waiting for
+// its decision at or below the leader's commit point, or 0 when there is none.
+//
+// Second-round entries need a test of their own.  They are not part of the
+// ordered sequence -- a C/A entry reuses the sequence number of its prepare
+// entry -- so a replica can have executed everything up to the commit point
+// and still be sitting on an accepted-but-uncommitted decision that ends a
+// transaction and releases the sender's lock.
+int Node::lagging_ca(int commit_upto)
+{
+    // Once a second-round entry is decided it stays decided until a view
+    // change rebuilds the log, so the cursor lets this run on every COMMIT
+    // without walking a log that is thousands of entries long.
+    for (auto it = ca_log_.lower_bound(ca_scan_); it != ca_log_.end(); ++it) {
+        if (!it->second.committed) {
+            ca_scan_ = it->first;
+            return it->first <= commit_upto ? it->first : 0;
+        }
+    }
+    ca_scan_ = ca_log_.empty() ? 0 : ca_log_.rbegin()->first + 1;
+    return 0;
+}
+
+std::vector<int> Node::missing_ca() const
+{
+    std::vector<int> out;
+    for (const auto& [seq, e] : ca_log_) {
+        if (seq > last_exec_) {
+            break;
+        }
+        if (!e.committed) {
+            out.push_back(seq);
+        }
+    }
+    return out;
+}
+
+// stalled decides whether the leader's advertised commit point proves that
+// this replica is missing decisions rather than merely working through a
+// backlog.
+//
+// The point of comparison is the replica's own *executed* sequence number, not
+// the highest one it has stored.  A follower that accepted an entry and then
+// lost the leader's COMMIT for it has stored the entry, so its highest known
+// sequence number is level with the leader's while the entry itself is still
+// undecided: execution stalls there, the locks stay held, and nothing else in
+// the set will ever wake it, because the leader stops retransmitting an ACCEPT
+// once the instance commits.
+//
+// Being behind is not by itself a symptom, though.  Under load a replica is
+// behind for as long as its event queue is deep, and asking then would answer
+// a question the queued COMMITs are already answering.  So each of the two
+// ways of being behind carries a watch on what should be moving -- the
+// executed sequence number, and the lowest second-round entry still waiting --
+// and only a watch that has not moved for a whole retransmission period, which
+// is how long the leader itself waits before re-driving an undecided instance,
+// counts as stalled.
+bool Node::stalled(int commit_upto)
+{
+    const TimePoint now = Clock::now();
+    bool stuck = false;
+
+    if (last_exec_ != stuck_exec_) {
+        stuck_exec_ = last_exec_;
+        stuck_exec_at_ = now;
+    } else if (commit_upto > last_exec_ && now - stuck_exec_at_ >= tm_.retransmit) {
+        stuck = true;
+    }
+
+    const int ca = lagging_ca(commit_upto);
+    if (ca != stuck_ca_) {
+        stuck_ca_ = ca;
+        stuck_ca_at_ = now;
+    } else if (ca != 0 && now - stuck_ca_at_ >= tm_.retransmit) {
+        stuck = true;
+    }
+    return stuck;
+}
+
+// maybe_sync pulls the missing decisions, at most once per heartbeat period so
+// that a replica that stays behind cannot turn into a sync storm.  Note that
+// nothing here treats an entry as committed: a heartbeat only prompts the
+// question, and the answer comes from the leader's SYNC-REPLY, which carries
+// the entries it has actually decided.
+void Node::maybe_sync(int commit_upto)
+{
+    if (!stalled(commit_upto)) {
+        return;
+    }
+    if (elapsed(Clock::now(), last_sync_) < tm_.heartbeat) {
+        return;
+    }
+    request_sync();
+}
+
 // request_sync asks the leader (or, if none is known, the whole cluster) for
-// the entries this node is missing.  It is the recovery path for R(ni).
+// the entries this node is missing: everything past the point it has executed,
+// plus the second-round decisions it names, which sit at or below that point
+// and so would not otherwise be sent.  It is the recovery path for R(ni).
 void Node::request_sync()
 {
+    last_sync_ = Clock::now();
     msg::Message m;
     m.kind = msg::Kind::Sync;
     m.seq = last_exec_;
+    m.items = missing_ca();
     m.ballot = promised_;
     if (!leader_.empty() && leader_ != id_) {
         send(leader_, std::move(m));
@@ -463,14 +560,23 @@ void Node::request_sync()
     broadcast(m);
 }
 
+// on_sync answers with the decisions the requester asked for: every committed
+// entry past the sequence number it has executed, plus the second-round
+// entries it named, which sit at or below that number and so are not in the
+// tail.  Sending only what was asked for keeps a pull cheap even when the log
+// is thousands of entries long.
 void Node::on_sync(const msg::Message& m)
 {
     if (!is_leader_) {
         return;
     }
+    const std::set<int> want(m.items.begin(), m.items.end());
     std::vector<msg::Entry> out;
     for (const auto& e : snapshot_entries()) {
-        if (e.committed) {
+        if (!e.committed) {
+            continue;
+        }
+        if (e.seq > m.seq || (e.second && want.contains(e.seq))) {
             out.push_back(e);
         }
     }

@@ -170,7 +170,7 @@ registers three suites of the doctest binary `build\shardbank_tests.exe`:
 | suite | what it covers |
 |---|---|
 | `unit` | the codec round trips, the CSV parser, the shard mapping for K=3 and K=5, the SQLite store, both transports, the zipfian generator, the partitioner, and the replica's state machine driven directly (locks, WAL undo, every 2PC path, new-view gap filling, the reply cache, flush, a disconnected node) |
-| `system` | whole test sets: every set of all three CSVs runs in one process on the in-memory transport, through the same driver, client and node code the binary uses, asserting the balance tables of the Go tests and the invariants |
+| `system` | whole test sets: every set of all three CSVs runs in one process on the in-memory transport, through the same driver, client and node code the binary uses, asserting the balance tables of the Go tests and the invariants; plus the recovery and catch-up cases, which use the in-memory network's message filter to hold a `COMMIT` (or a recovery `SYNC`) back and then require the replica to catch up on nothing but heartbeats |
 | `process` | nine replica processes of the real binary over loopback TCP; it skips cleanly when the ports are busy |
 
 The suites are also runnable directly:
@@ -248,7 +248,7 @@ The fields that matter per message kind:
 | `ACCEPT` | `ballot`, `seq`, `phase`, `second`, `entries[0]` (the value) |
 | `ACCEPTED` | `ballot`, `seq`, `phase`, `second` |
 | `COMMIT` | `ballot`, `seq`, `phase`, `second`, `entries[0]`, `commit_upto` |
-| `SYNC` / `SYNC-REPLY` | `seq` / `entries`, `commit_upto` |
+| `SYNC` / `SYNC-REPLY` | `seq` (executed up to) + `items` (second-round entries still wanted) / `entries`, `commit_upto` |
 | `HEARTBEAT` | `ballot`, `commit_upto` |
 | `REQUEST` | `txn` (id, sender, receiver, amount, read-only flag, client, timestamp) |
 | `REPLY` | `txn`, `status`, `reason`, `balance`, `leader`, `ballot` |
@@ -282,10 +282,36 @@ deduplicates by transaction id.
 * The leader pipelines: it assigns the next sequence number and broadcasts
   `ACCEPT` without waiting for the previous entry to be accepted or committed.
 * Uncommitted `ACCEPT`s are retransmitted every 200 ms.
-* A replica that notices it is behind (`commit_upto` beyond its highest known
-  sequence number, or a recovery) pulls the missing entries with `SYNC`; the
-  leader answers with every committed entry. This is the catch-up path used by
-  `R(ni)`.
+* **Catch-up.** Every `HEARTBEAT` and `COMMIT` carries the leader's
+  `commit_upto`, the sequence number it has executed up to. A replica compares
+  that against **its own executed point**, not against the highest sequence
+  number it has stored, because those two differ in exactly the case that
+  matters: a follower that accepted an entry and then lost the `COMMIT` for it
+  has the entry, so its highest stored sequence number is level with the
+  leader's, while the instance itself is still undecided. Execution stalls
+  there, the locks it took are never released, and nothing else in the set will
+  wake it — the leader stops retransmitting an `ACCEPT` once the instance
+  commits. Second-round entries get their own test: a `C`/`A` entry reuses its
+  prepare entry's sequence number, so a replica can be level with the leader on
+  `commit_upto` and still hold an accepted-but-uncommitted decision.
+* Being behind is not by itself a symptom — under load a replica is behind for
+  as long as its event queue is deep, and pulling then would only duplicate the
+  `COMMIT`s already queued for it. So each of the two ways of being behind
+  carries a watch on what ought to be moving (the executed sequence number, and
+  the lowest second-round entry still waiting), and only a watch that has not
+  moved for a whole retransmission period — as long as the leader itself waits
+  before re-driving an undecided instance — counts as stalled. A stalled
+  replica pulls with `SYNC` at most once per heartbeat period.
+* The `SYNC` names what is missing: the sequence number the replica has
+  executed, and the second-round entries it is still waiting for, which sit at
+  or below that number and so are not in the tail. The leader answers with its
+  committed entries past that number plus the named second-round entries, which
+  keeps a pull cheap even when the log is thousands of entries long. Nothing is
+  ever treated as decided because a heartbeat arrived: a heartbeat only prompts
+  the question, and the answer is the leader's `SYNC-REPLY`.
+* This is the catch-up path used by `R(ni)`, which issues one `SYNC`
+  immediately; if that pull or its reply is lost, the heartbeat comparison
+  above makes the replica ask again.
 * Client requests are deduplicated by transaction id, so a retried request is
   answered from the reply cache instead of being executed twice.
 
@@ -390,8 +416,10 @@ matching `C`/`A`:
   away. Administrative messages are still answered, which is what lets
   `PrintBalance` show a stale replica (`n4: 8, n5: 8, n6: 10`).
 * `R(ni)` clears the flag, forgets any leadership, and issues a `SYNC` so the
-  leader ships every committed entry; the replica then replays them in sequence
-  order and its database catches up.
+  leader ships the committed entries it is missing; the replica then replays
+  them in sequence order and its database catches up. That one pull is not the
+  only chance: if it or its reply is lost, the heartbeat comparison of
+  section 3 notices that the replica is stalled and asks again.
 * `R(ni)` also unblocks a cluster that had lost its majority. The leader keeps
   retransmitting its uncommitted `ACCEPT`s every 200 ms, so the replica that
   comes back accepts them, the pending instance reaches a quorum, executes, and

@@ -80,6 +80,7 @@ add_executable(shardbank_tests
   test/test_node.cpp
   test/test_system.cpp
   test/test_recovery.cpp
+  test/test_catchup.cpp
   test/test_process.cpp)
 target_compile_options(shardbank_tests PRIVATE ${PROJECT_WARNINGS})
 target_compile_definitions(shardbank_tests PRIVATE

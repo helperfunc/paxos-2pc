@@ -109,6 +109,12 @@ void Node::reset(const msg::Config& cfg)
     pending_.clear();
     reads_.clear();
     last_beat_ = {};
+    last_sync_ = {};
+    stuck_exec_ = 0;
+    stuck_exec_at_ = {};
+    stuck_ca_ = 0;
+    stuck_ca_at_ = {};
+    ca_scan_ = 0;
     failed_ = false;
     if (!cfg.live.empty()) {
         auto it = cfg.live.find(id_);

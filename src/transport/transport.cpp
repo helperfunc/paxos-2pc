@@ -30,6 +30,48 @@ void MemNet::set_drop(const std::string& id, bool drop)
     }
 }
 
+void MemNet::set_filter(Filter f)
+{
+    std::lock_guard<std::mutex> lock(mu_);
+    filter_ = std::move(f);
+}
+
+bool MemNet::allow(const std::string& to, const msg::Message& m) const
+{
+    Filter f;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        f = filter_;
+    }
+    return !f || f(to, m);
+}
+
+// push is the last step of every delivery.  The delivery lock guarantees that
+// no handler is still running once the destination endpoint has been closed,
+// so a node can be destroyed right after its transport is.
+void MemNet::push(const std::shared_ptr<Endpoint>& ep, msg::Message&& m)
+{
+    std::lock_guard<std::mutex> lock(ep->deliver_mu);
+    if (ep->closed) {
+        return;
+    }
+    ep->handler(std::move(m));
+}
+
+void MemNet::deliver(const std::string& to, msg::Message m)
+{
+    std::shared_ptr<Endpoint> ep;
+    {
+        std::lock_guard<std::mutex> lock(mu_);
+        if (auto it = ends_.find(to); it != ends_.end()) {
+            ep = it->second;
+        }
+    }
+    if (ep) {
+        push(ep, std::move(m));
+    }
+}
+
 std::shared_ptr<MemNet::Endpoint> MemNet::lookup(const std::string& id, const std::string& from) const
 {
     std::lock_guard<std::mutex> lock(mu_);
@@ -65,14 +107,10 @@ void Mem::send(const std::string& to, msg::Message m)
     if (!ep) {
         return;
     }
-    // The delivery lock guarantees that no handler is still running once the
-    // destination endpoint has been closed, so a node can be destroyed right
-    // after its transport is.
-    std::lock_guard<std::mutex> lock(ep->deliver_mu);
-    if (ep->closed) {
-        return;
+    if (!net_.allow(to, m)) {
+        return; // held back by a test filter
     }
-    ep->handler(std::move(m));
+    MemNet::push(ep, std::move(m));
 }
 
 void Mem::close()

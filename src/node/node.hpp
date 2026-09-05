@@ -176,6 +176,16 @@ public:
     std::vector<msg::Message> pending_; // client / 2PC work buffered while there is no leader
     std::vector<PendingRead> reads_;
     TimePoint last_beat_;
+    // The catch-up watch: the point the log had reached when it last moved,
+    // and the lowest second-round entry that was waiting for its decision
+    // then.  A replica only pulls once neither has changed for a whole
+    // retransmission period (see stalled).
+    TimePoint last_sync_;
+    int stuck_exec_ = 0;
+    TimePoint stuck_exec_at_;
+    int stuck_ca_ = 0;
+    TimePoint stuck_ca_at_;
+    int ca_scan_ = 0; // no second-round entry below this is still waiting
 
     // ---------------------------------------------------------- protocol ---
     void handle(msg::Message& m);
@@ -211,6 +221,10 @@ public:
     void commit_entry(const msg::Entry& e);
     void advance();
     void retransmit(TimePoint now);
+    int lagging_ca(int commit_upto);
+    std::vector<int> missing_ca() const;
+    bool stalled(int commit_upto);
+    void maybe_sync(int commit_upto);
     void request_sync();
     void on_sync(const msg::Message& m);
     void on_sync_reply(const msg::Message& m);

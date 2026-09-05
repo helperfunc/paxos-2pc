@@ -46,10 +46,22 @@ public:
 
 class Mem;
 
+// Filter inspects a message on its way to the endpoint named to.  Returning
+// false holds the message back: it is not delivered, and the test that
+// installed the filter may hand it over later with MemNet::deliver.  It is a
+// test hook -- the default, an empty filter, delivers everything -- and it runs
+// on the sending node's loop thread, so it must not block.
+using Filter = std::function<bool(const std::string& to, const msg::Message& m)>;
+
 class MemNet {
 public:
     // set_drop makes every message to and from id disappear (a link failure).
     void set_drop(const std::string& id, bool drop);
+    // set_filter installs f, or removes the current filter when f is empty.
+    void set_filter(Filter f);
+    // deliver hands m straight to the endpoint named to, bypassing the drop
+    // set and the filter; tests use it to release a held-back message.
+    void deliver(const std::string& to, msg::Message m);
 
 private:
     friend class Mem;
@@ -62,10 +74,15 @@ private:
     };
 
     std::shared_ptr<Endpoint> lookup(const std::string& id, const std::string& from) const;
+    // allow runs the filter, if any, outside the network lock so that a filter
+    // may call deliver on the spot.
+    bool allow(const std::string& to, const msg::Message& m) const;
+    static void push(const std::shared_ptr<Endpoint>& ep, msg::Message&& m);
 
     mutable std::mutex mu_;
     std::unordered_map<std::string, std::shared_ptr<Endpoint>> ends_;
     std::unordered_set<std::string> drops_;
+    Filter filter_;
 };
 
 class Mem : public Transport {
