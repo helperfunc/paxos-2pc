@@ -1,0 +1,185 @@
+// Wire types shared by the replicas, the clients and the driver. Everything
+// that crosses a process boundary is one of the types declared here; a single
+// flat Envelope carries every protocol message, exactly as in the Go original.
+#pragma once
+
+#include <compare>
+#include <cstdint>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "common/codec.hpp"
+
+namespace pb::msg {
+
+// Ballot is a Multi-Paxos ballot number <round, node>. Ballots are totally
+// ordered: first by round, then by node id, so two ballots proposed in the same
+// round by different nodes never tie. The defaulted spaceship gives exactly the
+// Go Cmp ordering because the members are declared in that order.
+struct Ballot {
+    int round = 0;
+    int node = 0;  // 1..5, the numeric part of "n1".."n5"
+
+    auto operator<=>(const Ballot&) const = default;
+    bool operator==(const Ballot&) const = default;
+
+    [[nodiscard]] int cmp(const Ballot& o) const;
+    [[nodiscard]] bool is_zero() const { return round == 0 && node == 0; }
+    [[nodiscard]] std::string str() const;
+    [[nodiscard]] std::string leader_id() const;
+
+    void encode(Writer& w) const;
+    static Ballot decode(Reader& r);
+};
+
+// node_name maps 3 -> "n3"; node_index maps "n3" -> 3 (0 if not a node name).
+std::string node_name(int i);
+int node_index(const std::string& id);
+
+// Txn is a transfer of amt units from client from to client to.
+struct Txn {
+    std::string from;
+    std::string to;
+    int amt = 0;
+
+    bool operator==(const Txn&) const = default;
+    [[nodiscard]] std::string str() const;
+
+    void encode(Writer& w) const;
+    static Txn decode(Reader& r);
+};
+
+// Request is a client request <REQUEST, t, tau, c>. noop marks the filler value
+// a new leader inserts for a gap in the sequence space.
+struct Request {
+    std::string client;
+    std::int64_t ts = 0;
+    Txn txn;
+    bool noop = false;
+
+    bool operator==(const Request&) const = default;
+    [[nodiscard]] std::string key() const;
+    [[nodiscard]] std::string str() const;
+
+    void encode(Writer& w) const;
+    static Request decode(Reader& r);
+};
+
+// LogEntry is one (AcceptNum, AcceptSeq, AcceptVal) triple: the unit of the
+// AcceptLog carried by promise and new-view messages.
+struct LogEntry {
+    Ballot ballot;
+    int seq = 0;
+    Request req;
+
+    bool operator==(const LogEntry&) const = default;
+    [[nodiscard]] std::string str() const;
+
+    void encode(Writer& w) const;
+    static LogEntry decode(Reader& r);
+};
+
+// Kind enumerates the protocol messages.
+enum class Kind : std::uint8_t {
+    Request = 0,
+    Prepare,
+    Ack,  // promise
+    NewView,
+    Accept,
+    Accepted,
+    Nack,
+    Commit,
+    Reply,
+    Sync,
+    SyncResp,
+};
+
+std::string kind_name(Kind k);
+
+// client_id is the transport address of the process hosting all ten clients.
+inline constexpr const char* kClientID = "client";
+
+// Envelope carries every protocol message; only the fields relevant to the
+// kind are populated.
+struct Envelope {
+    Kind kind = Kind::Request;
+    std::string from;
+    Ballot ballot;
+    int seq = 0;
+    Request req;
+    std::vector<LogEntry> entries;
+    std::string result;
+    std::int64_t ts = 0;
+    std::string client;
+    Ballot high;
+    int from_seq = 0;
+
+    bool operator==(const Envelope&) const = default;
+    [[nodiscard]] std::string str() const;
+
+    void encode(Writer& w) const;
+    static Envelope decode(Reader& r);
+};
+
+// Results of executing a transfer.
+inline constexpr const char* kResultSuccess = "success";
+inline constexpr const char* kResultFailed = "failed";
+inline constexpr const char* kResultNoOp = "no-op";
+inline constexpr const char* kResultDuplicate = "duplicate";
+
+// Status codes reported by PrintStatus.
+inline constexpr const char* kStatusAccepted = "A";
+inline constexpr const char* kStatusCommitted = "C";
+inline constexpr const char* kStatusExecuted = "E";
+inline constexpr const char* kStatusNone = "X";
+
+// ViewRecord is one new-view message observed by a node, tagged with the test
+// set during which it was exchanged.
+struct ViewRecord {
+    int set = 0;
+    Ballot ballot;
+    std::vector<LogEntry> entries;
+    std::string origin;  // "sent" or "received"
+
+    bool operator==(const ViewRecord&) const = default;
+    void encode(Writer& w) const;
+    static ViewRecord decode(Reader& r);
+};
+
+// LogLine is one line of a node's PrintLog output.
+struct LogLine {
+    int seq = 0;
+    Ballot ballot;
+    Request req;
+    std::string status;
+    std::string result;
+
+    bool operator==(const LogLine&) const = default;
+    [[nodiscard]] std::string str() const;
+    void encode(Writer& w) const;
+    static LogLine decode(Reader& r);
+};
+
+// NodeStatus is the control-plane snapshot of a replica.
+struct NodeStatus {
+    std::string id;
+    bool live = false;
+    bool is_leader = false;
+    std::string leader;
+    Ballot ballot;
+    Ballot promised;
+    int last_exec = 0;
+    int max_seq = 0;
+    int pending = 0;
+    std::map<std::string, int> balances;
+
+    bool operator==(const NodeStatus&) const = default;
+    void encode(Writer& w) const;
+    static NodeStatus decode(Reader& r);
+};
+
+// format_db renders a balance map in A..J order with the total.
+std::string format_db(const std::map<std::string, int>& db);
+
+}  // namespace pb::msg
