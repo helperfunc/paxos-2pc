@@ -266,10 +266,10 @@ by transaction id.
 * The leader pipelines: it assigns the next sequence number and broadcasts
   `ACCEPT` without waiting for the previous entry to be accepted or committed.
 * Uncommitted `ACCEPT`s are retransmitted every 200 ms.
-* A replica that notices it is behind (`CommitUpto` beyond its highest known
-  sequence number, or a recovery) pulls the missing entries with `SYNC`; the
-  leader answers with every committed entry. This is the catch-up path used by
-  `R(ni)`.
+* A replica that notices it is behind, or that has just been recovered, pulls
+  the missing entries with `SYNC`; the leader answers with every committed
+  entry. This is the catch-up path used by `R(ni)`, and how a replica repairs a
+  `COMMIT` it never received — see "Noticing that you are behind" below.
 * Client requests are deduplicated by transaction id, so a retried request is
   answered from the reply cache instead of being executed twice.
 
@@ -292,6 +292,43 @@ transactions. Because a `Second` entry never occupies a sequence number of its
 own it can never create a gap in the ordered log. A `Second` entry that arrives
 at a view change without its `P` entry is discarded (it can neither execute nor
 hold locks).
+
+### Noticing that you are behind
+
+A replica is behind when the leader has decided something the replica has not
+executed. Two cases hide that from a naive test, and both are repaired without
+waiting for a view change:
+
+* **The replica accepted the entry and only its `COMMIT` went missing.** The
+  entry is already in its log, so its highest known sequence number equals the
+  leader's commit point: measured that way it looks up to date, while it is in
+  fact holding an undecided entry, executing nothing, and keeping every lock
+  that entry's execution would have released. The comparison is therefore
+  against `lastExec`, what the replica has *executed*, and not against
+  `maxSeq`, what it has merely *heard of*. `HEARTBEAT` and `COMMIT` both carry
+  the leader's `CommitUpto`, so the gap is noticed within one heartbeat period
+  (60 ms). The same rule covers a replica that missed an `ACCEPT` outright, and
+  a recovered replica whose single `R(ni)` `SYNC` was itself lost.
+* **A `C`/`A` decision entry went missing.** A decision entry reuses the
+  sequence number of its `P` entry, so it moves no commit point at all and no
+  advertised number can reveal it; the follower would credit or debit nothing
+  back and hold the record's lock for the rest of the set. The leader
+  retransmits an `ACCEPT` it has not committed every 200 ms, and symmetrically
+  a follower that has held an accepted decision entry undecided for that long
+  without being told the outcome asks for it.
+
+Both paths send the same `SYNC`, and a replica sends at most one per heartbeat
+period while it is behind, so a lost `COMMIT` costs one `SYNC` and not a
+stream. A heartbeat never makes an entry committed by itself: only the leader's
+`COMMIT`, or a `SYNC-REPLY` — which carries only entries the leader has
+committed — decides one. Nothing is sent when nothing is missing: a `--verbose`
+benchmark of 3 000 cross-shard transactions logs no `SYNC` at all, and the
+throughput numbers in section 8 are unchanged. The four tests in
+`internal/driver/catchup_test.go` hold a `COMMIT` back from one replica — an
+intra-shard entry, a participant's `P` entry, a participant's decision entry,
+and one across an `F`/`R` pair whose recovery `SYNC` is lost as well — and
+assert that the replica catches up, releases its locks and agrees with its
+cluster with no traffic but heartbeats.
 
 ---
 
@@ -376,7 +413,11 @@ matching `C`/`A`:
   `PrintBalance` show a stale replica (`n4: 8, n5: 8, n6: 10`).
 * `R(ni)` clears the flag, forgets any leadership, and issues a `SYNC` so the
   leader ships every committed entry; the replica then replays them in sequence
-  order and its database catches up.
+  order and its database catches up. That `SYNC` is sent once and never
+  retried, so if it is lost the recovered replica is repaired by the heartbeat
+  rule of section 3 instead — which it also needs when it had already accepted
+  an entry before it was disconnected, because then its log is as long as the
+  leader's and only its execution point is behind.
 * `R(ni)` also unblocks a cluster that had lost its majority. The leader keeps
   retransmitting its uncommitted `ACCEPT`s every 200 ms, so the replica that
   comes back accepts them, the pending instance reaches a quorum, executes, and

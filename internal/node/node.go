@@ -110,6 +110,12 @@ type Node struct {
 	nextSeq  int // next sequence number this leader will hand out
 	caDone   map[int]bool
 
+	// Catch-up bookkeeping.  caUndec records when a second-round entry was
+	// first stored undecided, so that a follower can notice a COMMIT it never
+	// received; lastSync rate-limits the SYNC that discovery triggers.
+	caUndec  map[int]time.Time
+	lastSync time.Time
+
 	// --- application state ---
 	locks map[int]string           // item -> owning transaction id
 	wal   map[string]map[int]int64 // txn id -> applied deltas, negate to undo
@@ -241,6 +247,8 @@ func (n *Node) reset(cfg msg.Config) {
 	n.votes = map[msg.Key]map[string]bool{}
 	n.sent = map[msg.Key]time.Time{}
 	n.caDone = map[int]bool{}
+	n.caUndec = map[int]time.Time{}
+	n.lastSync = time.Time{}
 	n.lastExec, n.maxSeq, n.nextSeq = 0, 0, 1
 	n.locks = map[int]string{}
 	n.wal = map[string]map[int]int64{}
@@ -385,6 +393,8 @@ func (n *Node) tick() {
 		}
 		n.retransmit(now)
 		n.tickCoordinators(now)
+	} else {
+		n.syncMissingDecisions(now)
 	}
 	n.tickParticipants(now)
 	n.tickReads(now)

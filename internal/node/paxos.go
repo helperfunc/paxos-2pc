@@ -116,6 +116,7 @@ func (n *Node) checkPromises(b msg.Ballot) {
 	}
 	n.seqLog = map[int]*msg.Entry{}
 	n.caLog = map[int]*msg.Entry{}
+	n.caUndec = map[int]time.Time{}
 	n.votes = map[msg.Key]map[string]bool{}
 	n.sent = map[msg.Key]time.Time{}
 	entries := make([]msg.Entry, 0, len(seqBest)+len(caBest))
@@ -199,6 +200,7 @@ func (n *Node) onNewView(m *msg.Message) {
 
 	n.seqLog = map[int]*msg.Entry{}
 	n.caLog = map[int]*msg.Entry{}
+	n.caUndec = map[int]time.Time{}
 	n.maxSeq = 0
 	var noops []int
 	for i := range m.Entries {
@@ -222,9 +224,7 @@ func (n *Node) onHeartbeat(m *msg.Message) {
 	n.candidate = false
 	n.isLeader = m.From == n.id
 	n.lastLeader = time.Now()
-	if m.CommitUpto > n.maxSeq {
-		n.requestSync()
-	}
+	n.syncIfBehind(m.CommitUpto)
 }
 
 // ------------------------------------------------------------ replication --
@@ -233,6 +233,15 @@ func (n *Node) storeEntry(e *msg.Entry) {
 	c := *e
 	if e.Second {
 		n.caLog[e.Seq] = &c
+		// A second-round entry reuses the sequence number of its prepare
+		// entry, so it moves no commit point: the only way to notice that its
+		// COMMIT went missing is to remember since when we have been holding
+		// it undecided.  See syncMissingDecisions.
+		if c.Committed {
+			delete(n.caUndec, e.Seq)
+		} else if _, ok := n.caUndec[e.Seq]; !ok {
+			n.caUndec[e.Seq] = time.Now()
+		}
 		return
 	}
 	n.seqLog[e.Seq] = &c
@@ -310,6 +319,9 @@ func (n *Node) checkAcceptQuorum(k msg.Key) {
 	n.vlog("commit seq=%d phase=%v second=%v", k.Seq, k.Phase, k.Second)
 	delete(n.votes, k)
 	delete(n.sent, k)
+	if k.Second {
+		delete(n.caUndec, k.Seq)
+	}
 	c := *e
 	n.broadcast(&msg.Message{Kind: msg.Commit, Ballot: n.ballot, Seq: k.Seq, Phase: k.Phase, Second: k.Second, Entries: []msg.Entry{c}, CommitUpto: n.lastExec})
 	n.commitEntry(&c)
@@ -331,9 +343,7 @@ func (n *Node) onCommit(m *msg.Message) {
 		n.storeEntry(&e)
 		n.commitEntry(&e)
 	}
-	if m.CommitUpto > n.maxSeq {
-		n.requestSync()
-	}
+	n.syncIfBehind(m.CommitUpto)
 }
 
 // commitEntry runs the execution rules for a newly decided entry.
@@ -387,12 +397,66 @@ func (n *Node) retransmit(now time.Time) {
 // requestSync asks the leader (or, if none is known, the whole cluster) for
 // the entries this node is missing.  It is the recovery path for R(ni).
 func (n *Node) requestSync() {
+	n.lastSync = time.Now()
 	m := &msg.Message{Kind: msg.Sync, Seq: n.lastExec, Ballot: n.promised}
 	if n.leader != "" && n.leader != n.id {
 		n.send(n.leader, m)
 		return
 	}
 	n.broadcast(m)
+}
+
+// syncIfBehind reacts to a commit point the leader advertised in a HEARTBEAT
+// or a COMMIT.
+//
+// The comparison is against lastExec, the entries this replica has actually
+// executed, and not against maxSeq, the entries it has merely heard of.  A
+// follower that accepted an entry and then lost its COMMIT has the entry in
+// its log, so its maxSeq already equals the leader's commit point: measured
+// that way it looks up to date while it is in fact holding an undecided entry,
+// executing nothing and keeping every lock the entry would have released.
+// Measured by what it executed it is one entry behind, which is the truth.
+//
+// A leader never advertises a commit point it reached after the COMMIT that
+// carried the log there -- it broadcasts the COMMIT before executing, and the
+// transport keeps the order of one directed pair -- so a replica that is
+// missing nothing never asks.  While it is behind it asks at most once per
+// heartbeat period, so a lost COMMIT costs one SYNC, not a stream of them.
+func (n *Node) syncIfBehind(commitUpto int) {
+	if commitUpto <= n.lastExec || n.isLeader {
+		return
+	}
+	if time.Since(n.lastSync) < n.tm.Heartbeat {
+		return
+	}
+	n.requestSync()
+}
+
+// syncMissingDecisions is the same repair for the second round of a
+// cross-shard transaction.  A C/A entry shares the sequence number of its
+// prepare entry, so it never moves the commit point and syncIfBehind cannot
+// see it: a follower that loses its COMMIT would credit or debit nothing back
+// and hold the record's lock for the rest of the set.
+//
+// The leader retransmits an ACCEPT it has not committed every Retransmit
+// period; a follower that has held an accepted decision entry for that long
+// without being told the outcome asks for it, at the same one-per-heartbeat
+// rate.  In a healthy pipeline a decision entry is undecided for microseconds,
+// so nothing is sent.
+func (n *Node) syncMissingDecisions(now time.Time) {
+	if n.leader == "" || n.leader == n.id {
+		return
+	}
+	for seq, since := range n.caUndec {
+		if seq > n.lastExec || now.Sub(since) < n.tm.Retransmit {
+			continue
+		}
+		if now.Sub(n.lastSync) < n.tm.Heartbeat {
+			return
+		}
+		n.requestSync()
+		return
+	}
 }
 
 func (n *Node) onSync(m *msg.Message) {

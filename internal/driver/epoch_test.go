@@ -160,9 +160,11 @@ func TestAStale2PCPrepareIsNotReplayedIntoTheNextSet(t *testing.T) {
 
 // TestAStalePaxosCommitIsNotReplayedIntoTheNextSet is the intra-cluster half
 // of the same race: the leader's COMMIT for the prepare entry of a cross-shard
-// transfer is held back from one follower, so that follower ends set 1 with
-// the entry accepted but not executed, one behind its peers.  The withheld
-// COMMIT is delivered after the flush.
+// transfer is held back from one follower and never delivered in set 1 at all.
+// The follower repairs itself from the leader's heartbeat, so set 1 ends with
+// every replica agreeing, and the withheld COMMIT is delivered after the
+// flush, when the log it names has been dropped and the balances are back at
+// their starting values.
 //
 // Without the epoch the follower executes a set-1 entry in set 2: it debits
 // the sender and locks the record, all by itself.  It is then the replica of
@@ -191,14 +193,12 @@ func TestAStalePaxosCommitIsNotReplayedIntoTheNextSet(t *testing.T) {
 	// Set 1 has to be finished before the flush, or its tail would race with
 	// the assertions of set 2.  It is finished when the transfer's two-phase
 	// commit has been applied on both sides and every lock it took is gone.
-	s.waitBalance(t, 1001, 9, 4*time.Second, "n1", "n2")
+	// n3 accepted the prepare entry and was never told that it committed, so
+	// it catches up through the SYNC the leader's advertised commit point
+	// makes it send (see catchup_test.go) and ends the set with its peers.
+	s.waitBalance(t, 1001, 9, 4*time.Second, "n1", "n2", "n3")
 	s.waitBalance(t, 3001, 11, 4*time.Second, "n4", "n5", "n6")
 	s.waitLocksReleased(t, 4*time.Second)
-	// n3 accepted the prepare entry but was never told that it committed, so
-	// it did not execute it and still shows the balance the set started with.
-	// That is what makes the withheld COMMIT dangerous: it is the one message
-	// that would move money on n3 if it were replayed.
-	s.wantBalance(t, 1001, 10, "n3")
 
 	// --- set 2 --------------------------------------------------------------
 	if err := s.Driver.Flush(s.everyNodeLive()); err != nil {
