@@ -29,6 +29,18 @@ type Config struct {
 	Delay          time.Duration
 	MaxRetries     int
 	SetDeadline    time.Duration
+	// The stall hook: each replica in StallNodes alternates between holding
+	// everything it sends for StallFor and sending freely for StallRunFor,
+	// starting once it has sent StallAfter messages in the set and lasting
+	// StallCycles stalls (zero means the rest of the set). It reproduces
+	// replicas that an oversubscribed machine keeps taking off the CPU.
+	// Nothing on the command line sets these; the view-change regression test
+	// does.
+	StallNodes  []string
+	StallFor    time.Duration
+	StallRunFor time.Duration
+	StallAfter  int
+	StallCycles int
 }
 
 // DefaultConfig returns the tuned defaults documented in the README.
@@ -100,6 +112,12 @@ func (d *Driver) Flush(s testcase.Set) error {
 		}
 		if s.IsByzantine(id) {
 			cfg.Attacks = s.Attacks
+		}
+		if d.cfg.StallFor > 0 && contains(d.cfg.StallNodes, id) {
+			cfg.StallMs = int(d.cfg.StallFor / time.Millisecond)
+			cfg.StallRunMs = int(d.cfg.StallRunFor / time.Millisecond)
+			cfg.StallAfterSends = d.cfg.StallAfter
+			cfg.StallCycles = d.cfg.StallCycles
 		}
 		if _, err := d.cluster.Control(id, msg.ControlReq{Op: msg.OpFlush, Cfg: cfg}); err != nil {
 			return fmt.Errorf("flushing %s for set %d: %w", id, s.Number, err)
@@ -302,6 +320,15 @@ func (d *Driver) invariants(s testcase.Set, res SetResult) (consistent, conserve
 // checkpointing is not implemented.
 func darkTarget(s testcase.Set, id string) bool {
 	return len(s.Byzantine) > 0 && s.Attacks.IsDark(id)
+}
+
+func contains(xs []string, x string) bool {
+	for _, s := range xs {
+		if s == x {
+			return true
+		}
+	}
+	return false
 }
 
 func equalInts(a, b []int) bool {

@@ -54,7 +54,19 @@ type SetConfig struct {
 	Attacks          AttackSpec
 	ReplicaTimeoutMs int
 	DelayMs          int
-	Verbose          bool
+	// These four drive the stall hook, the fault injector that stands in for a
+	// replica the operating system has stopped scheduling: once the replica
+	// has sent StallAfterSends messages in this set it holds everything it
+	// sends for StallMs, releases it in order, sends freely for StallRunMs,
+	// and stalls again, up to StallCycles times (zero means for the rest of
+	// the set). StallMs of zero means no stall at all, which is what every
+	// supplied test file asks for; only the view-change regression tests turn
+	// it on.
+	StallMs         int
+	StallRunMs      int
+	StallAfterSends int
+	StallCycles     int
+	Verbose         bool
 }
 
 // Control operation names.

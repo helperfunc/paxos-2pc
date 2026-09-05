@@ -59,6 +59,18 @@ type instance struct {
 	proof    []*msg.Prepare // the 2f+1 prepares that made this replica prepared
 	status   Status
 
+	// The highest view in which this replica became prepared for this
+	// sequence number, with the certificate that proves it. This is what the
+	// P set of a view-change message is built from, and it is deliberately
+	// kept separate from the fields above: a new view that re-proposes the
+	// slot puts view/digest/status back to the new view's pre-prepare, but
+	// what a quorum already prepared stays prepared and has to keep travelling
+	// in every later VIEW-CHANGE until a checkpoint retires it.
+	preparedView    int
+	preparedDigest  string
+	preparedPrePrep *msg.PrePrepare
+	preparedProof   []*msg.Prepare
+
 	sentPrepare bool
 	sentCommit  bool
 	certSent    bool
@@ -76,6 +88,12 @@ type execResult struct {
 type pendingReq struct {
 	req  *msg.Request
 	seen time.Time
+}
+
+// stalledSend is one message the stall hook is holding back.
+type stalledSend struct {
+	to  string
+	env *msg.Envelope
 }
 
 // Node is one replica.
@@ -124,6 +142,19 @@ type Node struct {
 
 	timer    *time.Timer
 	timerGen int
+
+	// The stall hook. It is not a Byzantine behaviour and no test file uses
+	// it: it is the fault injector that reproduces a replica the operating
+	// system has taken off the CPU, by holding everything the replica sends
+	// for a while and then releasing it in order. See §9.1.1 of the README.
+	stallFor    time.Duration
+	stallRunFor time.Duration
+	stallAfter  int
+	stallLeft   int
+	sendCount   int
+	stallUntil  time.Time
+	stallResume time.Time
+	stalled     []stalledSend
 
 	stats  msg.NodeStats
 	events []string
@@ -180,6 +211,14 @@ func (n *Node) resetLocked() {
 	n.alive = false
 	n.byz = msg.AttackSpec{}
 	n.setEpoch = 0
+	n.stallFor = 0
+	n.stallRunFor = 0
+	n.stallAfter = 0
+	n.stallLeft = 0
+	n.sendCount = 0
+	n.stallUntil = time.Time{}
+	n.stallResume = time.Time{}
+	n.stalled = nil
 }
 
 // Control handles one administrative request from the driver.
@@ -199,6 +238,16 @@ func (n *Node) Control(req msg.ControlReq) msg.ControlResp {
 		}
 		if req.Cfg.DelayMs > 0 {
 			n.delay = time.Duration(req.Cfg.DelayMs) * time.Millisecond
+		}
+		n.stallFor = time.Duration(req.Cfg.StallMs) * time.Millisecond
+		n.stallRunFor = time.Duration(req.Cfg.StallRunMs) * time.Millisecond
+		if n.stallRunFor <= 0 {
+			n.stallRunFor = n.stallFor
+		}
+		n.stallAfter = req.Cfg.StallAfterSends
+		n.stallLeft = req.Cfg.StallCycles
+		if n.stallLeft <= 0 {
+			n.stallLeft = -1 // keep cycling for the rest of the set
 		}
 		n.verbose = req.Cfg.Verbose
 	case msg.OpQuiesce:
@@ -265,6 +314,9 @@ func (n *Node) send(to string, env *msg.Envelope) {
 		n.stats.DarkDrops++
 		return
 	}
+	if n.stallFor > 0 && n.holdForStallLocked(to, env) {
+		return
+	}
 	if n.byz.Time && n.isLeader() && n.delay > 0 {
 		epoch := n.epoch
 		d := n.delay
@@ -280,6 +332,63 @@ func (n *Node) send(to string, env *msg.Envelope) {
 		return
 	}
 	n.tr.Send(to, env)
+}
+
+// holdForStallLocked implements the stall hook. Once the replica has issued
+// stallAfter messages in this set it stops sending for stallFor, queueing
+// everything it would have sent; when the stall ends it releases the queue in
+// order and sends freely for stallRunFor, and then it stalls again. It keeps
+// cycling until it has done so stallLeft times, so stallFor and stallRunFor
+// together set the share of the machine this replica is getting and stallLeft
+// says how long the squeeze lasts. A stallLeft of -1 means the rest of the
+// set.
+//
+// That is what a replica looks like from the outside on a machine that is
+// badly oversubscribed: it is not crashed and it is not uniformly slow, it
+// simply does not run for a while, then catches up, then does not run again.
+// The timers keep running throughout -- a timer callback is a wakeup, not
+// work -- which is precisely the asymmetry that makes a loaded cluster depose
+// leaders it should have kept.
+func (n *Node) holdForStallLocked(to string, env *msg.Envelope) bool {
+	n.sendCount++
+	if n.stallUntil.IsZero() {
+		if n.stallLeft == 0 || n.sendCount <= n.stallAfter || time.Now().Before(n.stallResume) {
+			return false
+		}
+		if n.stallLeft > 0 {
+			n.stallLeft--
+		}
+		n.stallUntil = time.Now().Add(n.stallFor)
+		n.event("stall hook: holding everything this replica sends for %s", n.stallFor)
+		epoch := n.epoch
+		time.AfterFunc(n.stallFor, func() { n.releaseStall(epoch) })
+	}
+	if time.Now().Before(n.stallUntil) {
+		n.stalled = append(n.stalled, stalledSend{to: to, env: env})
+		return true
+	}
+	return false
+}
+
+// releaseStall ends one stall, flushes what it held in the order it was
+// produced, and opens the window before the next one.
+func (n *Node) releaseStall(epoch int) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.epoch != epoch {
+		return
+	}
+	queued := n.stalled
+	n.stalled = nil
+	n.stallUntil = time.Time{}
+	n.stallResume = time.Now().Add(n.stallRunFor)
+	n.event("stall hook: releasing %d held message(s)", len(queued))
+	if !n.alive {
+		return
+	}
+	for _, s := range queued {
+		n.tr.Send(s.to, s.env)
+	}
 }
 
 // broadcast sends env to every replica except this one.
@@ -447,9 +556,34 @@ func (n *Node) removePending(d string) {
 			break
 		}
 	}
-	if len(n.pending) == 0 && !n.viewChanging {
-		n.stopTimerLocked()
+	if n.viewChanging {
+		// The timer is counting down to the next view-change round; a request
+		// leaving the pending set does not make the round any less necessary.
+		return
 	}
+	if len(n.pending) == 0 {
+		// The replica has caught up, which is the evidence that the current
+		// timeout is long enough for this cluster, so the back-off goes away.
+		// Installing a new view is not that evidence and must not clear it:
+		// under load every round installed its view and then failed to execute
+		// anything before the next timeout, and clearing the back-off there is
+		// what let one spurious view change turn into a storm. Clearing it on
+		// the first execution instead is not enough either -- the timeout
+		// drops straight back to its shortest value while the backlog is still
+		// there, and the cluster oscillates between working and deposing.
+		n.consecutive = 0
+	}
+	// PBFT's timer rule: the timer runs for the earliest request the replica
+	// is waiting to execute. It stops when the replica is no longer waiting
+	// for anything, and it is *restarted* when it is still waiting for
+	// something else. Without the restart the timer measures the age of the
+	// oldest request the replica has ever had rather than the time the leader
+	// has gone without executing anything, and a leader that is merely slow --
+	// a burst of fifty transfers on a loaded machine -- is deposed while it is
+	// visibly making progress. armTimerLocked does nothing when there is
+	// nothing left to wait for, so this covers both halves of the rule.
+	n.stopTimerLocked()
+	n.armTimerLocked()
 }
 
 // ---------------------------------------------------------------------------
@@ -559,6 +693,10 @@ func (n *Node) instanceFor(pp *msg.PrePrepare) *instance {
 		inst.prePrep = pp
 		inst.prepares = map[string]*msg.Prepare{}
 		inst.commits = map[string]*msg.Commit{}
+		// The votes of the abandoned view are gone, but what was prepared in
+		// it is not: the preparedView/preparedProof snapshot survives so the
+		// next VIEW-CHANGE still carries the certificate.
+		inst.proof = nil
 		inst.sentPrepare = false
 		inst.sentCommit = false
 		inst.certSent = false
@@ -725,6 +863,17 @@ func (n *Node) applyPrepared(inst *instance, proof []*msg.Prepare) {
 	inst.proof = proof
 	if inst.status < StatusP {
 		inst.status = StatusP
+	}
+	// Remember what was prepared, and in which view, independently of the
+	// live status: a later new view re-proposes this slot and puts the status
+	// back to PP, but this certificate has to keep appearing in the P set of
+	// every VIEW-CHANGE this replica sends from now on. Dropping it is how a
+	// second view change loses work the first one had already agreed on.
+	if inst.view >= inst.preparedView {
+		inst.preparedView = inst.view
+		inst.preparedDigest = inst.digest
+		inst.preparedPrePrep = inst.prePrep
+		inst.preparedProof = proof
 	}
 	if inst.sentCommit {
 		return
@@ -951,6 +1100,11 @@ func (n *Node) execute(inst *instance) {
 	}
 	if ts, ok := n.lastTS[req.Client]; ok && req.Timestamp < ts {
 		n.event("seq=%d carries a stale timestamp for %s; not executed", inst.seq, req.Client)
+		// The client has moved on, so nobody is waiting for this reply -- but
+		// the request has to leave the pending set all the same. Leaving it
+		// there keeps the view-change timer running for a request that can
+		// never be executed, which is an endless supply of view changes.
+		n.removePending(d)
 		return
 	}
 	res := execResult{client: req.Client, timestamp: req.Timestamp}
@@ -1037,15 +1191,17 @@ func (n *Node) preparedSetLocked() []*msg.Prepared {
 	var out []*msg.Prepared
 	for _, s := range seqs {
 		inst := n.log[s]
-		if inst.status < StatusP || len(inst.proof) < msg.Quorum || inst.prePrep == nil {
+		// The entry comes from what was prepared, not from the live status:
+		// see the comment on instance.preparedView.
+		if len(inst.preparedProof) < msg.Quorum || inst.preparedPrePrep == nil {
 			continue
 		}
 		out = append(out, &msg.Prepared{
 			Seq:      inst.seq,
-			View:     inst.view,
-			Digest:   inst.digest,
-			PrePrep:  inst.prePrep,
-			Prepares: inst.proof,
+			View:     inst.preparedView,
+			Digest:   inst.preparedDigest,
+			PrePrep:  inst.preparedPrePrep,
+			Prepares: inst.preparedProof,
 		})
 	}
 	return out
@@ -1280,7 +1436,9 @@ func (n *Node) enterNewView(nv *msg.NewView) {
 	n.vcTarget = 0
 	n.assigned = map[string]int{}
 	n.newViews = append(n.newViews, nv)
-	n.consecutive = 0
+	// n.consecutive is deliberately *not* cleared here. Installing a view is
+	// not evidence that the timeout is long enough; catching up is, so
+	// removePending() clears it when the pending set empties.
 	maxS := 0
 	for _, pp := range nv.O {
 		if pp.Seq > maxS {
