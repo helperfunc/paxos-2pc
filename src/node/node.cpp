@@ -1,0 +1,1050 @@
+#include "node/node.hpp"
+
+#include <algorithm>
+#include <format>
+#include <print>
+#include <set>
+#include <utility>
+
+#include "common/hash.hpp"
+#include "keys/keys.hpp"
+
+namespace node {
+
+std::string status_label(Status s) {
+  switch (s) {
+    case Status::kPP: return "PP";
+    case Status::kP: return "P";
+    case Status::kC: return "C";
+    case Status::kE: return "E";
+    case Status::kNone: break;
+  }
+  return "X";
+}
+
+Node::Node(std::string id, transport::TransportPtr tr, bool verbose)
+    : id_(std::move(id)), peers_(msg::node_ids()), tr_(std::move(tr)), verbose_(verbose) {
+  reset();
+}
+
+Node::~Node() { shutdown(); }
+
+void Node::start() {
+  loop_.start();
+  tr_->set_sink([this](msg::EnvelopePtr env) { deliver(std::move(env)); });
+}
+
+void Node::shutdown() { loop_.stop(); }
+
+void Node::deliver(msg::EnvelopePtr env) {
+  loop_.post([this, env = std::move(env)] {
+    if (env) handle(*env);
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Set lifecycle
+// ---------------------------------------------------------------------------
+
+void Node::reset() {
+  ++epoch_;
+  stop_timer();
+  view_ = 1;
+  seq_counter_ = 0;
+  assigned_.clear();
+  log_.clear();
+  last_exec_ = 0;
+  balances_.clear();
+  for (const auto& c : msg::client_ids()) balances_[c] = msg::kStartingBalance;
+  applied_.clear();
+  last_ts_.clear();
+  pending_.clear();
+  pending_order_.clear();
+  view_changing_ = false;
+  vc_target_ = 0;
+  vc_msgs_.clear();
+  new_view_sent_.clear();
+  new_views_.clear();
+  vc_rounds_.clear();
+  consecutive_ = 0;
+  stats_ = msg::NodeStats{};
+  events_.clear();
+  alive_ = false;
+  byz_ = msg::AttackSpec{};
+}
+
+msg::ControlResp Node::control(const msg::ControlReq& req) {
+  return loop_.call([&]() -> msg::ControlResp {
+    msg::ControlResp resp;
+    resp.node = id_;
+    if (req.op == msg::kOpFlush) {
+      reset();
+      set_number_ = req.cfg.set_number;
+      alive_ = req.cfg.alive;
+      byz_ = req.cfg.attacks;
+      if (req.cfg.replica_timeout_ms > 0) base_to_ = std::chrono::milliseconds(req.cfg.replica_timeout_ms);
+      if (req.cfg.delay_ms > 0) delay_ = std::chrono::milliseconds(req.cfg.delay_ms);
+      verbose_ = req.cfg.verbose;
+    } else if (req.op == msg::kOpQuiesce || req.op == msg::kOpShutdown) {
+      // Stop making progress but keep the state for the print functions.
+      alive_ = false;
+      stop_timer();
+    } else if (req.op == msg::kOpPrintStatus) {
+      const auto it = log_.find(req.seq);
+      resp.status = status_label(it == log_.end() ? Status::kNone : it->second.status);
+    } else if (req.op == msg::kOpPrintLog) {
+      resp.lines = log_lines();
+    } else if (req.op == msg::kOpPrintView) {
+      resp.new_views = new_view_dumps();
+      resp.lines = view_change_round_lines();
+    }
+    resp.view = view_;
+    resp.alive = alive_;
+    resp.stats = stats_;
+    resp.clients = msg::client_ids();
+    for (const auto& c : resp.clients) resp.balances.push_back(balances_[c]);
+    for (const auto& [s, inst] : log_) resp.seqs.push_back(s);
+    return resp;
+  });
+}
+
+Status Node::status_of(int seq) const {
+  const auto it = log_.find(seq);
+  return it == log_.end() ? Status::kNone : it->second.status;
+}
+
+int Node::balance_of(const std::string& client) const {
+  const auto it = balances_.find(client);
+  return it == balances_.end() ? 0 : it->second;
+}
+
+// ---------------------------------------------------------------------------
+// Sending
+// ---------------------------------------------------------------------------
+
+msg::Sig Node::sign_msg_bytes(const std::vector<std::uint8_t>& body) const {
+  auto sig = keys::sign_as(id_, body);
+  if (byz_.sign) return keys::corrupt(std::move(sig));
+  return sig;
+}
+
+void Node::send(const std::string& to, msg::EnvelopePtr env) {
+  if (!alive_) return;
+  if (to == id_) return;
+  if (byz_.is_dark(to)) {
+    ++stats_.dark_drops;
+    return;
+  }
+  if (byz_.time && is_leader() && delay_.count() > 0) {
+    // The timing attack is a delayed-send event in this replica's own loop,
+    // not a sleeping thread: it is discarded together with the rest of the
+    // set's in-flight work when the epoch changes.
+    const int epoch = epoch_;
+    loop_.after(delay_, [this, to, env = std::move(env), epoch] {
+      if (epoch_ == epoch && alive_) tr_->send(to, env);
+    });
+    return;
+  }
+  tr_->send(to, std::move(env));
+}
+
+void Node::broadcast(const msg::EnvelopePtr& env) {
+  for (const auto& p : peers_) {
+    if (p == id_) continue;
+    send(p, env);
+  }
+}
+
+void Node::event(std::string line) {
+  if (verbose_) std::println("[{} v{}] {}", id_, view_, line);
+  if (static_cast<int>(events_.size()) < kMaxEvents) events_.push_back(std::move(line));
+}
+
+// ---------------------------------------------------------------------------
+// Delivery
+// ---------------------------------------------------------------------------
+
+void Node::handle(const msg::Envelope& env) {
+  if (!alive_) return;
+  switch (env.kind) {
+    case msg::Kind::kRequest: handle_request(env.request); break;
+    case msg::Kind::kReadRequest: handle_read_request(env.request); break;
+    case msg::Kind::kPrePrepare: handle_pre_prepare(env.pre_prepare); break;
+    case msg::Kind::kPrepare: handle_prepare(env.prepare); break;
+    case msg::Kind::kPrepareCert: handle_prepare_cert(env.prepare_cert); break;
+    case msg::Kind::kCommit: handle_commit(env.commit); break;
+    case msg::Kind::kCommitCert: handle_commit_cert(env.commit_cert); break;
+    case msg::Kind::kViewChange: handle_view_change(env.view_change); break;
+    case msg::Kind::kNewView: handle_new_view(env.new_view); break;
+    case msg::Kind::kReply:
+    case msg::Kind::kNone: break;
+  }
+}
+
+void Node::bad_sig(const char* what) {
+  ++stats_.invalid_sigs;
+  event(std::format("dropped {}: invalid signature", what));
+}
+
+// ---------------------------------------------------------------------------
+// Client requests
+// ---------------------------------------------------------------------------
+
+void Node::handle_request(const msg::RequestPtr& req) {
+  if (!req) return;
+  if (!keys::check(*req)) {
+    bad_sig("REQUEST");
+    return;
+  }
+  const std::string& d = req->digest;
+  // Exactly once: a request that has already been executed is never executed
+  // again; the stored reply is resent.
+  const auto done = applied_.find(d);
+  if (done != applied_.end()) {
+    send_reply(done->second, false);
+    return;
+  }
+  const auto ts = last_ts_.find(req->client);
+  if (ts != last_ts_.end() && req->timestamp < ts->second) return;
+  add_pending(req);
+  if (view_changing_) return;
+  if (is_leader()) {
+    leader_assign(req);
+    return;
+  }
+  // A backup simply forwards the request to the current leader.
+  auto env = std::make_shared<msg::Envelope>();
+  env->kind = msg::Kind::kRequest;
+  env->from = id_;
+  env->request = req;
+  send(msg::leader_of(view_), std::move(env));
+}
+
+void Node::handle_read_request(const msg::RequestPtr& req) {
+  if (!req || req->type != msg::ReqType::kRead) return;
+  if (!keys::check(*req)) {
+    bad_sig("READ-REQUEST");
+    return;
+  }
+  if (byz_.crash) {
+    // A crashed replica does not answer read-only requests.
+    event(std::format("crash attack: suppressed read-only reply to {}", req->client));
+    return;
+  }
+  ExecResult res;
+  res.client = req->client;
+  res.timestamp = req->timestamp;
+  res.result = "SUCCESS";
+  res.balance = balances_[req->sender];
+  send_reply(res, true);
+}
+
+void Node::send_reply(const ExecResult& res, bool read_only) {
+  auto r = std::make_shared<msg::Reply>();
+  r->view = view_;
+  r->timestamp = res.timestamp;
+  r->client = res.client;
+  r->from = id_;
+  r->result = res.result;
+  r->balance = res.balance;
+  r->read_only = read_only;
+  sign_into(*r);
+  auto env = std::make_shared<msg::Envelope>();
+  env->kind = msg::Kind::kReply;
+  env->from = id_;
+  env->reply = r;
+  send(msg::kClientEndpoint, std::move(env));
+}
+
+void Node::add_pending(const msg::RequestPtr& req) {
+  const std::string& d = req->digest;
+  if (applied_.count(d) != 0) return;
+  if (pending_.count(d) != 0) return;
+  pending_.emplace(d, req);
+  pending_order_.push_back(d);
+  arm_timer();
+}
+
+void Node::remove_pending(const std::string& digest) {
+  if (pending_.erase(digest) == 0) return;
+  const auto it = std::find(pending_order_.begin(), pending_order_.end(), digest);
+  if (it != pending_order_.end()) pending_order_.erase(it);
+  if (pending_.empty() && !view_changing_) stop_timer();
+}
+
+// ---------------------------------------------------------------------------
+// Pre-prepare
+// ---------------------------------------------------------------------------
+
+int Node::next_seq() { return ++seq_counter_; }
+
+msg::PrePreparePtr Node::make_pre_prepare(int view, int seq, const msg::RequestPtr& req) const {
+  auto pp = std::make_shared<msg::PrePrepare>();
+  pp->view = view;
+  pp->seq = seq;
+  pp->digest = req->digest;
+  pp->req = req;
+  pp->from = id_;
+  pp->sig = sign_msg_bytes(pp->sign_bytes());
+  return pp;
+}
+
+// leader_assign orders one request. Under the equivocation attack the leader
+// assigns two consecutive sequence numbers to the same request and sends them
+// to disjoint subsets of the backups.
+void Node::leader_assign(const msg::RequestPtr& req) {
+  const std::string& d = req->digest;
+  if (assigned_.count(d) != 0) return;
+  if (applied_.count(d) != 0) return;
+
+  if (!byz_.equiv.empty()) {
+    const int low_seq = next_seq();
+    const int high_seq = next_seq();
+    assigned_[d] = high_seq;
+    auto low = make_pre_prepare(view_, low_seq, req);
+    auto high = make_pre_prepare(view_, high_seq, req);
+    // The leader keeps both instances so it still collects prepares for
+    // whichever subset reaches a quorum.
+    adopt_own_pre_prepare(low);
+    adopt_own_pre_prepare(high);
+    for (const auto& p : peers_) {
+      if (p == id_) continue;
+      auto env = std::make_shared<msg::Envelope>();
+      env->kind = msg::Kind::kPrePrepare;
+      env->from = id_;
+      env->pre_prepare = byz_.is_equiv_target(p) ? low : high;
+      send(p, std::move(env));
+    }
+    stats_.pre_prepares_sent += 2;
+    std::string targets;
+    for (std::size_t k = 0; k < byz_.equiv.size(); ++k) {
+      if (k > 0) targets += " ";
+      targets += byz_.equiv[k];
+    }
+    event(std::format("equivocation attack: {} assigned seq {} to [{}] and seq {} to everyone else", req->str(),
+                      low_seq, targets, high_seq));
+    return;
+  }
+
+  const int seq = next_seq();
+  assigned_[d] = seq;
+  auto pp = make_pre_prepare(view_, seq, req);
+  adopt_own_pre_prepare(pp);
+  auto env = std::make_shared<msg::Envelope>();
+  env->kind = msg::Kind::kPrePrepare;
+  env->from = id_;
+  env->pre_prepare = pp;
+  broadcast(env);
+  ++stats_.pre_prepares_sent;
+  event(std::format("PRE-PREPARE seq={} digest={} req={}", seq, common::short_digest(pp->digest), req->str()));
+}
+
+// adopt_own_pre_prepare records the leader's own pre-prepare and counts the
+// leader's implicit prepare towards the certificate.
+void Node::adopt_own_pre_prepare(const msg::PrePreparePtr& pp) {
+  Instance* inst = instance_for(pp);
+  if (inst == nullptr) return;
+  if (inst->status < Status::kPP) inst->status = Status::kPP;
+  auto pr = std::make_shared<msg::Prepare>();
+  pr->view = pp->view;
+  pr->seq = pp->seq;
+  pr->digest = pp->digest;
+  pr->from = id_;
+  pr->sig = sign_msg_bytes(pr->sign_bytes());
+  inst->prepares[id_] = pr;
+  inst->sent_prepare = true;
+  check_prepare_cert(*inst);
+}
+
+// instance_for returns the log entry for pp, creating or re-basing it when the
+// pre-prepare belongs to a newer view.
+Instance* Node::instance_for(const msg::PrePreparePtr& pp) {
+  auto it = log_.find(pp->seq);
+  if (it == log_.end()) {
+    Instance inst;
+    inst.seq = pp->seq;
+    inst.view = pp->view;
+    inst.digest = pp->digest;
+    inst.req = pp->req;
+    inst.pre_prep = pp;
+    inst.status = Status::kPP;
+    return &log_.emplace(pp->seq, std::move(inst)).first->second;
+  }
+  Instance& inst = it->second;
+  if (pp->view > inst.view) {
+    // A new view re-proposes this slot. Keep the executed flag but start the
+    // vote collection over.
+    inst.view = pp->view;
+    inst.digest = pp->digest;
+    inst.req = pp->req;
+    inst.pre_prep = pp;
+    inst.prepares.clear();
+    inst.commits.clear();
+    inst.sent_prepare = false;
+    inst.sent_commit = false;
+    inst.cert_sent = false;
+    inst.ccert_sent = false;
+    if (inst.status != Status::kE) inst.status = Status::kPP;
+    return &inst;
+  }
+  if (pp->view == inst.view && pp->digest != inst.digest) {
+    ++stats_.rejected;
+    event(std::format("rejected PRE-PREPARE seq={}: view {} already holds digest {}", pp->seq, inst.view,
+                      common::short_digest(inst.digest)));
+    return nullptr;
+  }
+  return &inst;
+}
+
+bool Node::valid_pre_prepare(const msg::PrePrepare& pp) {
+  if (!pp.req) return false;
+  if (pp.from != msg::leader_of(pp.view)) {
+    ++stats_.rejected;
+    event(std::format("rejected PRE-PREPARE seq={}: {} is not the leader of view {}", pp.seq, pp.from, pp.view));
+    return false;
+  }
+  if (!keys::check(pp)) {
+    bad_sig("PRE-PREPARE");
+    return false;
+  }
+  if (pp.req->type != msg::ReqType::kNoOp) {
+    if (!keys::check(*pp.req)) {
+      bad_sig("PRE-PREPARE request");
+      return false;
+    }
+  }
+  if (pp.req->digest != pp.digest) {
+    ++stats_.rejected;
+    event(std::format("rejected PRE-PREPARE seq={}: digest mismatch", pp.seq));
+    return false;
+  }
+  return true;
+}
+
+void Node::handle_pre_prepare(const msg::PrePreparePtr& pp) {
+  if (!pp || !valid_pre_prepare(*pp)) return;
+  if (view_changing_ || pp->view != view_) return;
+  Instance* inst = instance_for(pp);
+  if (inst == nullptr) return;
+  if (pp->req->type != msg::ReqType::kNoOp) add_pending(pp->req);
+  event(std::format("PP seq={} digest={} req={}", pp->seq, common::short_digest(pp->digest), pp->req->str()));
+  send_prepare(*inst);
+}
+
+void Node::send_prepare(Instance& inst) {
+  if (inst.sent_prepare) return;
+  if (byz_.crash) {
+    // A crashed replica logs the pre-prepare but never votes.
+    event(std::format("crash attack: withheld PREPARE for seq={}", inst.seq));
+    return;
+  }
+  auto pr = std::make_shared<msg::Prepare>();
+  pr->view = inst.view;
+  pr->seq = inst.seq;
+  pr->digest = inst.digest;
+  pr->from = id_;
+  sign_into(*pr);
+  inst.sent_prepare = true;
+  auto env = std::make_shared<msg::Envelope>();
+  env->kind = msg::Kind::kPrepare;
+  env->from = id_;
+  env->prepare = pr;
+  send(msg::leader_of(inst.view), std::move(env));
+}
+
+// ---------------------------------------------------------------------------
+// Prepare and the prepare certificate
+// ---------------------------------------------------------------------------
+
+void Node::handle_prepare(const msg::PreparePtr& pr) {
+  if (!pr) return;
+  if (!keys::check(*pr)) {
+    bad_sig("PREPARE");
+    return;
+  }
+  if (view_changing_ || pr->view != view_ || !is_leader()) return;
+  auto it = log_.find(pr->seq);
+  if (it == log_.end() || it->second.view != pr->view || it->second.digest != pr->digest) {
+    ++stats_.rejected;
+    return;
+  }
+  it->second.prepares[pr->from] = pr;
+  check_prepare_cert(it->second);
+}
+
+namespace {
+
+template <class T>
+std::vector<std::shared_ptr<const T>> first_quorum(const std::map<std::string, std::shared_ptr<const T>>& m) {
+  std::vector<std::shared_ptr<const T>> out;
+  out.reserve(static_cast<std::size_t>(msg::kQuorum));
+  for (const auto& [id, v] : m) {
+    out.push_back(v);
+    if (static_cast<int>(out.size()) == msg::kQuorum) break;
+  }
+  return out;
+}
+
+}  // namespace
+
+void Node::check_prepare_cert(Instance& inst) {
+  if (!is_leader() || inst.cert_sent || inst.view != view_) return;
+  if (static_cast<int>(inst.prepares.size()) < msg::kQuorum) return;
+  if (byz_.crash) {
+    // The crashed leader meets the requirement but never announces it and never
+    // becomes prepared itself.
+    if (!inst.crash_noted) {
+      inst.crash_noted = true;
+      event(std::format("crash attack: withheld PREPARE-CERTIFICATE for seq={} ({} prepares logged)", inst.seq,
+                        inst.prepares.size()));
+    }
+    return;
+  }
+  auto prepares = first_quorum(inst.prepares);
+  auto cert = std::make_shared<msg::PrepareCert>();
+  cert->view = inst.view;
+  cert->seq = inst.seq;
+  cert->digest = inst.digest;
+  cert->pre_prep = inst.pre_prep;
+  cert->prepares = prepares;
+  cert->from = id_;
+  sign_into(*cert);
+  inst.cert_sent = true;
+  auto env = std::make_shared<msg::Envelope>();
+  env->kind = msg::Kind::kPrepareCert;
+  env->from = id_;
+  env->prepare_cert = cert;
+  broadcast(env);
+  apply_prepared(inst, std::move(prepares));
+}
+
+// apply_prepared moves the instance to prepared and votes commit.
+void Node::apply_prepared(Instance& inst, std::vector<msg::PreparePtr> proof) {
+  if (byz_.crash) {
+    event(std::format("crash attack: did not become prepared for seq={}", inst.seq));
+    return;
+  }
+  inst.proof = std::move(proof);
+  if (inst.status < Status::kP) inst.status = Status::kP;
+  if (inst.sent_commit) return;
+  auto cm = std::make_shared<msg::Commit>();
+  cm->view = inst.view;
+  cm->seq = inst.seq;
+  cm->digest = inst.digest;
+  cm->from = id_;
+  sign_into(*cm);
+  inst.sent_commit = true;
+  auto env = std::make_shared<msg::Envelope>();
+  env->kind = msg::Kind::kCommit;
+  env->from = id_;
+  env->commit = cm;
+  send(msg::leader_of(inst.view), std::move(env));
+  // The collector counts its own commit locally.
+  if (is_leader()) {
+    inst.commits[id_] = cm;
+    check_commit_cert(inst);
+  }
+}
+
+void Node::handle_prepare_cert(const msg::PrepareCertPtr& cert) {
+  if (!cert) return;
+  if (cert->from != msg::leader_of(cert->view)) {
+    ++stats_.rejected;
+    return;
+  }
+  if (!keys::check(*cert)) {
+    bad_sig("PREPARE-CERT");
+    return;
+  }
+  if (view_changing_ || cert->view != view_) return;
+  if (!valid_prepare_proof(cert->view, cert->seq, cert->digest, cert->prepares)) return;
+
+  auto it = log_.find(cert->seq);
+  Instance* inst = nullptr;
+  if (it != log_.end() && it->second.view == cert->view && it->second.digest == cert->digest) {
+    inst = &it->second;
+  } else {
+    // The replica missed the pre-prepare; adopt it from the certificate.
+    if (!cert->pre_prep || !valid_pre_prepare(*cert->pre_prep) || cert->pre_prep->digest != cert->digest) {
+      ++stats_.rejected;
+      return;
+    }
+    inst = instance_for(cert->pre_prep);
+    if (inst == nullptr) return;
+    if (cert->pre_prep->req->type != msg::ReqType::kNoOp) add_pending(cert->pre_prep->req);
+    event(std::format("adopted PRE-PREPARE seq={} from certificate", cert->seq));
+    send_prepare(*inst);
+  }
+  apply_prepared(*inst, cert->prepares);
+}
+
+// valid_prepare_proof checks that the prepares form a genuine quorum.
+bool Node::valid_prepare_proof(int view, int seq, const std::string& digest,
+                               const std::vector<msg::PreparePtr>& prepares) {
+  if (static_cast<int>(prepares.size()) < msg::kQuorum) {
+    ++stats_.rejected;
+    event(std::format("rejected certificate seq={}: only {} prepares", seq, prepares.size()));
+    return false;
+  }
+  std::set<std::string> seen;
+  for (const auto& pr : prepares) {
+    if (!pr || pr->view != view || pr->seq != seq || pr->digest != digest) {
+      ++stats_.rejected;
+      return false;
+    }
+    if (seen.count(pr->from) != 0) {
+      ++stats_.rejected;
+      return false;
+    }
+    if (!keys::check(*pr)) {
+      bad_sig("PREPARE inside certificate");
+      return false;
+    }
+    seen.insert(pr->from);
+  }
+  return true;
+}
+
+// ---------------------------------------------------------------------------
+// Commit and the commit certificate
+// ---------------------------------------------------------------------------
+
+void Node::handle_commit(const msg::CommitPtr& cm) {
+  if (!cm) return;
+  if (!keys::check(*cm)) {
+    bad_sig("COMMIT");
+    return;
+  }
+  if (view_changing_ || cm->view != view_ || !is_leader()) return;
+  auto it = log_.find(cm->seq);
+  if (it == log_.end() || it->second.view != cm->view || it->second.digest != cm->digest) {
+    ++stats_.rejected;
+    return;
+  }
+  it->second.commits[cm->from] = cm;
+  check_commit_cert(it->second);
+}
+
+void Node::check_commit_cert(Instance& inst) {
+  if (!is_leader() || inst.ccert_sent || inst.view != view_ || byz_.crash) return;
+  if (static_cast<int>(inst.commits.size()) < msg::kQuorum) return;
+  auto cert = std::make_shared<msg::CommitCert>();
+  cert->view = inst.view;
+  cert->seq = inst.seq;
+  cert->digest = inst.digest;
+  cert->commits = first_quorum(inst.commits);
+  cert->from = id_;
+  sign_into(*cert);
+  inst.ccert_sent = true;
+  auto env = std::make_shared<msg::Envelope>();
+  env->kind = msg::Kind::kCommitCert;
+  env->from = id_;
+  env->commit_cert = cert;
+  broadcast(env);
+  apply_committed(inst);
+}
+
+void Node::handle_commit_cert(const msg::CommitCertPtr& cert) {
+  if (!cert) return;
+  if (cert->from != msg::leader_of(cert->view)) {
+    ++stats_.rejected;
+    return;
+  }
+  if (!keys::check(*cert)) {
+    bad_sig("COMMIT-CERT");
+    return;
+  }
+  if (view_changing_ || cert->view != view_) return;
+  if (static_cast<int>(cert->commits.size()) < msg::kQuorum) {
+    ++stats_.rejected;
+    return;
+  }
+  std::set<std::string> seen;
+  for (const auto& cm : cert->commits) {
+    if (!cm || cm->view != cert->view || cm->seq != cert->seq || cm->digest != cert->digest ||
+        seen.count(cm->from) != 0) {
+      ++stats_.rejected;
+      return;
+    }
+    if (!keys::check(*cm)) {
+      bad_sig("COMMIT inside certificate");
+      return;
+    }
+    seen.insert(cm->from);
+  }
+  auto it = log_.find(cert->seq);
+  if (it == log_.end() || it->second.view != cert->view || it->second.digest != cert->digest) {
+    ++stats_.rejected;
+    return;
+  }
+  apply_committed(it->second);
+}
+
+void Node::apply_committed(Instance& inst) {
+  if (byz_.crash) return;
+  if (inst.status < Status::kC) inst.status = Status::kC;
+  try_execute();
+}
+
+// ---------------------------------------------------------------------------
+// Execution
+// ---------------------------------------------------------------------------
+
+void Node::try_execute() {
+  for (;;) {
+    auto it = log_.find(last_exec_ + 1);
+    if (it == log_.end() || it->second.status < Status::kC) return;
+    ++last_exec_;
+    execute(it->second);
+  }
+}
+
+void Node::execute(Instance& inst) {
+  inst.status = Status::kE;
+  const msg::RequestPtr req = inst.req;
+  if (!req || req->type == msg::ReqType::kNoOp) {
+    event(std::format("executed seq={} no-op", inst.seq));
+    return;
+  }
+  const std::string d = inst.digest;
+  const auto done = applied_.find(d);
+  if (done != applied_.end()) {
+    // Exactly once: the same request landed at a second sequence number.
+    event(std::format("seq={} is a duplicate of an executed request; not re-executed", inst.seq));
+    const ExecResult res = done->second;
+    remove_pending(d);
+    send_reply(res, false);
+    return;
+  }
+  const auto ts = last_ts_.find(req->client);
+  if (ts != last_ts_.end() && req->timestamp < ts->second) {
+    event(std::format("seq={} carries a stale timestamp for {}; not executed", inst.seq, req->client));
+    return;
+  }
+  ExecResult res;
+  res.client = req->client;
+  res.timestamp = req->timestamp;
+  switch (req->type) {
+    case msg::ReqType::kTransfer:
+      if (balances_[req->sender] >= req->amount && req->amount >= 0) {
+        balances_[req->sender] -= req->amount;
+        balances_[req->receiver] += req->amount;
+        res.result = "SUCCESS";
+      } else {
+        res.result = "FAILED (insufficient balance)";
+      }
+      res.balance = balances_[req->sender];
+      break;
+    case msg::ReqType::kRead:
+      res.result = "SUCCESS";
+      res.balance = balances_[req->sender];
+      break;
+    case msg::ReqType::kNoOp: break;
+  }
+  applied_[d] = res;
+  last_ts_[req->client] = req->timestamp;
+  ++stats_.executed;
+  event(std::format("executed seq={} {} -> {} balance({})={}", inst.seq, req->str(), res.result, req->sender,
+                    res.balance));
+  remove_pending(d);
+  send_reply(res, false);
+}
+
+// ---------------------------------------------------------------------------
+// View change
+// ---------------------------------------------------------------------------
+
+void Node::arm_timer() {
+  if (timer_armed_ || byz_.crash || !alive_) return;
+  if (pending_.empty() && !view_changing_) return;
+  ++timer_gen_;
+  const int gen = timer_gen_;
+  const int epoch = epoch_;
+  const int shift = std::min(consecutive_, 3);
+  auto d = std::chrono::milliseconds(base_to_.count() << shift);
+  if (d > kMaxTimeout) d = kMaxTimeout;
+  timer_armed_ = true;
+  timer_id_ = loop_.after(d, [this, epoch, gen] { on_timeout(epoch, gen); });
+}
+
+void Node::stop_timer() {
+  if (timer_armed_) {
+    loop_.cancel(timer_id_);
+    timer_armed_ = false;
+  }
+  ++timer_gen_;
+}
+
+void Node::on_timeout(int epoch, int gen) {
+  if (epoch_ != epoch || timer_gen_ != gen || !alive_) return;
+  timer_armed_ = false;
+  int target = view_ + 1;
+  if (view_changing_ && vc_target_ >= target) target = vc_target_ + 1;
+  if (pending_.empty() && !view_changing_) return;
+  event(std::format("timer expired with {} pending request(s); moving towards view {}", pending_.size(), target));
+  begin_view_change(target);
+}
+
+// prepared_set collects the P set carried by a view-change message.
+std::vector<msg::Prepared> Node::prepared_set() const {
+  std::vector<msg::Prepared> out;
+  for (const auto& [s, inst] : log_) {
+    if (inst.status < Status::kP || static_cast<int>(inst.proof.size()) < msg::kQuorum || !inst.pre_prep) continue;
+    msg::Prepared p;
+    p.seq = inst.seq;
+    p.view = inst.view;
+    p.digest = inst.digest;
+    p.pre_prep = inst.pre_prep;
+    p.prepares = inst.proof;
+    out.push_back(std::move(p));
+  }
+  return out;
+}
+
+void Node::begin_view_change(int target) {
+  if (byz_.crash) {
+    // A crashed replica does nothing that would advance the protocol.
+    return;
+  }
+  if (target <= view_ || target <= vc_target_) return;
+  vc_target_ = target;
+  view_changing_ = true;
+  ++consecutive_;
+  vc_rounds_.push_back(target);
+  auto vc = std::make_shared<msg::ViewChange>();
+  vc->new_view = target;
+  vc->min_s = 0;
+  vc->p = prepared_set();
+  vc->from = id_;
+  sign_into(*vc);
+  ++stats_.view_changes_sent;
+  event(std::format("VIEW-CHANGE to view {} with {} prepared certificate(s)", target, vc->p.size()));
+  auto env = std::make_shared<msg::Envelope>();
+  env->kind = msg::Kind::kViewChange;
+  env->from = id_;
+  env->view_change = vc;
+  broadcast(env);
+  record_view_change(vc);
+  stop_timer();
+  arm_timer();
+  maybe_send_new_view(target);
+}
+
+void Node::record_view_change(const msg::ViewChangePtr& vc) { vc_msgs_[vc->new_view][vc->from] = vc; }
+
+bool Node::valid_view_change(const msg::ViewChange& vc) {
+  if (!keys::check(vc)) {
+    bad_sig("VIEW-CHANGE");
+    return false;
+  }
+  for (const auto& p : vc.p) {
+    if (!p.pre_prep) {
+      ++stats_.rejected;
+      return false;
+    }
+    if (p.pre_prep->seq != p.seq || p.pre_prep->digest != p.digest || p.pre_prep->view != p.view) {
+      ++stats_.rejected;
+      return false;
+    }
+    if (!valid_pre_prepare(*p.pre_prep)) return false;
+    if (!valid_prepare_proof(p.view, p.seq, p.digest, p.prepares)) return false;
+  }
+  return true;
+}
+
+void Node::handle_view_change(const msg::ViewChangePtr& vc) {
+  if (!vc || !valid_view_change(*vc)) return;
+  if (vc->new_view <= view_) return;
+  record_view_change(vc);
+  event(std::format("received VIEW-CHANGE for view {} from {}", vc->new_view, vc->from));
+
+  // PBFT liveness rule: on f+1 view-change messages for views above our own,
+  // join the smallest of them even if our own timer has not expired.
+  if (!byz_.crash) {
+    int best = 0;
+    for (const auto& [v, m] : vc_msgs_) {
+      if (v <= view_ || v <= vc_target_) continue;
+      if (static_cast<int>(m.size()) >= msg::kWeakQuorum && (best == 0 || v < best)) best = v;
+    }
+    if (best != 0) {
+      event(std::format("f+1 view-change messages seen for view {}; joining", best));
+      begin_view_change(best);
+    }
+  }
+  maybe_send_new_view(vc->new_view);
+}
+
+void Node::maybe_send_new_view(int view) {
+  if (msg::leader_of(view) != id_ || new_view_sent_[view] || view <= view_) return;
+  auto& msgs = vc_msgs_[view];
+  if (static_cast<int>(msgs.size()) < msg::kQuorum) return;
+  if (byz_.crash) {
+    event(std::format("crash attack: withheld NEW-VIEW for view {} ({} view-change messages logged)", view,
+                      msgs.size()));
+    new_view_sent_[view] = true;
+    return;
+  }
+  std::vector<std::string> froms;
+  froms.reserve(msgs.size());
+  for (const auto& [from, vc] : msgs) froms.push_back(from);
+  if (static_cast<int>(froms.size()) > msg::kQuorum) froms.resize(static_cast<std::size_t>(msg::kQuorum));
+  // Always include our own view-change message if we have one.
+  if (msgs.count(id_) != 0 && std::find(froms.begin(), froms.end(), id_) == froms.end()) froms.back() = id_;
+
+  std::vector<msg::ViewChangePtr> v;
+  v.reserve(froms.size());
+  for (const auto& f : froms) v.push_back(msgs[f]);
+
+  auto signer = [this](const std::vector<std::uint8_t>& body) { return sign_msg_bytes(body); };
+  auto o = build_o(view, v, id_, signer);
+  auto nv = std::make_shared<msg::NewView>();
+  nv->view = view;
+  nv->v = v;
+  nv->o = o;
+  nv->from = id_;
+  sign_into(*nv);
+  new_view_sent_[view] = true;
+  ++stats_.new_views_sent;
+  event(std::format("NEW-VIEW {} with {} view-change message(s) and {} pre-prepare(s)", view, v.size(), o.size()));
+  auto env = std::make_shared<msg::Envelope>();
+  env->kind = msg::Kind::kNewView;
+  env->from = id_;
+  env->new_view = nv;
+  broadcast(env);
+  enter_new_view(nv);
+}
+
+// build_o reconstructs the O set of a new-view message: for every sequence
+// number from 1 to the highest prepared one, the request from the P-set entry
+// with the highest view, or a no-op when nothing was prepared there.
+std::vector<msg::PrePreparePtr> Node::build_o(int view, const std::vector<msg::ViewChangePtr>& v,
+                                              const std::string& from, const Signer& sign) {
+  std::map<int, const msg::Prepared*> best;
+  int max_s = 0;
+  for (const auto& vc : v) {
+    if (!vc) continue;
+    for (const auto& p : vc->p) {
+      if (p.seq > max_s) max_s = p.seq;
+      const auto it = best.find(p.seq);
+      if (it == best.end() || p.view > it->second->view) best[p.seq] = &p;
+    }
+  }
+  std::vector<msg::PrePreparePtr> o;
+  o.reserve(static_cast<std::size_t>(std::max(max_s, 0)));
+  for (int s = 1; s <= max_s; ++s) {
+    auto pp = std::make_shared<msg::PrePrepare>();
+    pp->view = view;
+    pp->seq = s;
+    pp->from = from;
+    const auto it = best.find(s);
+    if (it != best.end()) {
+      pp->digest = it->second->digest;
+      pp->req = it->second->pre_prep->req;
+    } else {
+      auto noop = msg::no_op_request();
+      pp->digest = noop->digest;
+      pp->req = noop;
+    }
+    if (sign) pp->sig = sign(pp->sign_bytes());
+    o.push_back(std::move(pp));
+  }
+  return o;
+}
+
+void Node::handle_new_view(const msg::NewViewPtr& nv) {
+  if (!nv) return;
+  if (nv->from != msg::leader_of(nv->view)) {
+    ++stats_.rejected;
+    return;
+  }
+  if (!keys::check(*nv)) {
+    bad_sig("NEW-VIEW");
+    return;
+  }
+  if (nv->view <= view_) return;
+  if (static_cast<int>(nv->v.size()) < msg::kQuorum) {
+    ++stats_.rejected;
+    event(std::format("rejected NEW-VIEW {}: only {} view-change messages", nv->view, nv->v.size()));
+    return;
+  }
+  std::set<std::string> seen;
+  for (const auto& vc : nv->v) {
+    if (!vc || vc->new_view != nv->view || seen.count(vc->from) != 0) {
+      ++stats_.rejected;
+      return;
+    }
+    if (!valid_view_change(*vc)) return;
+    seen.insert(vc->from);
+  }
+  // Re-derive O and compare it with the one the new leader proposed.
+  const auto want = build_o(nv->view, nv->v, nv->from, nullptr);
+  if (want.size() != nv->o.size()) {
+    ++stats_.rejected;
+    event(std::format("rejected NEW-VIEW {}: O has {} entries, expected {}", nv->view, nv->o.size(), want.size()));
+    return;
+  }
+  for (std::size_t i = 0; i < want.size(); ++i) {
+    if (!nv->o[i] || want[i]->seq != nv->o[i]->seq || want[i]->digest != nv->o[i]->digest) {
+      ++stats_.rejected;
+      event(std::format("rejected NEW-VIEW {}: O entry {} does not match", nv->view, i));
+      return;
+    }
+    if (!valid_pre_prepare(*nv->o[i])) return;
+  }
+  enter_new_view(nv);
+}
+
+void Node::enter_new_view(const msg::NewViewPtr& nv) {
+  view_ = nv->view;
+  view_changing_ = false;
+  vc_target_ = 0;
+  assigned_.clear();
+  new_views_.push_back(nv);
+  consecutive_ = 0;
+  int max_s = 0;
+  for (const auto& pp : nv->o)
+    if (pp->seq > max_s) max_s = pp->seq;
+  if (max_s > seq_counter_) seq_counter_ = max_s;
+  event(std::format("entered view {} (leader {}), replaying {} pre-prepare(s)", nv->view, nv->from, nv->o.size()));
+
+  std::set<std::string> in_o;
+  for (const auto& pp : nv->o) {
+    in_o.insert(pp->digest);
+    Instance* inst = instance_for(pp);
+    if (inst == nullptr) continue;
+    if (pp->req && pp->req->type != msg::ReqType::kNoOp) add_pending(pp->req);
+    if (id_ == nv->from) {
+      adopt_own_pre_prepare(pp);
+    } else {
+      send_prepare(*inst);
+    }
+  }
+  if (id_ == nv->from) {
+    // The new leader orders whatever it already knows about and that the O set
+    // did not cover.
+    const std::vector<std::string> order = pending_order_;
+    for (const auto& d : order) {
+      if (in_o.count(d) != 0) continue;
+      const auto it = pending_.find(d);
+      if (it != pending_.end()) leader_assign(it->second);
+    }
+  } else {
+    // Help the new leader: forward the requests we are still waiting for.
+    const std::vector<std::string> order = pending_order_;
+    for (const auto& d : order) {
+      if (in_o.count(d) != 0) continue;
+      const auto it = pending_.find(d);
+      if (it == pending_.end()) continue;
+      auto env = std::make_shared<msg::Envelope>();
+      env->kind = msg::Kind::kRequest;
+      env->from = id_;
+      env->request = it->second;
+      send(nv->from, std::move(env));
+    }
+  }
+  try_execute();
+  stop_timer();
+  arm_timer();
+}
+
+}  // namespace node
