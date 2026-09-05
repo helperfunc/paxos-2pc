@@ -58,6 +58,45 @@ func (s *system) staleDrops(t *testing.T, node string) int {
 	return n
 }
 
+// flushBaseStaleDrops reports the stale counter of a replica just after a
+// flush, which is the value the next release has to be measured against.
+//
+// The counter does not have to be zero there, and under load it often is not.
+// Flush resets the nine replicas in parallel, so they adopt the new epoch at
+// nine slightly different instants, and a heartbeat or an ACCEPT that a peer
+// sent just before its own reset reaches an already-flushed replica after it.
+// Dropping those is precisely what the epoch is for, so they are counted like
+// any other message of the previous set.
+//
+// The reading is exact all the same.  Every send happens under the sender's
+// state lock, and so does its own reset, so a message of the old epoch is
+// queued on this replica's delivery goroutine strictly before its sender
+// acknowledges the flush -- hence before Flush returns.  The delivery
+// goroutine is single and its queue is FIFO, so the status request this makes
+// is served after every one of them: whatever they add is already in the
+// number it returns.
+func (s *system) flushBaseStaleDrops(t *testing.T, node string) int {
+	t.Helper()
+	return s.staleDrops(t, node)
+}
+
+// waitStaleDrops polls the stale counter of a replica until it reaches want,
+// and returns the value it ended on -- want when it got there, whatever the
+// counter held at the deadline otherwise.  Reaching want is proof that the
+// replica has finished handling the message that pushed it there: the counter
+// is raised under the same lock that serves the status request.
+func (s *system) waitStaleDrops(t *testing.T, node string, want int, timeout time.Duration) int {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		got := s.staleDrops(t, node)
+		if got >= want || time.Now().After(deadline) {
+			return got
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 // TestAStale2PCPrepareIsNotReplayedIntoTheNextSet is the regression test for
 // the flush race.  A cross-shard transfer of set 1 has its 2PC PREPARE held
 // back, so the coordinator times out and aborts and the set ends with every
@@ -88,6 +127,9 @@ func TestAStale2PCPrepareIsNotReplayedIntoTheNextSet(t *testing.T) {
 	if len(held) == 0 {
 		t.Fatalf("no 2PC PREPARE was held back\n%s", s.out.String())
 	}
+	// Set 1 is over once the coordinator's abort round has undone everything
+	// it did and released every lock, so nothing of it is still moving when
+	// the flush below opens set 2.
 	s.waitLocksReleased(t, 4*time.Second)
 	s.wantBalance(t, 1001, 10, "n1", "n2", "n3")
 	s.wantBalance(t, 3001, 10, "n4", "n5", "n6")
@@ -96,26 +138,31 @@ func TestAStale2PCPrepareIsNotReplayedIntoTheNextSet(t *testing.T) {
 	if err := s.Driver.Flush(s.everyNodeLive()); err != nil {
 		t.Fatal(err)
 	}
+	base := s.flushBaseStaleDrops(t, "n4")
+
 	// The message of set 1 finally reaches the participant cluster.
 	s.Net.Deliver("n4", held[0])
-	// Long enough for c2 to elect a leader and run a prepare round on it.
-	time.Sleep(500 * time.Millisecond)
-
-	if got := s.staleDrops(t, "n4"); got != 1 {
-		t.Errorf("n4 counted %d stale message(s), want 1\n%s", got, s.out.String())
+	// The counter rises the moment n4 has handled the message, so there is
+	// nothing to sleep for.  The timeout only bounds the failing case, and it
+	// leaves c2 far more than the time it would need to elect a leader and run
+	// a prepare round if the drop rule were gone -- which is what the balance
+	// and lock assertions below would then catch.
+	if got := s.waitStaleDrops(t, "n4", base+1, 3*time.Second); got != base+1 {
+		t.Errorf("n4 counted %d stale message(s) after the release, want %d\n%s",
+			got, base+1, s.out.String())
 	}
 	s.wantBalance(t, 3001, 10, "n4", "n5", "n6")
-	if held := s.heldLocks(); len(held) != 0 {
-		t.Errorf("a message of the previous set left locks held: %v\n%s", held, s.out.String())
+	if locks := s.heldLocks(); len(locks) != 0 {
+		t.Errorf("a message of the previous set left locks held: %v\n%s", locks, s.out.String())
 	}
 	s.checkInvariants(t)
 }
 
 // TestAStalePaxosCommitIsNotReplayedIntoTheNextSet is the intra-cluster half
 // of the same race: the leader's COMMIT for the prepare entry of a cross-shard
-// transfer is held back from one follower, which catches up through SYNC and
-// so ends set 1 in step with its peers.  The withheld COMMIT is delivered
-// after the flush.
+// transfer is held back from one follower, so that follower ends set 1 with
+// the entry accepted but not executed, one behind its peers.  The withheld
+// COMMIT is delivered after the flush.
 //
 // Without the epoch the follower executes a set-1 entry in set 2: it debits
 // the sender and locks the record, all by itself.  It is then the replica of
@@ -137,25 +184,39 @@ func TestAStalePaxosCommitIsNotReplayedIntoTheNextSet(t *testing.T) {
 	}
 	s.Net.SetFilter(nil)
 	held := h.messages()
-	if len(held) == 0 {
-		t.Fatalf("no COMMIT for a prepare entry was held back\n%s", s.out.String())
+	if len(held) != 1 {
+		t.Fatalf("%d COMMIT(s) for a prepare entry were held back, want 1\n%s",
+			len(held), s.out.String())
 	}
-	// n3 misses the message but catches up on its own, as it always does.
-	s.wantBalance(t, 1001, 9, "n1", "n2")
+	// Set 1 has to be finished before the flush, or its tail would race with
+	// the assertions of set 2.  It is finished when the transfer's two-phase
+	// commit has been applied on both sides and every lock it took is gone.
+	s.waitBalance(t, 1001, 9, 4*time.Second, "n1", "n2")
+	s.waitBalance(t, 3001, 11, 4*time.Second, "n4", "n5", "n6")
+	s.waitLocksReleased(t, 4*time.Second)
+	// n3 accepted the prepare entry but was never told that it committed, so
+	// it did not execute it and still shows the balance the set started with.
+	// That is what makes the withheld COMMIT dangerous: it is the one message
+	// that would move money on n3 if it were replayed.
+	s.wantBalance(t, 1001, 10, "n3")
 
 	// --- set 2 --------------------------------------------------------------
 	if err := s.Driver.Flush(s.everyNodeLive()); err != nil {
 		t.Fatal(err)
 	}
-	s.Net.Deliver("n3", held[0])
-	time.Sleep(300 * time.Millisecond)
+	base := s.flushBaseStaleDrops(t, "n3")
 
-	if got := s.staleDrops(t, "n3"); got != 1 {
-		t.Errorf("n3 counted %d stale message(s), want 1\n%s", got, s.out.String())
+	// The message of set 1 finally reaches n3.
+	s.Net.Deliver("n3", held[0])
+	if got := s.waitStaleDrops(t, "n3", base+1, 3*time.Second); got != base+1 {
+		t.Errorf("n3 counted %d stale message(s) after the release, want %d\n%s",
+			got, base+1, s.out.String())
 	}
+	// n3 dropped it, so 1001 is still the flushed balance on every replica of
+	// c1 -- n3 included, which is the replica that would have debited it.
 	s.wantBalance(t, 1001, 10, "n1", "n2", "n3")
-	if held := s.heldLocks(); len(held) != 0 {
-		t.Errorf("a message of the previous set left locks held: %v\n%s", held, s.out.String())
+	if locks := s.heldLocks(); len(locks) != 0 {
+		t.Errorf("a message of the previous set left locks held: %v\n%s", locks, s.out.String())
 	}
 	s.checkInvariants(t)
 }

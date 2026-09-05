@@ -93,6 +93,28 @@ func (s *system) wantBalance(t *testing.T, item int, want int64, nodes ...string
 	}
 }
 
+// waitBalance waits for an item to reach want on every named replica.  A
+// replica applies an entry when its COMMIT arrives, which is after the leader
+// has answered the client, so a test that has just been told a transfer
+// succeeded has to wait for the followers instead of assuming they are there.
+func (s *system) waitBalance(t *testing.T, item int, want int64, timeout time.Duration, nodes ...string) {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for _, n := range nodes {
+		for {
+			got, ok := s.Balance(n, item)
+			if ok && got == want {
+				break
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("%s: item %d = %d after %v, want %d\n%s",
+					n, item, got, timeout, want, s.out.String())
+			}
+			time.Sleep(20 * time.Millisecond)
+		}
+	}
+}
+
 func (s *system) checkInvariants(t *testing.T) {
 	t.Helper()
 	if !s.Driver.Verify() {
