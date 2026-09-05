@@ -20,22 +20,38 @@ func newLiveNode(t *testing.T, id string) (*Node, *transport.Network) {
 	return n, net
 }
 
+// The helpers come in pairs: the plain form builds a message of epoch 0, which
+// is the epoch a replica flushed without one ends up in, and the "In" form
+// builds a message of a named epoch so that a test can mix two sets.
 func transferRequest(client, from, to string, amount int, ts int64) *msg.Request {
-	r := &msg.Request{Client: client, Type: msg.OpTransfer, Sender: from, Receiver: to, Amount: amount, Timestamp: ts}
+	return transferRequestIn(0, client, from, to, amount, ts)
+}
+
+func transferRequestIn(epoch int, client, from, to string, amount int, ts int64) *msg.Request {
+	r := &msg.Request{Epoch: epoch, Client: client, Type: msg.OpTransfer,
+		Sender: from, Receiver: to, Amount: amount, Timestamp: ts}
 	r.Sig = keys.Sign(r)
 	return r
 }
 
 func prePrepare(leader string, view, seq int, req *msg.Request) *msg.PrePrepare {
-	pp := &msg.PrePrepare{View: view, Seq: seq, Digest: req.Digest(), Req: req, From: leader}
+	return prePrepareIn(req.Epoch, leader, view, seq, req)
+}
+
+func prePrepareIn(epoch int, leader string, view, seq int, req *msg.Request) *msg.PrePrepare {
+	pp := &msg.PrePrepare{Epoch: epoch, View: view, Seq: seq, Digest: req.Digest(), Req: req, From: leader}
 	pp.Sig = keys.SignAs(leader, pp)
 	return pp
 }
 
 func prepares(view, seq int, digest string, from ...string) []*msg.Prepare {
+	return preparesIn(0, view, seq, digest, from...)
+}
+
+func preparesIn(epoch, view, seq int, digest string, from ...string) []*msg.Prepare {
 	var out []*msg.Prepare
 	for _, f := range from {
-		p := &msg.Prepare{View: view, Seq: seq, Digest: digest, From: f}
+		p := &msg.Prepare{Epoch: epoch, View: view, Seq: seq, Digest: digest, From: f}
 		p.Sig = keys.SignAs(f, p)
 		out = append(out, p)
 	}
@@ -44,21 +60,25 @@ func prepares(view, seq int, digest string, from ...string) []*msg.Prepare {
 
 func prepareCert(leader string, pp *msg.PrePrepare, from ...string) *msg.PrepareCert {
 	c := &msg.PrepareCert{
-		View: pp.View, Seq: pp.Seq, Digest: pp.Digest, PrePrep: pp,
-		Prepares: prepares(pp.View, pp.Seq, pp.Digest, from...), From: leader,
+		Epoch: pp.Epoch, View: pp.View, Seq: pp.Seq, Digest: pp.Digest, PrePrep: pp,
+		Prepares: preparesIn(pp.Epoch, pp.View, pp.Seq, pp.Digest, from...), From: leader,
 	}
 	c.Sig = keys.SignAs(leader, c)
 	return c
 }
 
 func commitCert(leader string, view, seq int, digest string, from ...string) *msg.CommitCert {
+	return commitCertIn(0, leader, view, seq, digest, from...)
+}
+
+func commitCertIn(epoch int, leader string, view, seq int, digest string, from ...string) *msg.CommitCert {
 	var cs []*msg.Commit
 	for _, f := range from {
-		c := &msg.Commit{View: view, Seq: seq, Digest: digest, From: f}
+		c := &msg.Commit{Epoch: epoch, View: view, Seq: seq, Digest: digest, From: f}
 		c.Sig = keys.SignAs(f, c)
 		cs = append(cs, c)
 	}
-	cc := &msg.CommitCert{View: view, Seq: seq, Digest: digest, Commits: cs, From: leader}
+	cc := &msg.CommitCert{Epoch: epoch, View: view, Seq: seq, Digest: digest, Commits: cs, From: leader}
 	cc.Sig = keys.SignAs(leader, cc)
 	return cc
 }
@@ -259,7 +279,7 @@ func TestBuildOFillsGapsAndPrefersTheHighestView(t *testing.T) {
 		{Seq: 3, View: 2, Digest: reqC.Digest(), PrePrep: prePrepare("n2", 2, 3, reqC),
 			Prepares: prepares(2, 3, reqC.Digest(), quorumIDs()...)},
 	}}
-	O := buildO(3, []*msg.ViewChange{vc1, vc2}, "n3", func(m msg.Signable) []byte { return keys.SignAs("n3", m) })
+	O := buildO(0, 3, []*msg.ViewChange{vc1, vc2}, "n3", func(m msg.Signable) []byte { return keys.SignAs("n3", m) })
 
 	if len(O) != 3 {
 		t.Fatalf("O has %d entries, want 3 (1 to max-s)", len(O))

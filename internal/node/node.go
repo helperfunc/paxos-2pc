@@ -92,7 +92,13 @@ type Node struct {
 	byz       msg.AttackSpec
 	baseTO    time.Duration
 	delay     time.Duration
-	epoch     int
+	// epoch is a local generation counter: it invalidates the timers and the
+	// delayed sends this replica armed before the last flush.
+	epoch int
+	// setEpoch is the driver-assigned identity of the test set. It travels in
+	// the signed body of every message this replica sends, and a message that
+	// carries a different one belongs to another set and is dropped.
+	setEpoch int
 
 	// Protocol state.
 	view       int
@@ -173,6 +179,7 @@ func (n *Node) resetLocked() {
 	n.events = nil
 	n.alive = false
 	n.byz = msg.AttackSpec{}
+	n.setEpoch = 0
 }
 
 // Control handles one administrative request from the driver.
@@ -184,6 +191,7 @@ func (n *Node) Control(req msg.ControlReq) msg.ControlResp {
 	case msg.OpFlush:
 		n.resetLocked()
 		n.setNumber = req.Cfg.SetNumber
+		n.setEpoch = req.Cfg.Epoch
 		n.alive = req.Cfg.Alive
 		n.byz = req.Cfg.Attacks
 		if req.Cfg.ReplicaTimeoutMs > 0 {
@@ -305,6 +313,18 @@ func (n *Node) Deliver(env *msg.Envelope) {
 	if !n.alive {
 		return
 	}
+	// A message of another test set is dropped whatever it says. The flush puts
+	// the view back to 1 and the clients' timestamps back to 1, so nothing else
+	// in the protocol can tell the previous set's messages from this set's.
+	epoch, ok := env.PayloadEpoch()
+	if !ok {
+		return
+	}
+	if epoch != n.setEpoch {
+		n.stats.ForeignEpoch++
+		n.event("dropped %s from epoch %d: this set is epoch %d", env.Kind, epoch, n.setEpoch)
+		return
+	}
 	switch env.Kind {
 	case msg.KindRequest:
 		n.handleRequest(env.Request)
@@ -390,6 +410,7 @@ func (n *Node) handleReadRequest(req *msg.Request) {
 
 func (n *Node) sendReply(res execResult, readOnly bool) {
 	r := &msg.Reply{
+		Epoch:     n.setEpoch,
 		View:      n.view,
 		Timestamp: res.timestamp,
 		Client:    res.client,
@@ -441,7 +462,7 @@ func (n *Node) nextSeq() int {
 }
 
 func (n *Node) makePrePrepare(view, seq int, req *msg.Request) *msg.PrePrepare {
-	pp := &msg.PrePrepare{View: view, Seq: seq, Digest: req.Digest(), Req: req, From: n.id}
+	pp := &msg.PrePrepare{Epoch: n.setEpoch, View: view, Seq: seq, Digest: req.Digest(), Req: req, From: n.id}
 	pp.Sig = n.sign(pp)
 	return pp
 }
@@ -501,7 +522,7 @@ func (n *Node) adoptOwnPrePrepare(pp *msg.PrePrepare) {
 	if inst.status < StatusPP {
 		inst.status = StatusPP
 	}
-	pr := &msg.Prepare{View: pp.View, Seq: pp.Seq, Digest: pp.Digest, From: n.id}
+	pr := &msg.Prepare{Epoch: n.setEpoch, View: pp.View, Seq: pp.Seq, Digest: pp.Digest, From: n.id}
 	pr.Sig = keys.SignAs(n.id, pr) // the leader's own vote is always well formed locally
 	if n.byz.Sign {
 		pr.Sig = keys.Corrupt(pr.Sig)
@@ -560,6 +581,12 @@ func (n *Node) validPrePrepare(pp *msg.PrePrepare) bool {
 	if pp == nil || pp.Req == nil {
 		return false
 	}
+	// Reached for pre-prepares nested inside a certificate, a P set or an O
+	// set as well as for one delivered on its own.
+	if pp.Epoch != n.setEpoch || pp.Req.Epoch != n.setEpoch {
+		n.stats.ForeignEpoch++
+		return false
+	}
 	if pp.From != msg.LeaderOf(pp.View) {
 		n.stats.Rejected++
 		n.event("rejected PRE-PREPARE seq=%d: %s is not the leader of view %d", pp.Seq, pp.From, pp.View)
@@ -610,7 +637,7 @@ func (n *Node) sendPrepare(inst *instance) {
 		n.event("crash attack: withheld PREPARE for seq=%d", inst.seq)
 		return
 	}
-	pr := &msg.Prepare{View: inst.view, Seq: inst.seq, Digest: inst.digest, From: n.id}
+	pr := &msg.Prepare{Epoch: n.setEpoch, View: inst.view, Seq: inst.seq, Digest: inst.digest, From: n.id}
 	pr.Sig = n.sign(pr)
 	inst.sentPrepare = true
 	n.send(msg.LeaderOf(inst.view), &msg.Envelope{Kind: msg.KindPrepare, From: n.id, Prepare: pr})
@@ -659,6 +686,7 @@ func (n *Node) checkPrepareCert(inst *instance) {
 	}
 	prepares := quorumOf(inst.prepares)
 	cert := &msg.PrepareCert{
+		Epoch:    n.setEpoch,
 		View:     inst.view,
 		Seq:      inst.seq,
 		Digest:   inst.digest,
@@ -701,7 +729,7 @@ func (n *Node) applyPrepared(inst *instance, proof []*msg.Prepare) {
 	if inst.sentCommit {
 		return
 	}
-	cm := &msg.Commit{View: inst.view, Seq: inst.seq, Digest: inst.digest, From: n.id}
+	cm := &msg.Commit{Epoch: n.setEpoch, View: inst.view, Seq: inst.seq, Digest: inst.digest, From: n.id}
 	cm.Sig = n.sign(cm)
 	inst.sentCommit = true
 	n.send(msg.LeaderOf(inst.view), &msg.Envelope{Kind: msg.KindCommit, From: n.id, Commit: cm})
@@ -759,6 +787,10 @@ func (n *Node) validPrepareProof(view, seq int, digest string, prepares []*msg.P
 	}
 	seen := map[string]bool{}
 	for _, pr := range prepares {
+		if pr != nil && pr.Epoch != n.setEpoch {
+			n.stats.ForeignEpoch++
+			return false
+		}
 		if pr == nil || pr.View != view || pr.Seq != seq || pr.Digest != digest {
 			n.stats.Rejected++
 			return false
@@ -820,6 +852,7 @@ func (n *Node) checkCommitCert(inst *instance) {
 		}
 	}
 	cert := &msg.CommitCert{
+		Epoch:   n.setEpoch,
 		View:    inst.view,
 		Seq:     inst.seq,
 		Digest:  inst.digest,
@@ -853,6 +886,10 @@ func (n *Node) handleCommitCert(cert *msg.CommitCert) {
 	}
 	seen := map[string]bool{}
 	for _, cm := range cert.Commits {
+		if cm != nil && cm.Epoch != n.setEpoch {
+			n.stats.ForeignEpoch++
+			return
+		}
 		if cm == nil || cm.View != cert.View || cm.Seq != cert.Seq || cm.Digest != cert.Digest || seen[cm.From] {
 			n.stats.Rejected++
 			return
@@ -1026,7 +1063,7 @@ func (n *Node) beginViewChange(target int) {
 	n.viewChanging = true
 	n.consecutive++
 	n.vcRounds = append(n.vcRounds, target)
-	vc := &msg.ViewChange{NewView: target, MinS: 0, P: n.preparedSetLocked(), From: n.id}
+	vc := &msg.ViewChange{Epoch: n.setEpoch, NewView: target, MinS: 0, P: n.preparedSetLocked(), From: n.id}
 	vc.Sig = n.sign(vc)
 	n.stats.ViewChangesSent++
 	n.event("VIEW-CHANGE to view %d with %d prepared certificate(s)", target, len(vc.P))
@@ -1048,6 +1085,10 @@ func (n *Node) recordViewChange(vc *msg.ViewChange) {
 
 func (n *Node) validViewChange(vc *msg.ViewChange) bool {
 	if vc == nil {
+		return false
+	}
+	if vc.Epoch != n.setEpoch {
+		n.stats.ForeignEpoch++
 		return false
 	}
 	if !keys.Verify(vc, vc.Sig) {
@@ -1140,8 +1181,8 @@ func (n *Node) maybeSendNewView(view int) {
 	for _, f := range froms {
 		V = append(V, n.vcMsgs[view][f])
 	}
-	O := buildO(view, V, n.id, n.sign)
-	nv := &msg.NewView{View: view, V: V, O: O, From: n.id}
+	O := buildO(n.setEpoch, view, V, n.id, n.sign)
+	nv := &msg.NewView{Epoch: n.setEpoch, View: view, V: V, O: O, From: n.id}
 	nv.Sig = n.sign(nv)
 	n.newViewSent[view] = true
 	n.stats.NewViewsSent++
@@ -1153,7 +1194,7 @@ func (n *Node) maybeSendNewView(view int) {
 // buildO reconstructs the O set of a new-view message: for every sequence
 // number from 1 to the highest prepared one, the request from the P-set entry
 // with the highest view, or a no-op when nothing was prepared there.
-func buildO(view int, V []*msg.ViewChange, from string, sign func(msg.Signable) []byte) []*msg.PrePrepare {
+func buildO(epoch, view int, V []*msg.ViewChange, from string, sign func(msg.Signable) []byte) []*msg.PrePrepare {
 	best := map[int]*msg.Prepared{}
 	maxS := 0
 	for _, vc := range V {
@@ -1171,10 +1212,10 @@ func buildO(view int, V []*msg.ViewChange, from string, sign func(msg.Signable) 
 	for s := 1; s <= maxS; s++ {
 		var pp *msg.PrePrepare
 		if p, ok := best[s]; ok {
-			pp = &msg.PrePrepare{View: view, Seq: s, Digest: p.Digest, Req: p.PrePrep.Req, From: from}
+			pp = &msg.PrePrepare{Epoch: epoch, View: view, Seq: s, Digest: p.Digest, Req: p.PrePrep.Req, From: from}
 		} else {
-			noop := msg.NoOpRequest()
-			pp = &msg.PrePrepare{View: view, Seq: s, Digest: noop.Digest(), Req: noop, From: from}
+			noop := msg.NoOpRequest(epoch)
+			pp = &msg.PrePrepare{Epoch: epoch, View: view, Seq: s, Digest: noop.Digest(), Req: noop, From: from}
 		}
 		pp.Sig = sign(pp)
 		O = append(O, pp)
@@ -1214,7 +1255,7 @@ func (n *Node) handleNewView(nv *msg.NewView) {
 		seen[vc.From] = true
 	}
 	// Re-derive O and compare it with the one the new leader proposed.
-	want := buildO(nv.View, nv.V, nv.From, func(msg.Signable) []byte { return nil })
+	want := buildO(n.setEpoch, nv.View, nv.V, nv.From, func(msg.Signable) []byte { return nil })
 	if len(want) != len(nv.O) {
 		n.stats.Rejected++
 		n.event("rejected NEW-VIEW %d: O has %d entries, expected %d", nv.View, len(nv.O), len(want))

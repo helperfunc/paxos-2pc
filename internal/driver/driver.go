@@ -68,6 +68,10 @@ type Driver struct {
 	cluster Cluster
 	hub     *client.Hub
 	out     io.Writer
+	// epoch is bumped by every flush and handed to all seven replicas and to
+	// the client hub, so that a message left over from the previous set is
+	// recognisable as such wherever it lands.
+	epoch int
 }
 
 // New builds a driver.
@@ -84,9 +88,11 @@ func (d *Driver) printf(format string, a ...any) { fmt.Fprintf(d.out, format, a.
 // Flush resets every replica and every client, and installs the set's live and
 // Byzantine configuration.
 func (d *Driver) Flush(s testcase.Set) error {
+	d.epoch++
 	for _, id := range msg.NodeIDs() {
 		cfg := msg.SetConfig{
 			SetNumber:        s.Number,
+			Epoch:            d.epoch,
 			Alive:            s.IsLive(id),
 			ReplicaTimeoutMs: int(d.cfg.ReplicaTimeout / time.Millisecond),
 			DelayMs:          int(d.cfg.Delay / time.Millisecond),
@@ -99,7 +105,7 @@ func (d *Driver) Flush(s testcase.Set) error {
 			return fmt.Errorf("flushing %s for set %d: %w", id, s.Number, err)
 		}
 	}
-	d.hub.Reset(d.cfg.Verbose)
+	d.hub.Reset(d.cfg.Verbose, d.epoch)
 	d.hub.SetTimings(d.cfg.ClientTimeout, d.cfg.MaxRetries)
 	return nil
 }

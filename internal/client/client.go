@@ -63,8 +63,16 @@ type Hub struct {
 	clients    map[string]*state
 	timeout    time.Duration
 	maxRetries int
-	epoch      int
-	verbose    bool
+	// epoch is a local generation counter that invalidates the retransmission
+	// timers armed before the last flush.
+	epoch int
+	// setEpoch is the driver-assigned identity of the test set. Every request
+	// signs it and a reply that carries a different one is dropped: the flush
+	// restarts each client's timestamp counter, so a reply from the previous
+	// set otherwise answers the new set's first request exactly.
+	setEpoch     int
+	foreignEpoch int
+	verbose      bool
 }
 
 // New creates the client hub. timeout is the per-request client timer and
@@ -83,11 +91,14 @@ func New(tr transport.Transport, timeout time.Duration, maxRetries int) *Hub {
 	return h
 }
 
-// Reset clears every client's state. It is called as part of the per-set flush.
-func (h *Hub) Reset(verbose bool) {
+// Reset clears every client's state and installs the set's epoch. It is called
+// as part of the per-set flush, with the epoch the replicas were given.
+func (h *Hub) Reset(verbose bool, epoch int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.epoch++
+	h.setEpoch = epoch
+	h.foreignEpoch = 0
 	for _, c := range h.clients {
 		if c.cur != nil {
 			// Unblock a Submit that is still waiting, so that a set which was
@@ -103,6 +114,14 @@ func (h *Hub) Reset(verbose bool) {
 		c.cur = nil
 	}
 	h.verbose = verbose
+}
+
+// ForeignEpochDrops reports how many replies belonging to another test set have
+// been dropped since the last flush.
+func (h *Hub) ForeignEpochDrops() int {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.foreignEpoch
 }
 
 // SetTimings adjusts the client timer and retry bound.
@@ -124,6 +143,7 @@ func (h *Hub) Submit(id string, t msg.ReqType, sender, receiver string, amount i
 	}
 	c.ts++
 	req := &msg.Request{
+		Epoch:     h.setEpoch,
 		Client:    id,
 		Type:      t,
 		Sender:    sender,
@@ -246,6 +266,14 @@ func (h *Hub) deliver(env *msg.Envelope) {
 	if !keys.Verify(r, r.Sig) {
 		if h.verbose {
 			fmt.Printf("[client] dropped REPLY from %s: invalid signature\n", r.From)
+		}
+		return
+	}
+	if r.Epoch != h.setEpoch {
+		h.foreignEpoch++
+		if h.verbose {
+			fmt.Printf("[client] dropped REPLY from %s: epoch %d, this set is epoch %d\n",
+				r.From, r.Epoch, h.setEpoch)
 		}
 		return
 	}

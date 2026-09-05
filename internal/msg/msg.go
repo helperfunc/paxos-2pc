@@ -113,7 +113,18 @@ const (
 )
 
 // Request is a signed client request.
+//
+// Epoch names the test set this message belongs to. It is the first field of
+// every canonical encoding below, so it is covered by the signature and cannot
+// be rewritten in flight; the driver hands one epoch to all seven replicas and
+// to the client hub as part of the per-set flush, and a recipient drops
+// anything carrying a different one. Without it a message that was still in an
+// outbound queue, in a TCP frame or inside a delayed send when the previous set
+// ended would be indistinguishable from a message of the set now running: the
+// view is back at 1 and the clients' timestamps restart at 1, so the ordinary
+// view and timestamp checks let it through.
 type Request struct {
+	Epoch     int
 	Client    string
 	Type      ReqType
 	Sender    string
@@ -127,6 +138,7 @@ type Request struct {
 func (r *Request) SignBytes() []byte {
 	e := &Enc{}
 	e.S("REQUEST")
+	e.I(int64(r.Epoch))
 	e.S(r.Client)
 	e.I(int64(r.Type))
 	e.S(r.Sender)
@@ -155,8 +167,10 @@ func (r *Request) String() string {
 }
 
 // NoOpRequest builds the null request used to fill a gap at a sequence number.
-func NoOpRequest() *Request {
-	return &Request{Client: "", Type: OpNoOp, Timestamp: 0}
+// It carries the epoch so that every replica of a set derives the same no-op
+// digest and no set can inherit another's.
+func NoOpRequest(epoch int) *Request {
+	return &Request{Epoch: epoch, Client: "", Type: OpNoOp, Timestamp: 0}
 }
 
 // ---------------------------------------------------------------------------
@@ -165,6 +179,7 @@ func NoOpRequest() *Request {
 
 // PrePrepare assigns sequence number Seq in view View to the request.
 type PrePrepare struct {
+	Epoch  int
 	View   int
 	Seq    int
 	Digest string
@@ -177,6 +192,7 @@ type PrePrepare struct {
 func (m *PrePrepare) SignBytes() []byte {
 	e := &Enc{}
 	e.S("PRE-PREPARE")
+	e.I(int64(m.Epoch))
 	e.I(int64(m.View))
 	e.I(int64(m.Seq))
 	e.S(m.Digest)
@@ -190,6 +206,7 @@ func (m *PrePrepare) Signer() string { return m.From }
 // Prepare is a backup's vote on a pre-prepare. In linear PBFT it is sent to
 // the collector (the leader) only.
 type Prepare struct {
+	Epoch  int
 	View   int
 	Seq    int
 	Digest string
@@ -201,6 +218,7 @@ type Prepare struct {
 func (m *Prepare) SignBytes() []byte {
 	e := &Enc{}
 	e.S("PREPARE")
+	e.I(int64(m.Epoch))
 	e.I(int64(m.View))
 	e.I(int64(m.Seq))
 	e.S(m.Digest)
@@ -215,6 +233,7 @@ func (m *Prepare) Signer() string { return m.From }
 // originating pre-prepare travels with it so that a replica which missed the
 // pre-prepare can still adopt the request.
 type PrepareCert struct {
+	Epoch    int
 	View     int
 	Seq      int
 	Digest   string
@@ -228,6 +247,7 @@ type PrepareCert struct {
 func (m *PrepareCert) SignBytes() []byte {
 	e := &Enc{}
 	e.S("PREPARE-CERT")
+	e.I(int64(m.Epoch))
 	e.I(int64(m.View))
 	e.I(int64(m.Seq))
 	e.S(m.Digest)
@@ -241,6 +261,7 @@ func (m *PrepareCert) Signer() string { return m.From }
 
 // Commit is a replica's vote that it became prepared.
 type Commit struct {
+	Epoch  int
 	View   int
 	Seq    int
 	Digest string
@@ -252,6 +273,7 @@ type Commit struct {
 func (m *Commit) SignBytes() []byte {
 	e := &Enc{}
 	e.S("COMMIT")
+	e.I(int64(m.Epoch))
 	e.I(int64(m.View))
 	e.I(int64(m.Seq))
 	e.S(m.Digest)
@@ -264,6 +286,7 @@ func (m *Commit) Signer() string { return m.From }
 
 // CommitCert carries 2f+1 matching commits back to every replica.
 type CommitCert struct {
+	Epoch   int
 	View    int
 	Seq     int
 	Digest  string
@@ -276,6 +299,7 @@ type CommitCert struct {
 func (m *CommitCert) SignBytes() []byte {
 	e := &Enc{}
 	e.S("COMMIT-CERT")
+	e.I(int64(m.Epoch))
 	e.I(int64(m.View))
 	e.I(int64(m.Seq))
 	e.S(m.Digest)
@@ -289,6 +313,7 @@ func (m *CommitCert) Signer() string { return m.From }
 
 // Reply is the replica's answer to a client.
 type Reply struct {
+	Epoch     int
 	View      int
 	Timestamp int64
 	Client    string
@@ -303,6 +328,7 @@ type Reply struct {
 func (m *Reply) SignBytes() []byte {
 	e := &Enc{}
 	e.S("REPLY")
+	e.I(int64(m.Epoch))
 	e.I(int64(m.View))
 	e.I(m.Timestamp)
 	e.S(m.Client)
@@ -340,6 +366,7 @@ type Prepared struct {
 // ViewChange asks to move to view NewView. MinS is always 0 because
 // checkpointing is not implemented.
 type ViewChange struct {
+	Epoch   int
 	NewView int
 	MinS    int
 	P       []*Prepared
@@ -351,6 +378,7 @@ type ViewChange struct {
 func (m *ViewChange) SignBytes() []byte {
 	e := &Enc{}
 	e.S("VIEW-CHANGE")
+	e.I(int64(m.Epoch))
 	e.I(int64(m.NewView))
 	e.I(int64(m.MinS))
 	e.S(m.From)
@@ -369,17 +397,19 @@ func (m *ViewChange) Signer() string { return m.From }
 // NewView installs view View. V is the set of view-change messages that
 // justify it and O the pre-prepares that must be re-proposed in the new view.
 type NewView struct {
-	View int
-	V    []*ViewChange
-	O    []*PrePrepare
-	From string
-	Sig  []byte
+	Epoch int
+	View  int
+	V     []*ViewChange
+	O     []*PrePrepare
+	From  string
+	Sig   []byte
 }
 
 // SignBytes implements Signable.
 func (m *NewView) SignBytes() []byte {
 	e := &Enc{}
 	e.S("NEW-VIEW")
+	e.I(int64(m.Epoch))
 	e.I(int64(m.View))
 	e.S(m.From)
 	e.I(int64(len(m.V)))
@@ -460,4 +490,49 @@ type Envelope struct {
 	Reply       *Reply
 	ViewChange  *ViewChange
 	NewView     *NewView
+}
+
+// PayloadEpoch returns the epoch of the payload this envelope carries, and
+// false if it carries nothing. The envelope itself is unsigned, so the epoch is
+// always read from the signed body.
+func (e *Envelope) PayloadEpoch() (int, bool) {
+	switch e.Kind {
+	case KindRequest, KindReadRequest:
+		if e.Request != nil {
+			return e.Request.Epoch, true
+		}
+	case KindPrePrepare:
+		if e.PrePrepare != nil {
+			return e.PrePrepare.Epoch, true
+		}
+	case KindPrepare:
+		if e.Prepare != nil {
+			return e.Prepare.Epoch, true
+		}
+	case KindPrepareCert:
+		if e.PrepareCert != nil {
+			return e.PrepareCert.Epoch, true
+		}
+	case KindCommit:
+		if e.Commit != nil {
+			return e.Commit.Epoch, true
+		}
+	case KindCommitCert:
+		if e.CommitCert != nil {
+			return e.CommitCert.Epoch, true
+		}
+	case KindReply:
+		if e.Reply != nil {
+			return e.Reply.Epoch, true
+		}
+	case KindViewChange:
+		if e.ViewChange != nil {
+			return e.ViewChange.Epoch, true
+		}
+	case KindNewView:
+		if e.NewView != nil {
+			return e.NewView.Epoch, true
+		}
+	}
+	return 0, false
 }

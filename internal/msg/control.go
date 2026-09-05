@@ -45,7 +45,11 @@ func (a AttackSpec) IsEquivTarget(id string) bool {
 // SetConfig is the per-test-set configuration pushed to a replica by the
 // driver as part of the flush operation.
 type SetConfig struct {
-	SetNumber        int
+	SetNumber int
+	// Epoch is the set's identity on the wire. The driver hands the same value
+	// to all seven replicas and to the client hub, every message signs it, and
+	// a recipient drops anything that carries a different one.
+	Epoch            int
 	Alive            bool
 	Attacks          AttackSpec
 	ReplicaTimeoutMs int
@@ -114,6 +118,8 @@ type NodeStats struct {
 	InvalidSigs     int
 	DarkDrops       int
 	Rejected        int
+	// ForeignEpoch counts messages that belong to another test set.
+	ForeignEpoch int
 }
 
 // ControlResp is a replica's answer to a ControlReq.

@@ -85,7 +85,7 @@ All sockets bind to `127.0.0.1` only: replicas use TCP `9101`..`9107`, the
 client/driver process uses `9100`.
 
 `run` additionally passes `--exit-with-parent` to the replicas it spawns; see
-§9.1. A replica started by hand as above does not get that flag and lives until
+§9.3. A replica started by hand as above does not get that flag and lives until
 Ctrl+C.
 
 ### Tests
@@ -186,17 +186,20 @@ because gob's output is not guaranteed to be canonical.
 
 ### The messages
 
+Every body begins with the message name and then the **epoch**, the identity of
+the test set the message belongs to; see §9.1 for what that buys.
+
 | message | signed body |
 | --- | --- |
-| `REQUEST` | `"REQUEST"`, client, type, sender, receiver, amount, timestamp |
-| `PRE-PREPARE` | `"PRE-PREPARE"`, view, seq, digest, from |
-| `PREPARE` | `"PREPARE"`, view, seq, digest, from |
-| `PREPARE-CERT` | `"PREPARE-CERT"`, view, seq, digest, from, number of prepares |
-| `COMMIT` | `"COMMIT"`, view, seq, digest, from |
-| `COMMIT-CERT` | `"COMMIT-CERT"`, view, seq, digest, from, number of commits |
-| `REPLY` | `"REPLY"`, view, timestamp, client, from, result, balance, read-only flag |
-| `VIEW-CHANGE` | `"VIEW-CHANGE"`, new view, min-s, from, and (seq, view, digest) for every entry of P |
-| `NEW-VIEW` | `"NEW-VIEW"`, view, from, the (from, view) of every view-change in V, and the (seq, digest) of every pre-prepare in O |
+| `REQUEST` | `"REQUEST"`, epoch, client, type, sender, receiver, amount, timestamp |
+| `PRE-PREPARE` | `"PRE-PREPARE"`, epoch, view, seq, digest, from |
+| `PREPARE` | `"PREPARE"`, epoch, view, seq, digest, from |
+| `PREPARE-CERT` | `"PREPARE-CERT"`, epoch, view, seq, digest, from, number of prepares |
+| `COMMIT` | `"COMMIT"`, epoch, view, seq, digest, from |
+| `COMMIT-CERT` | `"COMMIT-CERT"`, epoch, view, seq, digest, from, number of commits |
+| `REPLY` | `"REPLY"`, epoch, view, timestamp, client, from, result, balance, read-only flag |
+| `VIEW-CHANGE` | `"VIEW-CHANGE"`, epoch, new view, min-s, from, and (seq, view, digest) for every entry of P |
+| `NEW-VIEW` | `"NEW-VIEW"`, epoch, view, from, the (from, view) of every view-change in V, and the (seq, digest) of every pre-prepare in O |
 
 A certificate's own signature covers only its header; the messages it carries
 are verified individually, so a forged member of a certificate is caught even
@@ -399,7 +402,7 @@ the control RPC and render it; nothing is scraped from replica stdout.
 * **`PrintLog(node)`** — the replica's header (identity, liveness, view, current
   leader, Byzantine configuration), its counters (executed, pre-prepares sent,
   view-changes sent, new-views sent, invalid signatures dropped, in-dark drops,
-  other rejects), one line per sequence number with the request metadata
+  other rejects, foreign-epoch drops), one line per sequence number with the request metadata
   (`seq`, `view`, `status`, digest, the request, client, timestamp, votes
   collected, size of the prepare certificate it holds), the requests still
   pending, and the ordered event trace (pre-prepares, adoptions, rejections,
@@ -424,13 +427,57 @@ executed/timestamp tables, the pending set, all view-change state, the
 statistics and the event trace; it sets the view back to 1 and the sequence
 counter back to 0; and it installs the set's liveness and Byzantine
 configuration. The clients' timestamp counters and view estimates are reset too.
-Every set is therefore completely independent. In-flight timers and delayed
-messages from the previous set are discarded by an epoch counter.
+Every set is therefore completely independent.
+
+### 9.1 What the epoch covers
+
+The flush cannot stop a message that has already left. When it runs, the
+previous set's traffic can still be sitting in an outbound queue, inside a TCP
+frame, or inside the timing attack's `time.Sleep`; a client retry, a relayed
+request or a late reply can be a hop behind. Nothing else in the protocol tells
+such a message apart from the new set's, because the flush puts the view back to
+1 and restarts every client's timestamp counter at 1 — so a `VIEW-CHANGE` for
+view 2 still reads as an advance on view 1, a stale `PRE-PREPARE` still matches
+the current view, and a stale `REPLY` still carries the timestamp the new set's
+first request is waiting on.
+
+Two separate counters handle this, and they cover different things:
+
+* **The local generation counters** (`Node.epoch`, `Hub.epoch`) invalidate work
+  this process armed for itself: the replica's view-change timer, the client's
+  retransmission timer, and the goroutine the timing attack uses to delay a
+  send. Each is bumped by the flush and re-checked when the callback runs, so a
+  callback from the previous set does nothing. This is a **sender-side** guard
+  only: it stops a message being created, not one already on its way.
+
+* **The set epoch** is the guard on the **receiving** side. The driver bumps one
+  counter per flush and hands the same value to all seven replicas (in
+  `SetConfig.Epoch`) and to the client hub (`Hub.Reset`). It is the first field
+  of the canonical encoding of **every** signed message — request, pre-prepare,
+  prepare, both certificates, commit, reply, view-change and new-view — so it is
+  covered by the signature and cannot be rewritten in flight. A replica checks
+  it in `Node.Deliver` before it looks at anything else, and the client checks it
+  in `Hub.deliver` before it matches a reply against the request in flight. A
+  message of another set is dropped and counted; `PrintLog` reports the count as
+  `foreign-epoch-dropped`, and `Hub.ForeignEpochDrops` is the client's tally.
+
+  Messages nested inside another message are checked too, not just the outer
+  envelope: the pre-prepare and prepares inside a prepare certificate, the
+  commits inside a commit certificate, the view-change messages inside a
+  new-view, and the prepared certificates inside a view-change's `P` set. The
+  no-op request the new leader uses to fill a gap carries the epoch as well, so
+  no-op digests do not repeat across sets.
+
+  The epoch is *not* a defence against a Byzantine replica: a faulty node signs
+  with its own key and can stamp the current epoch on anything it likes. It
+  separates sets, which is all it is for.
+
+### 9.2 A replica that is not in the set
 
 A replica that is not in the set's `Live` list drops every protocol message,
 sends nothing, and runs no timers — it simply does not participate.
 
-### 9.1 When something goes wrong
+### 9.3 When something goes wrong
 
 The seven replicas are separate processes, so the run has to survive one of them
 going away, and it must never stop without saying why.

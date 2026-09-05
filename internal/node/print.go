@@ -15,9 +15,9 @@ func (n *Node) logLinesLocked() []string {
 	out = append(out, fmt.Sprintf("node=%s alive=%v view=%d leader=%s byzantine=%s",
 		n.id, n.alive, n.view, msg.LeaderOf(n.view), describeAttacks(n.byz)))
 	out = append(out, fmt.Sprintf("executed=%d pre-prepares-sent=%d view-changes-sent=%d new-views-sent=%d "+
-		"invalid-signatures-dropped=%d in-dark-drops=%d other-rejects=%d",
+		"invalid-signatures-dropped=%d in-dark-drops=%d other-rejects=%d foreign-epoch-dropped=%d",
 		n.stats.Executed, n.stats.PrePreparesSent, n.stats.ViewChangesSent, n.stats.NewViewsSent,
-		n.stats.InvalidSigs, n.stats.DarkDrops, n.stats.Rejected))
+		n.stats.InvalidSigs, n.stats.DarkDrops, n.stats.Rejected, n.stats.ForeignEpoch))
 
 	seqs := make([]int, 0, len(n.log))
 	for s := range n.log {
