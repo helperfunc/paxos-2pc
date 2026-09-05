@@ -1,0 +1,76 @@
+// The embedded key/value DBMS each replica stores its shard in: one SQLite
+// database file per node under the data directory, holding the single table
+//
+//     balances(id INTEGER PRIMARY KEY, balance INTEGER)
+//
+// Every method runs on its node's loop thread only, so the store needs no
+// locking of its own.  An in-memory image of the shard answers reads without
+// touching SQLite; writes go through prepared statements inside one
+// transaction per committed consensus entry.
+#pragma once
+
+#include <cstdint>
+#include <expected>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+struct sqlite3;
+struct sqlite3_stmt;
+
+namespace store {
+
+class Store {
+public:
+    // open creates (or truncates) the database file for node id in dir.
+    static std::expected<std::unique_ptr<Store>, std::string> open(const std::string& dir, const std::string& id);
+
+    Store(const Store&) = delete;
+    Store& operator=(const Store&) = delete;
+    ~Store();
+
+    // reset wipes the table and re-seeds every owned item with start units.
+    // It is the FLUSH operation required between test sets.
+    void reset(int items, std::int64_t start, const std::function<bool(int)>& owned);
+
+    // get returns the balance of an item, or nullopt when this node does not
+    // hold it under the current shard mapping.
+    std::optional<std::int64_t> get(int id) const;
+
+    // apply adds the given deltas and records the items as modified; one
+    // SQLite transaction per call, so a committed entry costs one write batch.
+    void apply(const std::map<int, std::int64_t>& deltas);
+
+    // put overwrites balances outright (the resharding import path).
+    void put(const std::map<int, std::int64_t>& values);
+
+    // del removes items from this node's shard (the resharding export path).
+    void del(const std::vector<int>& ids);
+
+    // modified lists the ids written since the last reset, sorted.
+    std::vector<int> modified() const;
+
+    std::int64_t total() const;
+
+    const std::string& path() const { return path_; }
+
+private:
+    Store() = default;
+
+    void exec(const char* sql);
+    void write_rows(const std::map<int, std::int64_t>& rows);
+
+    sqlite3* db_ = nullptr;
+    sqlite3_stmt* put_ = nullptr;
+    sqlite3_stmt* del_ = nullptr;
+    std::string path_;
+    std::unordered_map<int, std::int64_t> cache_;
+    std::set<int> modified_;
+};
+
+} // namespace store
