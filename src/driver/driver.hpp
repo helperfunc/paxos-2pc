@@ -1,0 +1,105 @@
+// Runs the CSV test files: configures the replicas for each set, drives the
+// ten clients, checks the invariants, and implements the PrintLog / PrintDB /
+// PrintStatus / PrintView inspection commands.
+#pragma once
+
+#include <chrono>
+#include <expected>
+#include <functional>
+#include <iosfwd>
+#include <map>
+#include <string>
+#include <vector>
+
+#include "client/client.hpp"
+#include "driver/cluster.hpp"
+#include "testcase/testcase.hpp"
+
+namespace driver {
+
+using Millis = std::chrono::milliseconds;
+
+// Config holds the tunables of one driver run.
+struct Config {
+  bool auto_run = false;
+  bool verbose = false;
+  std::vector<int> sets;
+  Millis stagger{10};
+  Millis client_timeout{3000};
+  Millis replica_timeout{1200};
+  Millis delay{150};
+  int max_retries = 4;
+  Millis set_deadline{90000};
+};
+
+Config default_config();
+
+// SetResult records what happened during one test set.
+struct SetResult {
+  testcase::Set set;
+  std::vector<client::Outcome> outcomes;
+  Millis elapsed{0};
+  int executed = 0;
+  int no_reply = 0;
+  int installed = 0;  // views installed by at least a quorum of replicas
+  int rounds = 0;     // view-change rounds any honest live replica went through
+  int final_view = 0;
+  std::map<std::string, std::vector<int>> balances;
+  bool consistent = true;
+  bool conserved = true;
+  // One line per replica that did not answer the inspection calls at the end
+  // of the set. A replica that dies is a result to report, not a reason to
+  // abandon the remaining sets.
+  std::vector<std::string> unreachable;
+};
+
+// Sink is where the driver writes its report.
+using Sink = std::function<void(std::string_view)>;
+
+Sink stdout_sink();
+Sink string_sink(std::string* out);
+
+class Driver {
+ public:
+  Driver(Config cfg, Cluster* cluster, client::Hub* hub, Sink out);
+
+  // flush resets every replica and every client and installs the set's live and
+  // Byzantine configuration.
+  std::expected<void, std::string> flush(const testcase::Set& s);
+
+  // run_set executes the transactions of one set and returns the result.
+  std::expected<SetResult, std::string> run_set(const testcase::Set& s);
+
+  // run processes the selected sets, prompting between them unless auto_run.
+  // in supplies the interactive commands; it may be null in auto mode.
+  std::expected<void, std::string> run(const std::vector<testcase::Set>& sets, std::istream* in);
+
+  void summary(const SetResult& res);
+  void print_db();
+  void print_status(int seq);
+  void print_all_status();
+  void print_log(const std::string& id);
+  void print_all_logs();
+  void print_view();
+  std::vector<int> all_seqs();
+
+  // segments splits the transaction list into maximal runs of the same kind so
+  // that a read-only row is issued only after the transfers listed before it.
+  static std::vector<std::vector<std::size_t>> segments(const std::vector<testcase::Txn>& txns);
+
+ private:
+  template <class... A>
+  void printf_(std::format_string<A...> fmt, A&&... a) {
+    out_(std::format(fmt, std::forward<A>(a)...));
+  }
+  std::pair<int, int> view_stats();
+  std::pair<bool, bool> invariants(const testcase::Set& s, const SetResult& res);
+  bool prompt(std::istream& in, const testcase::Set& s);
+
+  Config cfg_;
+  Cluster* cluster_;
+  client::Hub* hub_;
+  Sink out_;
+};
+
+}  // namespace driver

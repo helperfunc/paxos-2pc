@@ -1,0 +1,103 @@
+cmake_minimum_required(VERSION 3.25)
+project(pbftbank_cpp LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_C_STANDARD 99)
+
+if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+  set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
+endif()
+
+# Warning flags apply to project code only, never to the vendored C.
+set(PROJECT_WARNINGS -Wall -Wextra -Wpedantic -Wshadow -Wconversion)
+
+# ---------------------------------------------------------------------------
+# Vendored third-party code (see README, section "Third-party code")
+# ---------------------------------------------------------------------------
+
+add_library(monocypher STATIC
+  third_party/monocypher/monocypher.c
+  third_party/monocypher/monocypher-ed25519.c)
+target_include_directories(monocypher PUBLIC third_party/monocypher)
+
+# doctest is header only. It is a SYSTEM include so its own warnings never
+# reach the project's warning-free bar.
+add_library(doctest INTERFACE)
+target_include_directories(doctest SYSTEM INTERFACE third_party/doctest)
+
+# ---------------------------------------------------------------------------
+# The replica, client, driver and support code
+# ---------------------------------------------------------------------------
+
+add_library(pbft_core STATIC
+  src/common/codec.cpp
+  src/common/hash.cpp
+  src/common/loop.cpp
+  src/common/net.cpp
+  src/common/proc.cpp
+  src/msg/msg.cpp
+  src/msg/control.cpp
+  src/keys/keys.cpp
+  src/transport/mem.cpp
+  src/transport/tcp.cpp
+  src/node/node.cpp
+  src/node/print.cpp
+  src/client/client.cpp
+  src/testcase/testcase.cpp
+  src/driver/cluster.cpp
+  src/driver/driver.cpp)
+target_include_directories(pbft_core PUBLIC src)
+target_link_libraries(pbft_core PUBLIC monocypher)
+target_compile_options(pbft_core PRIVATE ${PROJECT_WARNINGS})
+target_compile_definitions(pbft_core PUBLIC $<$<CONFIG:Debug>:_GLIBCXX_ASSERTIONS>)
+if(WIN32)
+  # std::print needs stdc++exp, and it has to come before ws2_32.
+  target_link_libraries(pbft_core PUBLIC stdc++exp ws2_32)
+else()
+  target_link_libraries(pbft_core PUBLIC stdc++exp pthread)
+endif()
+
+add_executable(pbftbank_cpp src/main.cpp)
+target_link_libraries(pbftbank_cpp PRIVATE pbft_core)
+target_compile_options(pbftbank_cpp PRIVATE ${PROJECT_WARNINGS})
+
+# Static so the binary runs without the MinGW runtime DLLs.
+if(MINGW)
+  target_link_options(pbftbank_cpp PRIVATE -static)
+endif()
+
+# ---------------------------------------------------------------------------
+# Tests
+# ---------------------------------------------------------------------------
+
+enable_testing()
+
+add_executable(pbft_tests
+  test/test_main.cpp
+  test/test_codec.cpp
+  test/test_keys.cpp
+  test/test_testcase.cpp
+  test/test_node.cpp
+  test/test_integration.cpp
+  test/test_process.cpp)
+target_link_libraries(pbft_tests PRIVATE pbft_core doctest)
+target_compile_options(pbft_tests PRIVATE ${PROJECT_WARNINGS})
+target_compile_definitions(pbft_tests PRIVATE
+  PBFT_PROJECT_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+  PBFT_BINARY="$<TARGET_FILE:pbftbank_cpp>")
+add_dependencies(pbft_tests pbftbank_cpp)
+if(MINGW)
+  target_link_options(pbft_tests PRIVATE -static)
+endif()
+
+# The unit and protocol suites are quick; the two that replay whole CSV files
+# and the one that spawns real processes get their own, longer, budgets.
+add_test(NAME unit COMMAND pbft_tests --test-suite=unit)
+add_test(NAME protocol COMMAND pbft_tests --test-suite=protocol)
+add_test(NAME integration COMMAND pbft_tests --test-suite=integration)
+add_test(NAME process COMMAND pbft_tests --test-suite=process)
+set_tests_properties(unit protocol PROPERTIES TIMEOUT 120)
+set_tests_properties(integration PROPERTIES TIMEOUT 600)
+set_tests_properties(process PROPERTIES TIMEOUT 600)
