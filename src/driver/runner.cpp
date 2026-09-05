@@ -1,0 +1,457 @@
+#include "driver/runner.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <format>
+#include <future>
+#include <istream>
+#include <ostream>
+#include <thread>
+
+namespace pb::driver {
+namespace {
+
+std::string join(const std::vector<std::string>& parts, const std::string& sep) {
+    std::string out;
+    for (std::size_t i = 0; i < parts.size(); ++i) {
+        if (i > 0) out += sep;
+        out += parts[i];
+    }
+    return out;
+}
+
+constexpr const char* kHelpText =
+    "commands:\n"
+    "  next              run the next set of transactions\n"
+    "  skip              skip the next set without running it\n"
+    "  printdb           print the datastore of every node (PrintDB)\n"
+    "  printlog <node>   print a node's log, e.g. \"printlog n1\" (PrintLog)\n"
+    "  printstatus <s>   print the status of sequence number s at every node\n"
+    "  printstatus all   print the status of every sequence number\n"
+    "  printview         print the new-view messages exchanged (PrintView)\n"
+    "  state             print a compact per-node status table\n"
+    "  help              show this help\n"
+    "  quit              stop the run and shut the nodes down";
+
+std::vector<std::string> fields_of(const std::string& line) {
+    std::vector<std::string> out;
+    std::string cur;
+    for (char ch : line) {
+        if (std::isspace(static_cast<unsigned char>(ch)) != 0) {
+            if (!cur.empty()) {
+                out.push_back(cur);
+                cur.clear();
+            }
+        } else {
+            cur.push_back(ch);
+        }
+    }
+    if (!cur.empty()) out.push_back(cur);
+    return out;
+}
+
+std::string lower(std::string s) {
+    std::ranges::transform(s, s.begin(),
+                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s;
+}
+
+}  // namespace
+
+Runner::Runner(Options opts)
+    : opts_(std::move(opts)), cluster_(opts_.cluster), out_(opts_.out) {
+    if (opts_.client_timeout.count() == 0) opts_.client_timeout = Millis(1000);
+    if (opts_.max_sends == 0) opts_.max_sends = 5;
+    if (opts_.settle_after_live.count() == 0) opts_.settle_after_live = Millis(300);
+    if (opts_.converge_timeout.count() == 0) opts_.converge_timeout = Millis(20000);
+
+    for (const auto& id : cluster_->nodes()) live_[id] = true;
+
+    client::Config cc;
+    cc.clients = opts_.clients;
+    cc.nodes = cluster_->nodes();
+    cc.timeout = opts_.client_timeout;
+    cc.max_sends = opts_.max_sends;
+    Cluster* cl = cluster_;
+    cc.send = [cl](const std::string& node, const msg::Envelope& e) { cl->send(node, e); };
+    hub_ = std::make_unique<client::Hub>(std::move(cc));
+    hub_->start();
+    cluster_->set_inbox(hub_->inbox());
+}
+
+Runner::~Runner() {
+    if (hub_) hub_->close();
+}
+
+void Runner::emit(const std::string& text) {
+    if (out_ != nullptr) (*out_) << text;
+}
+
+std::vector<testcase::Set> Runner::selected() const {
+    if (opts_.only.empty()) return opts_.sets;
+    std::vector<testcase::Set> out;
+    for (const auto& s : opts_.sets) {
+        if (opts_.only.contains(s.number)) out.push_back(s);
+    }
+    return out;
+}
+
+void Runner::run(std::istream& in) {
+    const auto sets = selected();
+    if (opts_.automatic) {
+        for (const auto& s : sets) run_set(s);
+        emit(std::format("\nAll {} sets complete.\n", sets.size()));
+        return;
+    }
+    repl(in, sets);
+}
+
+// ---------------------------------------------------------------- set running
+
+void Runner::run_set(const testcase::Set& s) {
+    last_set_ = s.number;
+    outcomes_.clear();
+    emit(std::format("\n================ SET {} ================\n", s.number));
+    emit(std::format("live nodes: {}\n", join(s.live_nodes, ", ")));
+
+    std::set<std::string> wanted(s.live_nodes.begin(), s.live_nodes.end());
+    for (const auto& id : cluster_->nodes()) cluster_->begin_set(id, s.number);
+    // Disconnect first, then reconnect, so a quorum is never briefly oversized.
+    for (const auto& id : cluster_->nodes()) {
+        if (!wanted.contains(id)) {
+            cluster_->set_live(id, false);
+            live_[id] = false;
+        }
+    }
+    for (const auto& id : cluster_->nodes()) {
+        if (wanted.contains(id)) {
+            cluster_->set_live(id, true);
+            live_[id] = true;
+        }
+    }
+    std::this_thread::sleep_for(opts_.settle_after_live);
+
+    const auto start = Clock::now();
+    std::vector<std::future<client::Outcome>> inflight;
+    const auto drain = [&] {
+        for (auto& f : inflight) outcomes_.push_back(f.get());
+        inflight.clear();
+    };
+    for (const auto& step : s.steps) {
+        if (step.fail_leader) {
+            drain();  // let everything issued so far finish first
+            fail_leader();
+            continue;
+        }
+        inflight.push_back(hub_->submit(step.txn));
+    }
+    drain();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start);
+
+    wait_converge(opts_.converge_timeout);
+    report_set(s, static_cast<double>(elapsed.count()) / 1e6);
+}
+
+void Runner::fail_leader() {
+    const std::string leader = find_leader();
+    if (leader.empty()) {
+        emit("LF: no leader is currently known; nothing to fail\n");
+        return;
+    }
+    cluster_->set_live(leader, false);
+    live_[leader] = false;
+    emit(std::format("LF: failed the current leader {}\n", leader));
+}
+
+// find_leader asks every connected replica whether it is the leader, and falls
+// back to the node the clients believe in.
+std::string Runner::find_leader() {
+    std::string best;
+    msg::Ballot bb;
+    for (const auto& id : cluster_->nodes()) {
+        if (!live_[id]) continue;
+        auto st = cluster_->status(id);
+        if (!st || !st->is_leader) continue;
+        if (best.empty() || st->ballot.cmp(bb) > 0) {
+            best = id;
+            bb = st->ballot;
+        }
+    }
+    if (!best.empty()) return best;
+    const std::string cl = hub_->leader();
+    if (!cl.empty() && live_[cl]) return cl;
+    return {};
+}
+
+// wait_converge waits until every connected replica reports the same execution
+// point and the same datastore, and that has held still for a few polls.
+void Runner::wait_converge(Millis limit) {
+    const auto deadline = Clock::now() + limit;
+    int stable = 0;
+    std::string prev;
+    bool first = true;
+    while (Clock::now() < deadline) {
+        auto [cur, ok] = snapshot_live();
+        if (ok && !first && cur == prev) {
+            ++stable;
+            if (stable >= 3) return;
+        } else {
+            stable = 0;
+        }
+        prev = cur;
+        first = false;
+        std::this_thread::sleep_for(Millis(150));
+    }
+    emit(std::format("note: replicas did not fully converge within {} ms\n", limit.count()));
+}
+
+std::pair<std::string, bool> Runner::snapshot_live() {
+    std::vector<std::string> parts;
+    bool agree = true;
+    std::string first;
+    bool seen = false;
+    for (const auto& id : cluster_->nodes()) {
+        if (!live_[id]) continue;
+        auto st = cluster_->status(id);
+        if (!st) return {std::string{}, false};
+        const std::string f = std::format("{}|{}", st->last_exec, msg::format_db(st->balances));
+        if (!seen) {
+            first = f;
+            seen = true;
+        } else if (f != first) {
+            agree = false;
+        }
+        parts.push_back(id + ":" + f);
+    }
+    return {join(parts, ";"), agree};
+}
+
+void Runner::report_set(const testcase::Set& /*s*/, double elapsed_seconds) {
+    emit("\n-- transactions --\n");
+    double lat_us = 0;
+    int done = 0;
+    for (const auto& o : outcomes_) {
+        emit(std::format("  {:<12} ts={:<3} {:<9} {:6.0f} ms (sends={})\n", o.txn.str(), o.ts,
+                         o.result, static_cast<double>(o.latency.count()) / 1000.0, o.sends));
+        if (o.result != client::kNoReply) {
+            lat_us += static_cast<double>(o.latency.count());
+            ++done;
+        }
+    }
+    if (done > 0) {
+        emit(std::format("  {}/{} replied, avg latency {:.0f} ms, throughput {:.1f} txn/s (wall {:.2f}s)\n",
+                         done, outcomes_.size(), lat_us / 1000.0 / done,
+                         static_cast<double>(done) / elapsed_seconds, elapsed_seconds));
+    } else if (!outcomes_.empty()) {
+        emit(std::format("  0/{} replied (wall {:.2f}s)\n", outcomes_.size(), elapsed_seconds));
+    }
+    if (!snapshot_live().second) {
+        emit("  WARNING: connected replicas do not agree on the datastore\n");
+    }
+    if (opts_.automatic) {
+        print_db();
+        print_view();
+        print_status_all();
+        for (const auto& id : cluster_->nodes()) print_log(id);
+    }
+}
+
+// ------------------------------------------------------------ print functions
+
+void Runner::print_db() {
+    emit("\n-- PrintDB --\n");
+    for (const auto& id : cluster_->nodes()) {
+        auto db = cluster_->db(id);
+        if (!db) {
+            emit(std::format("  {}: error: control call failed\n", id));
+            continue;
+        }
+        const char* mark = live_[id] ? " " : "*";
+        emit(std::format("  {}{} {}\n", id, mark, msg::format_db(*db)));
+    }
+    emit("  (* = disconnected)\n");
+}
+
+void Runner::print_log(const std::string& id) {
+    auto lines = cluster_->log_lines(id);
+    if (!lines) {
+        emit(std::format("\n-- PrintLog {} -- error: control call failed\n", id));
+        return;
+    }
+    auto st = cluster_->status(id);
+    const msg::NodeStatus s = st.value_or(msg::NodeStatus{});
+    emit(std::format("\n-- PrintLog {} -- (live={} leader={} view={} lastExec={} pending={})\n", id,
+                     s.live, s.is_leader, s.ballot.str(), s.last_exec, s.pending));
+    if (lines->empty()) {
+        emit("  (empty)\n");
+        return;
+    }
+    for (const auto& l : *lines) emit(std::format("  {}\n", l.str()));
+}
+
+void Runner::print_status(int seq) {
+    emit(std::format("\n-- PrintStatus seq={} --\n", seq));
+    std::vector<std::string> parts;
+    for (const auto& id : cluster_->nodes()) {
+        auto s = cluster_->seq_status(id, seq);
+        parts.push_back(std::format("{}:{}", id, s.value_or("?")));
+    }
+    emit(std::format("  {}\n", join(parts, "  ")));
+}
+
+void Runner::print_status_all() {
+    int high = 0;
+    for (const auto& id : cluster_->nodes()) {
+        auto st = cluster_->status(id);
+        if (st && st->max_seq > high) high = st->max_seq;
+    }
+    emit("\n-- PrintStatus (all sequence numbers) --\n");
+    if (high == 0) {
+        emit("  (no instances yet)\n");
+        return;
+    }
+    emit(std::format("  seq  {}\n", join(cluster_->nodes(), "  ")));
+    for (int s = 1; s <= high; ++s) {
+        std::vector<std::string> parts;
+        for (const auto& id : cluster_->nodes()) {
+            auto v = cluster_->seq_status(id, s);
+            parts.push_back(std::format("{:<2}", v.value_or("?")));
+        }
+        emit(std::format("  {:<4} {}\n", s, join(parts, "  ")));
+    }
+}
+
+// print_view collects the new-view records from all replicas and merges them by
+// ballot, so a new-view is shown even if the leader that sent it is now
+// disconnected.
+void Runner::print_view() {
+    std::map<msg::Ballot, msg::ViewRecord> merged;
+    for (const auto& id : cluster_->nodes()) {
+        auto vs = cluster_->views(id);
+        if (!vs) continue;
+        for (const auto& v : *vs) {
+            auto it = merged.find(v.ballot);
+            if (it == merged.end() || v.entries.size() > it->second.entries.size()) {
+                merged[v.ballot] = v;
+            }
+        }
+    }
+    std::vector<msg::ViewRecord> all;
+    all.reserve(merged.size());
+    for (const auto& [b, v] : merged) all.push_back(v);  // std::map is in ballot order
+
+    emit("\n-- PrintView --\n");
+    std::size_t cur = 0;
+    for (const auto& v : all) {
+        if (v.set == last_set_) ++cur;
+    }
+    emit(std::format("  new-view messages in set {}: {}\n", last_set_, cur));
+    for (const auto& v : all) {
+        if (v.set == last_set_) print_view_record(v);
+    }
+    if (all.size() > cur) {
+        emit(std::format("  --- earlier sets ({} more new-view messages) ---\n", all.size() - cur));
+        for (const auto& v : all) {
+            if (v.set != last_set_) print_view_record(v);
+        }
+    }
+    emit(std::format("  total new-view messages since startup: {}\n", all.size()));
+}
+
+void Runner::print_view_record(const msg::ViewRecord& v) {
+    emit(std::format("  <NEW-VIEW, {}, AcceptLog> (set {}, {} entries)\n", v.ballot.str(), v.set,
+                     v.entries.size()));
+    for (const auto& e : v.entries) emit(std::format("      {}\n", e.str()));
+}
+
+void Runner::print_state() {
+    emit("\n-- node state --\n");
+    for (const auto& id : cluster_->nodes()) {
+        auto st = cluster_->status(id);
+        if (!st) {
+            emit(std::format("  {}: error: control call failed\n", id));
+            continue;
+        }
+        const char* role = st->is_leader ? "LEADER" : "backup";
+        emit(std::format(
+            "  {} live={:<5} {:<6} view={:<8} promised={:<8} lastExec={:<3} maxSeq={:<3} pending={}\n",
+            id, st->live, role, st->ballot.str(), st->promised.str(), st->last_exec, st->max_seq,
+            st->pending));
+    }
+    const auto hints = hub_->hints();
+    std::vector<std::string> parts;
+    for (const auto& [c, h] : hints) parts.push_back(c + "=" + h);
+    emit(std::format("  believed leader per client: {}\n", join(parts, " ")));
+}
+
+// -------------------------------------------------------------- interactive
+
+void Runner::repl(std::istream& in, const std::vector<testcase::Set>& sets) {
+    std::size_t idx = 0;
+    emit(std::format("\n{}\n", kHelpText));
+    for (;;) {
+        if (idx < sets.size()) {
+            const auto& s = sets[idx];
+            emit(std::format("\nnext: set {} ({} rows, live {})\n", s.number, s.steps.size(),
+                             join(s.live_nodes, ",")));
+        } else {
+            emit("\nno sets left\n");
+        }
+        emit("paxos> ");
+        if (out_ != nullptr) out_->flush();
+        std::string line;
+        if (!std::getline(in, line)) return;
+        const auto f = fields_of(line);
+        if (f.empty()) continue;
+        const std::string cmd = lower(f[0]);
+        if (cmd == "next" || cmd == "n" || cmd == "run") {
+            if (idx >= sets.size()) {
+                emit("no sets left\n");
+                continue;
+            }
+            run_set(sets[idx]);
+            ++idx;
+        } else if (cmd == "skip") {
+            if (idx >= sets.size()) {
+                emit("no sets left\n");
+                continue;
+            }
+            emit(std::format("skipping set {}\n", sets[idx].number));
+            ++idx;
+        } else if (cmd == "printdb" || cmd == "db") {
+            print_db();
+        } else if (cmd == "printlog" || cmd == "log") {
+            if (f.size() < 2) {
+                emit("usage: printlog <node>\n");
+                continue;
+            }
+            print_log(f[1]);
+        } else if (cmd == "printstatus" || cmd == "status") {
+            if (f.size() < 2) {
+                emit("usage: printstatus <seq|all>\n");
+                continue;
+            }
+            if (lower(f[1]) == "all") {
+                print_status_all();
+                continue;
+            }
+            try {
+                print_status(std::stoi(f[1]));
+            } catch (...) {
+                emit("usage: printstatus <seq|all>\n");
+            }
+        } else if (cmd == "printview" || cmd == "view") {
+            print_view();
+        } else if (cmd == "state") {
+            print_state();
+        } else if (cmd == "help" || cmd == "?" || cmd == "h") {
+            emit(std::format("{}\n", kHelpText));
+        } else if (cmd == "quit" || cmd == "q" || cmd == "exit") {
+            return;
+        } else {
+            emit(std::format("unknown command {:?}; try \"help\"\n", f[0]));
+        }
+    }
+}
+
+}  // namespace pb::driver
