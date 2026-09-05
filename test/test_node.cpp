@@ -1,0 +1,412 @@
+// The replica state machine, driven message by message. These are the ports of
+// the Go project's node tests.
+#include "doctest.h"
+
+#include <atomic>
+#include <chrono>
+#include <memory>
+#include <thread>
+#include <vector>
+
+#include "keys/keys.hpp"
+#include "msg/msg.hpp"
+#include "node/node.hpp"
+#include "transport/mem.hpp"
+
+TEST_SUITE("protocol") {
+
+namespace {
+
+// Fixture owns a network and one live, flushed replica.
+struct Fixture {
+  transport::MemNetwork net;
+  std::unique_ptr<node::Node> n;
+
+  explicit Fixture(const std::string& id, msg::AttackSpec attacks = {}) {
+    n = std::make_unique<node::Node>(id, net.endpoint(id), false);
+    n->start();
+    msg::ControlReq req;
+    req.op = msg::kOpFlush;
+    req.cfg.alive = true;
+    req.cfg.replica_timeout_ms = 60000;
+    req.cfg.attacks = std::move(attacks);
+    n->control(req);
+  }
+  ~Fixture() {
+    net.close();
+    n->shutdown();
+  }
+  Fixture(const Fixture&) = delete;
+  Fixture& operator=(const Fixture&) = delete;
+
+  // settle waits until everything already posted has been processed.
+  void settle() { n->run_on([] { return 0; }); }
+
+  node::Status status_of(int seq) {
+    return n->run_on([&] { return n->status_of(seq); });
+  }
+  int balance_of(const std::string& c) {
+    return n->run_on([&] { return n->balance_of(c); });
+  }
+  int view() {
+    return n->run_on([&] { return n->current_view(); });
+  }
+  msg::NodeStats stats() {
+    return n->run_on([&] { return n->counters(); });
+  }
+  void deliver(msg::Kind kind, const auto& setter) {
+    auto env = std::make_shared<msg::Envelope>();
+    env->kind = kind;
+    setter(*env);
+    n->deliver(env);
+    settle();
+  }
+};
+
+msg::RequestPtr transfer_request(const std::string& c, const std::string& from, const std::string& to, int amount,
+                                 std::int64_t ts) {
+  auto r = std::make_shared<msg::Request>();
+  r->client = c;
+  r->type = msg::ReqType::kTransfer;
+  r->sender = from;
+  r->receiver = to;
+  r->amount = amount;
+  r->timestamp = ts;
+  r->sig = keys::sign_as(c, r->sign_bytes());
+  r->seal();
+  return r;
+}
+
+msg::PrePreparePtr pre_prepare(const std::string& leader, int view, int seq, const msg::RequestPtr& req) {
+  auto pp = std::make_shared<msg::PrePrepare>();
+  pp->view = view;
+  pp->seq = seq;
+  pp->digest = req->digest;
+  pp->req = req;
+  pp->from = leader;
+  pp->sig = keys::sign_as(leader, pp->sign_bytes());
+  return pp;
+}
+
+std::vector<msg::PreparePtr> prepares_of(int view, int seq, const std::string& digest,
+                                         const std::vector<std::string>& from) {
+  std::vector<msg::PreparePtr> out;
+  for (const auto& f : from) {
+    auto p = std::make_shared<msg::Prepare>();
+    p->view = view;
+    p->seq = seq;
+    p->digest = digest;
+    p->from = f;
+    p->sig = keys::sign_as(f, p->sign_bytes());
+    out.push_back(p);
+  }
+  return out;
+}
+
+std::shared_ptr<msg::PrepareCert> prepare_cert(const std::string& leader, const msg::PrePreparePtr& pp,
+                                               const std::vector<std::string>& from) {
+  auto c = std::make_shared<msg::PrepareCert>();
+  c->view = pp->view;
+  c->seq = pp->seq;
+  c->digest = pp->digest;
+  c->pre_prep = pp;
+  c->prepares = prepares_of(pp->view, pp->seq, pp->digest, from);
+  c->from = leader;
+  c->sig = keys::sign_as(leader, c->sign_bytes());
+  return c;
+}
+
+msg::CommitCertPtr commit_cert(const std::string& leader, int view, int seq, const std::string& digest,
+                               const std::vector<std::string>& from) {
+  auto cc = std::make_shared<msg::CommitCert>();
+  cc->view = view;
+  cc->seq = seq;
+  cc->digest = digest;
+  for (const auto& f : from) {
+    auto c = std::make_shared<msg::Commit>();
+    c->view = view;
+    c->seq = seq;
+    c->digest = digest;
+    c->from = f;
+    c->sig = keys::sign_as(f, c->sign_bytes());
+    cc->commits.push_back(c);
+  }
+  cc->from = leader;
+  cc->sig = keys::sign_as(leader, cc->sign_bytes());
+  return cc;
+}
+
+const std::vector<std::string>& quorum_ids() {
+  static const std::vector<std::string> ids{"n1", "n2", "n3", "n4", "n5"};
+  return ids;
+}
+
+void deliver_pp(Fixture& f, const msg::PrePreparePtr& pp) {
+  f.deliver(msg::Kind::kPrePrepare, [&](msg::Envelope& e) { e.pre_prepare = pp; });
+}
+
+}  // namespace
+
+TEST_CASE("messages with invalid signatures are dropped and counted") {
+  Fixture f("n2");
+  auto req = transfer_request("A", "A", "B", 3, 1);
+  auto pp = std::make_shared<msg::PrePrepare>(*pre_prepare("n1", 1, 1, req));
+  pp->sig = keys::corrupt(pp->sig);
+  deliver_pp(f, pp);
+  CHECK(f.status_of(1) == node::Status::kNone);
+  CHECK(f.stats().invalid_sigs == 1);
+
+  // A well signed pre-prepare carrying a badly signed client request is
+  // rejected too.
+  auto req2 = std::make_shared<msg::Request>(*transfer_request("A", "A", "B", 3, 2));
+  req2->sig = keys::corrupt(req2->sig);
+  deliver_pp(f, pre_prepare("n1", 1, 2, req2));
+  CHECK(f.status_of(2) == node::Status::kNone);
+}
+
+TEST_CASE("a pre-prepare from a replica that does not lead the view is rejected") {
+  Fixture f("n2");
+  auto req = transfer_request("A", "A", "B", 1, 1);
+  deliver_pp(f, pre_prepare("n5", 1, 1, req));  // n5 does not lead view 1
+  CHECK(f.status_of(1) == node::Status::kNone);
+}
+
+TEST_CASE("a second pre-prepare for the same slot does not overwrite the first") {
+  Fixture f("n2");
+  auto a = transfer_request("A", "A", "B", 1, 1);
+  auto b = transfer_request("C", "C", "D", 1, 1);
+  deliver_pp(f, pre_prepare("n1", 1, 1, a));
+  deliver_pp(f, pre_prepare("n1", 1, 1, b));
+  const std::string digest = f.n->run_on([&] { return f.n->log_entries().at(1).digest; });
+  CHECK(digest == a->digest);
+}
+
+TEST_CASE("prepare certificate validation") {
+  auto req = transfer_request("A", "A", "B", 1, 1);
+  auto pp = pre_prepare("n1", 1, 1, req);
+
+  SUBCASE("too few prepares") {
+    Fixture f("n2");
+    deliver_pp(f, pp);
+    auto cert = prepare_cert("n1", pp, {"n1", "n2", "n3", "n4"});
+    f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = cert; });
+    CHECK(f.status_of(1) == node::Status::kPP);
+  }
+  SUBCASE("a repeated sender does not count twice") {
+    Fixture f("n2");
+    deliver_pp(f, pp);
+    auto cert = prepare_cert("n1", pp, {"n1", "n2", "n3", "n4", "n4"});
+    f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = cert; });
+    CHECK(f.status_of(1) == node::Status::kPP);
+  }
+  SUBCASE("a forged prepare inside the certificate") {
+    Fixture f("n2");
+    deliver_pp(f, pp);
+    auto cert = prepare_cert("n1", pp, quorum_ids());
+    auto bad = std::make_shared<msg::Prepare>(*cert->prepares[2]);
+    bad->sig = keys::corrupt(bad->sig);
+    cert->prepares[2] = bad;
+    f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = cert; });
+    CHECK(f.status_of(1) == node::Status::kPP);
+  }
+  SUBCASE("a valid certificate makes the replica prepared") {
+    Fixture f("n2");
+    deliver_pp(f, pp);
+    auto cert = prepare_cert("n1", pp, quorum_ids());
+    f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = cert; });
+    CHECK(f.status_of(1) == node::Status::kP);
+  }
+  SUBCASE("the certificate carries the pre-prepare for a replica that missed it") {
+    Fixture f("n2");
+    auto cert = prepare_cert("n1", pp, quorum_ids());
+    f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = cert; });
+    CHECK(f.status_of(1) == node::Status::kP);
+  }
+}
+
+TEST_CASE("the same request at two sequence numbers moves money once") {
+  Fixture f("n2");
+  auto req = transfer_request("A", "A", "B", 3, 1);
+  auto run = [&](int seq) {
+    auto pp = pre_prepare("n1", 1, seq, req);
+    deliver_pp(f, pp);
+    auto cert = prepare_cert("n1", pp, quorum_ids());
+    f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = cert; });
+    auto cc = commit_cert("n1", 1, seq, pp->digest, quorum_ids());
+    f.deliver(msg::Kind::kCommitCert, [&](msg::Envelope& e) { e.commit_cert = cc; });
+  };
+  run(1);
+  CHECK(f.balance_of("A") == 7);
+  CHECK(f.balance_of("B") == 13);
+  run(2);
+  CHECK(f.balance_of("A") == 7);
+  CHECK(f.balance_of("B") == 13);
+  CHECK(f.status_of(2) == node::Status::kE);
+}
+
+TEST_CASE("execution waits for every lower sequence number") {
+  Fixture f("n2");
+  auto req = transfer_request("A", "A", "B", 3, 1);
+  auto pp = pre_prepare("n1", 1, 2, req);
+  deliver_pp(f, pp);
+  auto cert = prepare_cert("n1", pp, quorum_ids());
+  f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = cert; });
+  auto cc = commit_cert("n1", 1, 2, pp->digest, quorum_ids());
+  f.deliver(msg::Kind::kCommitCert, [&](msg::Envelope& e) { e.commit_cert = cc; });
+  CHECK(f.status_of(2) == node::Status::kC);
+  CHECK(f.balance_of("A") == 10);
+}
+
+TEST_CASE("a transfer larger than the balance executes as a failure") {
+  Fixture f("n2");
+  auto req = transfer_request("F", "F", "G", 12, 1);
+  auto pp = pre_prepare("n1", 1, 1, req);
+  deliver_pp(f, pp);
+  auto cert = prepare_cert("n1", pp, quorum_ids());
+  f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = cert; });
+  auto cc = commit_cert("n1", 1, 1, pp->digest, quorum_ids());
+  f.deliver(msg::Kind::kCommitCert, [&](msg::Envelope& e) { e.commit_cert = cc; });
+  CHECK(f.status_of(1) == node::Status::kE);
+  CHECK(f.balance_of("F") == 10);
+  CHECK(f.balance_of("G") == 10);
+}
+
+TEST_CASE("build_o fills the gaps and prefers the highest view") {
+  auto req_a = transfer_request("A", "A", "B", 1, 1);
+  auto req_b = transfer_request("C", "C", "D", 2, 1);
+  auto req_c = transfer_request("E", "E", "F", 3, 1);
+
+  auto make_vc = [](const std::string& from, int new_view, std::vector<msg::Prepared> p) {
+    auto vc = std::make_shared<msg::ViewChange>();
+    vc->new_view = new_view;
+    vc->from = from;
+    vc->p = std::move(p);
+    vc->sig = keys::sign_as(from, vc->sign_bytes());
+    return std::static_pointer_cast<const msg::ViewChange>(vc);
+  };
+  auto prepared = [](int seq, int view, const msg::RequestPtr& req, const std::string& leader) {
+    msg::Prepared p;
+    p.seq = seq;
+    p.view = view;
+    p.digest = req->digest;
+    p.pre_prep = pre_prepare(leader, view, seq, req);
+    p.prepares = prepares_of(view, seq, req->digest, quorum_ids());
+    return p;
+  };
+
+  // n4 prepared seq 1 in view 1 with request A; n5 prepared the same slot in
+  // view 2 with request B, which must win. Nothing was prepared at seq 2, and
+  // seq 3 holds request C.
+  std::vector<msg::ViewChangePtr> v{make_vc("n4", 3, {prepared(1, 1, req_a, "n1")}),
+                                    make_vc("n5", 3, {prepared(1, 2, req_b, "n2"), prepared(3, 2, req_c, "n2")})};
+  auto o = node::Node::build_o(3, v, "n3",
+                               [](const std::vector<std::uint8_t>& body) { return keys::sign_as("n3", body); });
+  REQUIRE(o.size() == 3);
+  CHECK(o[0]->digest == req_b->digest);
+  CHECK(o[1]->req->type == msg::ReqType::kNoOp);
+  CHECK(o[2]->digest == req_c->digest);
+  for (std::size_t i = 0; i < o.size(); ++i) {
+    CHECK(o[i]->view == 3);
+    CHECK(o[i]->seq == static_cast<int>(i) + 1);
+    CHECK(o[i]->from == "n3");
+    CHECK(keys::check(*o[i]));
+  }
+}
+
+TEST_CASE("a new view backed by fewer than 2f+1 view changes is rejected") {
+  Fixture f("n3");
+  auto nv = std::make_shared<msg::NewView>();
+  nv->view = 2;
+  for (const auto& id : {"n1", "n3", "n4", "n5"}) {  // only four
+    auto vc = std::make_shared<msg::ViewChange>();
+    vc->new_view = 2;
+    vc->from = id;
+    vc->sig = keys::sign_as(id, vc->sign_bytes());
+    nv->v.push_back(vc);
+  }
+  nv->from = "n2";
+  nv->sig = keys::sign_as("n2", nv->sign_bytes());
+  f.deliver(msg::Kind::kNewView, [&](msg::Envelope& e) { e.new_view = nv; });
+  CHECK(f.view() == 1);
+}
+
+TEST_CASE("flush clears every part of the replica state") {
+  Fixture f("n2");
+  auto req = transfer_request("A", "A", "B", 3, 1);
+  auto pp = pre_prepare("n1", 1, 1, req);
+  deliver_pp(f, pp);
+  auto cert = prepare_cert("n1", pp, quorum_ids());
+  f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = cert; });
+  auto cc = commit_cert("n1", 1, 1, pp->digest, quorum_ids());
+  f.deliver(msg::Kind::kCommitCert, [&](msg::Envelope& e) { e.commit_cert = cc; });
+  REQUIRE(f.balance_of("A") == 7);
+
+  msg::ControlReq flush;
+  flush.op = msg::kOpFlush;
+  flush.cfg.alive = true;
+  flush.cfg.replica_timeout_ms = 60000;
+  f.n->control(flush);
+
+  CHECK(f.balance_of("A") == 10);
+  CHECK(f.status_of(1) == node::Status::kNone);
+  const bool empty = f.n->run_on([&] {
+    return f.n->log_entries().empty() && f.n->applied_count() == 0 && f.n->current_view() == 1 &&
+           f.n->current_seq_counter() == 0 && f.n->counters().executed == 0;
+  });
+  CHECK(empty);
+}
+
+TEST_CASE("a crashed backup logs the pre-prepare but never votes") {
+  transport::MemNetwork net;
+  msg::AttackSpec crash;
+  crash.crash = true;
+  auto n = std::make_unique<node::Node>("n2", net.endpoint("n2"), false);
+  n->start();
+  {
+    msg::ControlReq req;
+    req.op = msg::kOpFlush;
+    req.cfg.alive = true;
+    req.cfg.replica_timeout_ms = 60000;
+    req.cfg.attacks = crash;
+    n->control(req);
+  }
+  // The leader endpoint records what the crashed replica sends it.
+  std::atomic<int> seen{0};
+  auto leader = net.endpoint("n1");
+  leader->set_sink([&seen](msg::EnvelopePtr) { ++seen; });
+
+  auto req = transfer_request("A", "A", "B", 1, 1);
+  auto pp = pre_prepare("n1", 1, 1, req);
+  auto post = [&](msg::EnvelopePtr e) {
+    n->deliver(e);
+    n->run_on([] { return 0; });
+  };
+  {
+    auto e = std::make_shared<msg::Envelope>();
+    e->kind = msg::Kind::kPrePrepare;
+    e->pre_prepare = pp;
+    post(e);
+  }
+  {
+    auto e = std::make_shared<msg::Envelope>();
+    e->kind = msg::Kind::kPrepareCert;
+    e->prepare_cert = prepare_cert("n1", pp, quorum_ids());
+    post(e);
+  }
+  {
+    auto e = std::make_shared<msg::Envelope>();
+    e->kind = msg::Kind::kCommitCert;
+    e->commit_cert = commit_cert("n1", 1, 1, pp->digest, quorum_ids());
+    post(e);
+  }
+
+  CHECK(n->run_on([&] { return n->status_of(1); }) == node::Status::kPP);
+  CHECK(n->run_on([&] { return n->balance_of("A"); }) == 10);
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  CHECK(seen.load() == 0);
+
+  net.close();
+  n->shutdown();
+}
+
+}  // TEST_SUITE
