@@ -68,6 +68,11 @@ type SetResult struct {
 	Balances   map[string][]int // node -> balances in client order
 	Consistent bool
 	Conserved  bool
+	// Comparable lists, in node order, the replicas the agreement check was
+	// drawn from: live, honest, not kept in the dark and still answering. The
+	// first of them is the reference the others were compared against.
+	// Consistent means nothing unless there are at least two.
+	Comparable []string
 	// Unreachable holds one line per replica that did not answer the
 	// inspection calls at the end of the set. A replica that dies is a result
 	// to report, not a reason to abandon the remaining sets.
@@ -226,7 +231,7 @@ func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
 			res.NoReply++
 		}
 	}
-	res.Consistent, res.Conserved = d.invariants(s, res)
+	res.Consistent, res.Conserved, res.Comparable = d.invariants(s, res)
 	return res, nil
 }
 
@@ -279,11 +284,21 @@ func segments(txns []testcase.Txn) [][]int {
 }
 
 // invariants checks that money is conserved on every live replica and that the
-// live replicas that were not kept in the dark agree on the final state.
-func (d *Driver) invariants(s testcase.Set, res SetResult) (consistent, conserved bool) {
+// live replicas that can be compared agree on the final state. It also returns
+// the replicas the agreement check was drawn from, so that the report can say
+// what was compared against what.
+//
+// A replica may be compared when it is live, honest, still answering, and not
+// a target of an in-dark attack — a replica kept in the dark legitimately falls
+// behind, because checkpointing is not implemented. The first such replica is
+// the reference and every other one is compared against it. Picking the
+// reference by that rule rather than taking the first live replica is what
+// makes the check mean something in set 10, where the first live replica, n1,
+// is itself an in-dark target: excluding it from the comparison but leaving it
+// as the reference compared nothing at all, so the check reported agreement
+// whatever the replicas held.
+func (d *Driver) invariants(s testcase.Set, res SetResult) (consistent, conserved bool, comparable []string) {
 	consistent, conserved = true, true
-	var reference []int
-	var refNode string
 	for _, id := range s.Live {
 		bal, ok := res.Balances[id]
 		if !ok {
@@ -297,22 +312,31 @@ func (d *Driver) invariants(s testcase.Set, res SetResult) (consistent, conserve
 		if sum != 10*msg.NumClients {
 			conserved = false
 		}
-		if s.IsByzantine(id) {
+		if s.IsByzantine(id) || darkTarget(s, id) {
 			continue
 		}
-		if reference == nil {
-			reference, refNode = bal, id
-			continue
-		}
-		if !equalInts(reference, bal) {
-			// A replica that a Byzantine node kept in the dark legitimately
-			// falls behind, because checkpointing is not implemented.
-			if !darkTarget(s, id) && !darkTarget(s, refNode) {
-				consistent = false
-			}
+		comparable = append(comparable, id)
+		if !equalInts(res.Balances[comparable[0]], bal) {
+			consistent = false
 		}
 	}
 	return
+}
+
+// agreement renders the agreement verdict together with the replicas it was
+// drawn from. A set can leave fewer than two replicas that may legitimately be
+// compared — every other one is Byzantine, kept in the dark or gone — and there
+// "true" would claim a check that never ran.
+func (r SetResult) agreement() string {
+	n := len(r.Comparable)
+	if n < 2 {
+		word := "replicas"
+		if n == 1 {
+			word = "replica"
+		}
+		return fmt.Sprintf("n/a (%d comparable %s)", n, word)
+	}
+	return fmt.Sprintf("%v (%d comparable replicas, reference %s)", r.Consistent, n, r.Comparable[0])
 }
 
 // darkTarget reports whether a Byzantine replica in this set was configured to
@@ -375,8 +399,8 @@ func (d *Driver) Summary(res SetResult) {
 	}
 	d.printf("highest view installed on an honest live replica: %d; view changes completed: %d; view-change rounds started: %d\n",
 		res.FinalView, res.Installed, res.Rounds)
-	d.printf("money conserved on every live replica: %v; honest live replicas agree: %v\n",
-		res.Conserved, res.Consistent)
+	d.printf("money conserved on every live replica: %v; honest live replicas agree: %s\n",
+		res.Conserved, res.agreement())
 	for _, u := range res.Unreachable {
 		d.printf("  ! replica did not answer the inspection calls: %s\n", u)
 	}

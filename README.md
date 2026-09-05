@@ -640,6 +640,36 @@ Money is conserved (100 units) on every live replica in every set, and every
 honest live replica that was not kept in the dark ends each set with an
 identical datastore.
 
+### The two invariants each set is checked against
+
+The last line of every set's report is
+
+```
+money conserved on every live replica: true; honest live replicas agree: true (4 comparable replicas, reference n3)
+```
+
+**Conservation** is per replica and needs no reference: every live replica's ten
+balances must still add up to 100, whatever else it did.
+
+**Agreement** compares datastores, so it needs a replica to compare against, and
+not every replica may serve. A Byzantine one may hold anything, and one that a
+Byzantine node keeps in the dark legitimately falls behind because there is no
+checkpointing (§10). The **reference is therefore the first live replica that is
+honest, answering and not an in-dark target**, and every other replica meeting
+the same three conditions is compared against it — which is why the report names
+the reference and counts the replicas the comparison was drawn from. Set 10 is
+the set that makes this matter: its first two live replicas, `n1` and `n2`, are
+the in-dark targets of `n7`, so the comparison runs over `n3`..`n6`. Taking the
+first live replica as the reference and merely excluding it from the comparison
+compared nothing at all there, and the set reported agreement however far apart
+the replicas were.
+
+A set can also leave fewer than two comparable replicas, at which point there is
+nothing to compare. The report then says
+`honest live replicas agree: n/a (1 comparable replica)` rather than claiming a
+check that never ran. None of the supplied sets is in that position — the
+smallest comparison set is the four replicas of sets 4, 7 and 10.
+
 Set 7 attempts five rounds rather than six because the timer doubles across
 consecutive rounds and is only cleared by catching up (§5.1); a set that can
 never agree therefore backs off instead of spinning. The outcome — no
