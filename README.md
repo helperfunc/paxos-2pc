@@ -200,10 +200,20 @@ held` line; ballot numbers and the entry list a new leader carried forward;
 whether a transfer had to be re-submitted past a lock, and how often; which
 replica of a cluster answered, and how many views a set installed — leadership
 is demand-driven and the eligible replicas are staggered by 40 ms, so a
-scheduling hiccup on a shared machine hands a cluster to another of its nodes.
+scheduling hiccup on a shared machine hands a cluster to another of its nodes;
+and the outcome of a transfer that raced the client's retry budget. That last
+one is the only interesting exclusion: a cross-shard transfer whose participant
+cluster has no majority is resolved by the coordinator's two-second deadline
+after an election, about three seconds into the client's four-second budget, so
+whether the driver prints `aborted` or `noreply` — and whether the set counts
+one more reply received — is decided by which of the two finishes first. The
+system does the same thing either way, and every balance it produces is still
+compared. Only an outcome the client waited 2.5 s or more for is treated this
+way.
+
 Everything else must match: the order of the rows, every status, every balance
-in `PrintDB`, and every line of `Performance`. Set 4 of `testcases.csv` and of
-`testcases_new.csv` is compared in the `--serial` run only, where no race
+in `PrintDB`, and every other line of `Performance`. Set 4 of `testcases.csv`
+and of `testcases_new.csv` is compared in the `--serial` run only, where no race
 decides which of its four contending transfers wins the lock.
 
 The comparison runs in this process on the in-memory transport, with the

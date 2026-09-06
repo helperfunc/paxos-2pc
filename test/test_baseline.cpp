@@ -101,6 +101,12 @@ std::vector<std::string> normalise(const std::string& text, int skip_set)
     // all still compared -- say so.  Anything answered in under 2.5 s of the
     // 4 s budget is nowhere near the race and keeps its status.
     static const std::regex re_slow(R"(-> (aborted|noreply) \((\d+)ms, ([^)]*)\))");
+    // The same race decides whether the client was answered at all, so a set
+    // that holds one of those lines also has a reply count that moves by one.
+    // Every other figure of its Performance block -- what was submitted, what
+    // committed, the throughput and the invariant below it -- is unaffected and
+    // still compared, and so is every set that has no such line.
+    static const std::regex re_replies(R"(^  replies received       : \d+$)");
     // Which replica of a cluster answered.  Leadership is demand-driven and
     // the replicas that may take it are staggered by a few milliseconds only,
     // so a scheduling hiccup on a shared machine is enough to hand a cluster
@@ -119,12 +125,14 @@ std::vector<std::string> normalise(const std::string& text, int skip_set)
     std::istringstream in(text);
     std::string line;
     bool skipping = false;
+    bool raced = false; // this set holds an outcome that raced the retry budget
     while (std::getline(in, line)) {
         while (!line.empty() && (line.back() == ' ' || line.back() == '\t' || line.back() == '\r')) {
             line.pop_back();
         }
         if (std::smatch m; std::regex_match(line, m, re_set_heading)) {
             skipping = skip_set != 0 && m[1].str() == std::to_string(skip_set);
+            raced = false;
         }
         if (skipping) {
             continue;
@@ -149,6 +157,10 @@ std::vector<std::string> normalise(const std::string& text, int skip_set)
         }
         if (std::smatch m; std::regex_search(line, m, re_slow) && std::stoi(m[2].str()) >= 2500) {
             line = m.prefix().str() + "-> <slow> (<t>ms, <n>)" + m.suffix().str();
+            raced = true;
+        }
+        if (raced) {
+            line = std::regex_replace(line, re_replies, "  replies received       : <n>");
         }
         line = std::regex_replace(line, re_latency, "(<t>ms,");
         line = std::regex_replace(line, re_set_wall, "set wall time <t>");
