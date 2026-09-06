@@ -490,16 +490,17 @@ void Driver::print_checkpoints() {
 
 // report prints one completed set the way --auto prints it. Both --auto and the
 // prompt's 'printall' call it, so neither can grow a section the other does not
-// have.
-void Driver::report(const SetResult& res) {
-  summary(res);
-  print_db();
-  print_all_status();
-  print_view();
+// have, and --summary is a section left out here rather than a second formatter
+// that would have to be kept in step with this one.
+void Driver::report(const SetResult& res, Sections sections) {
+  if (sections.summary) summary(res);
+  if (sections.db) print_db();
+  if (sections.status) print_all_status();
+  if (sections.view) print_view();
   // Only when checkpointing was asked for. The prompt command stays available
   // either way, and says so when nothing was configured.
-  if (cfg_.checkpoint_period > 0) print_checkpoints();
-  print_all_logs();
+  if (sections.checkpoints && cfg_.checkpoint_period > 0) print_checkpoints();
+  if (sections.logs) print_all_logs();
 }
 
 void Driver::print_all() {
@@ -532,7 +533,7 @@ std::expected<void, std::string> Driver::run(const std::vector<testcase::Set>& s
     }
     last_ = *res;
     if (cfg_.auto_run) {
-      report(*res);
+      report(*res, cfg_.summary_only ? Sections::brief() : Sections::all());
       continue;
     }
     summary(*res);

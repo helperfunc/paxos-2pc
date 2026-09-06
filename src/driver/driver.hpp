@@ -25,6 +25,12 @@ using Millis = std::chrono::milliseconds;
 // Config holds the tunables of one driver run.
 struct Config {
   bool auto_run = false;
+  // summary_only shortens each set's --auto report to what the set did and the
+  // datastore it left behind: the summary block and PrintDB, without the
+  // per-replica detail. It is read only in auto mode, because the prompt prints
+  // the sections one command at a time anyway and its 'printall' is defined as
+  // the whole --auto block.
+  bool summary_only = false;
   bool verbose = false;
   std::vector<int> sets;
   Millis stagger{10};
@@ -103,6 +109,25 @@ struct SetResult {
   std::vector<std::string> unreachable;
 };
 
+// Sections says which parts of a set's report Driver::report prints. It is a
+// filter on the one report, not a second report: --summary leaves sections out
+// rather than formatting anything differently, so a line that appears in both
+// reports is the same line.
+struct Sections {
+  bool summary = true;      // the === Set N === block and the per-transaction results
+  bool db = true;           // PrintDB
+  bool status = true;       // PrintStatus for every sequence number
+  bool view = true;         // PrintView
+  bool checkpoints = true;  // PrintCheckpoints, and only when checkpointing is on
+  bool logs = true;         // PrintLog for every replica
+
+  // all is the --auto block, which is also what the prompt's 'printall' prints.
+  static Sections all() { return Sections{}; }
+  // brief is what --auto --summary leaves: what the set did, and the datastore
+  // every replica ended it with.
+  static Sections brief() { return Sections{true, true, false, false, false, false}; }
+};
+
 // Sink is where the driver writes its report.
 using Sink = std::function<void(std::string_view)>;
 
@@ -127,8 +152,9 @@ class Driver {
   // report prints one completed set the way --auto prints it: the summary, then
   // the print functions, in the order --auto has always printed them. --auto
   // and the prompt's 'printall' both come through here, so the two cannot drift
-  // apart.
-  void report(const SetResult& res);
+  // apart. sections is how --summary shortens the block; it never changes how a
+  // section that is printed is printed.
+  void report(const SetResult& res, Sections sections = Sections::all());
   // print_all is the prompt's 'printall': the whole --auto block for the set
   // that finished last, or a line saying that no set has.
   void print_all();

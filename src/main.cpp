@@ -1,7 +1,7 @@
 // pbftbank_cpp is the entry point for the linear-PBFT banking application.
 //
 //   pbftbank_cpp node  --id n3 --listen 127.0.0.1:9403 --peers n1=...,n7=... --client 127.0.0.1:9400
-//   pbftbank_cpp run   --tests tests/testcases.csv [--auto] [--sets 1,5] [--verbose]
+//   pbftbank_cpp run   --tests tests/testcases.csv [--auto [--summary]] [--sets 1,5] [--verbose]
 //   pbftbank_cpp bench [--ops 200] [--accounts 100] [--hot 10] [--skew 0.9] [--clients 10]
 //
 // 'run' spawns the seven replica processes itself, hosts the ten clients in its
@@ -46,7 +46,8 @@ void usage() {
       "usage:\n"
       "  pbftbank_cpp node --id <nX> --listen <addr> --peers n1=addr,...,n7=addr --client <addr>\n"
       "                    [--verbose] [--exit-with-parent]\n"
-      "  pbftbank_cpp run  --tests <file.csv> [--auto] [--sets 1,5] [--verbose] [--in-process]\n"
+      "  pbftbank_cpp run  --tests <file.csv> [--auto [--summary]] [--sets 1,5] [--verbose]\n"
+      "                    [--in-process]\n"
       "  pbftbank_cpp bench [--ops 200] [--accounts 100] [--hot 10] [--skew 0.9] [--clients 10]\n"
       "\n"
       "'pbftbank_cpp run' spawns the seven replica processes itself; 'pbftbank_cpp node' is\n"
@@ -289,6 +290,9 @@ int run_driver(int argc, char** argv) {
   }
   driver::Config cfg = driver::default_config();
   cfg.auto_run = f.flag("auto");
+  // --summary is a shorter --auto report; on its own it has nothing to shorten,
+  // because the prompt prints its sections one command at a time.
+  cfg.summary_only = f.flag("summary");
   cfg.verbose = f.flag("verbose");
   cfg.client_timeout = f.duration("client-timeout", cfg.client_timeout);
   cfg.replica_timeout = f.duration("replica-timeout", cfg.replica_timeout);

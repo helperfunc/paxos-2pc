@@ -93,6 +93,23 @@ sequence number seen, `PrintView`, and `PrintLog` for all seven replicas —
 plus `PrintCheckpoints`, but only when `--checkpoint-period` switched
 checkpointing on (§15).
 
+`--auto --summary` shortens that block to what the set did and the datastore it
+left behind: the `=== Set N ===` header, the per-transaction result lines, the
+counts and the two verdicts, and the `PrintDB` table — no `PrintStatus`, no
+`PrintView`, no `PrintLog`, no `PrintCheckpoints`. It is the whole test file at
+a glance, about 290 lines instead of about 3,250:
+
+```powershell
+.\build\pbftbank_cpp.exe run --tests tests\testcases.csv --auto --summary
+```
+
+It is a filter on the one report, not a second one: `--summary` chooses which
+sections `Driver::report` prints and changes nothing about how any of them is
+printed, so a line that appears in both reports is the same line. Without it the
+`--auto` output is what it has always been, which §15.5's baseline test pins.
+`--summary` on its own does nothing: the prompt prints these sections one
+command at a time, and its `printall` is defined as the whole `--auto` block.
+
 ### Run the SmallBank benchmark
 
 ```powershell
@@ -107,6 +124,7 @@ Same seven replicas, same consensus path; §15.4.
 | --- | --- | --- |
 | `--tests` | `tests/testcases.csv` | test file |
 | `--auto` | off | run every selected set without prompting |
+| `--summary` | off | with `--auto`, print only the summary block and `PrintDB` for each set |
 | `--sets 1,5` | all | run only these sets |
 | `--verbose` | off | print protocol events as they happen |
 | `--in-process` | off | run the replicas as event loops in this process instead of as processes (handy for debugging) |
@@ -169,7 +187,7 @@ Fourteen CTest entries, all green (about 3 minutes in total):
 | `integration` | both CSV files replayed end to end in one process, plus the set-7, agreement-check and failure-handling regressions | 49 s |
 | `viewchange` | set 10 run against the stall hook (§9.1.1): a slow leader must not be deposed, a view change that does fire must not cost a request, and the progress rule against a fixed budget under the same squeeze | 14 s |
 | `baseline` | both CSV files on the shipped defaults, compared line for line with the report the plain two-phase protocol produced before any bonus feature existed (§15.5) | 46 s |
-| `report` | the prompt's `printall` against the block `--auto` prints for the same set | 15 s |
+| `report` | the prompt's `printall` against the block `--auto` prints for the same set, and the sections `--auto --summary` keeps and drops | 15 s |
 | `checkpoint` | the whole test file at a small checkpoint period, the in-dark replica of set 4 restored by a state transfer, and `PrintCheckpoints` (§15.1) | 23 s |
 | `fastpath` | full certificates from both ends, the safety condition, the cross-view bookkeeping, and which sets can take the fast path at all (§15.2) | 23 s |
 | `tsig` | Shoup's scheme on its own: shares and their proofs, any *t* of *n* combining to the same signature, a corrupted share found and dropped (§15.3) | 1.6 s |

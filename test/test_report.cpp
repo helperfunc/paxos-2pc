@@ -1,9 +1,11 @@
-// The per-set report: the block --auto prints after every set, and the prompt's
-// 'printall', which prints that same block on demand.
+// The per-set report: the block --auto prints after every set, the prompt's
+// 'printall', which prints that same block on demand, and --summary, which
+// prints a slice of it.
 //
-// Both go through Driver::report, and this suite is what holds them together: a
-// section added to one of them has to appear in the other, in the same place,
-// or the comparison below fails.
+// All three go through Driver::report, and this suite is what holds them
+// together: a section added to one of them has to appear in the other, in the
+// same place, or the comparison below fails, and --summary has to be that block
+// with sections left out rather than a second formatter.
 #include "doctest.h"
 
 #include <cstdlib>
@@ -127,6 +129,63 @@ TEST_CASE("printall says so when no set has completed") {
   cluster.close();
 
   CHECK(out == "no set has completed yet\n");
+}
+
+namespace {
+
+// run_auto runs the set under --auto, with or without --summary, and returns
+// the report.
+std::string run_auto(bool summary_only) {
+  const auto sets = demo_sets();
+  driver::Config cfg = report_config();
+  cfg.auto_run = true;
+  cfg.summary_only = summary_only;
+  driver::MemCluster cluster(false);
+  client::Hub hub(cluster.client_transport(), cfg.client_timeout, cfg.min_attempts);
+  hub.start();
+  std::string out;
+  driver::Driver d(cfg, &cluster, &hub, driver::string_sink(&out));
+  auto ok = d.run(sets, nullptr);
+  CHECK_MESSAGE(ok.has_value(), "running set 1 of demo.csv");
+  hub.stop();
+  cluster.close();
+  return out;
+}
+
+}  // namespace
+
+// --summary keeps the summary block and PrintDB and drops the per-replica
+// detail. The full report is checked in the same test, so a filter that dropped
+// the wrong sections -- or that dropped nothing -- fails one half or the other.
+TEST_CASE("--auto --summary prints the summary and PrintDB and nothing else") {
+  const std::string brief = run_auto(true);
+  const std::string full = run_auto(false);
+
+  // What --summary keeps: the header, one line per transaction, the counts and
+  // the two verdicts, and the datastore of every replica.
+  for (const char* kept : {"=== Set 1 ===", "live=[n1 n2 n3 n4 n5]", "transactions: 10, replied: ",
+                           "money conserved on every live replica: ", "-- PrintDB --", "\nn7    "}) {
+    CAPTURE(kept);
+    CHECK_MESSAGE(brief.find(kept) != std::string::npos, "--summary dropped ", kept);
+  }
+  // The per-transaction result lines, whatever the transactions did.
+  CHECK(brief.find("\n  (A, B, 1)      A        ") != std::string::npos);
+
+  // What it drops. Each of them is in the full report, so these are checks on
+  // the filter and not on the spelling of a header that has moved.
+  for (const char* dropped : {"-- PrintStatus (all sequence numbers) --", "PrintStatus(1):", "-- PrintView --",
+                              "-- PrintLog(n1) --", "-- PrintLog(n7) --", "-- PrintCheckpoints --"}) {
+    CAPTURE(dropped);
+    CHECK_MESSAGE(brief.find(dropped) == std::string::npos, "--summary printed ", dropped);
+  }
+  for (const char* header : {"-- PrintStatus (all sequence numbers) --", "PrintStatus(1):", "-- PrintView --",
+                             "-- PrintLog(n1) --", "-- PrintLog(n7) --"}) {
+    CAPTURE(header);
+    CHECK_MESSAGE(full.find(header) != std::string::npos, "the full --auto report has no ", header);
+  }
+  // PrintCheckpoints is in neither: checkpointing is off, and --summary must not
+  // be what switches a section on.
+  CHECK(full.find("-- PrintCheckpoints --") == std::string::npos);
 }
 
 }  // TEST_SUITE
