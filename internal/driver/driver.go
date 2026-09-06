@@ -45,9 +45,15 @@ type Runner struct {
 	clients *client.Set
 	out     io.Writer
 
-	live     map[string]bool
-	outcomes []client.Outcome // outcomes of the set that was run last
+	live map[string]bool
+
+	// The set that was run last, kept so that its report can be printed again
+	// by the prompt's printall.
+	outcomes []client.Outcome     // what its transactions returned
+	elapsed  time.Duration        // how long they took
+	late     []client.LateOutcome // the late outcomes it reported
 	lastSet  int
+	reported bool // false until the first set has been reported
 }
 
 // NewRunner wires the client set to the cluster.
@@ -251,7 +257,48 @@ func (r *Runner) snapshotLive() (string, bool) {
 	return strings.Join(parts, ";"), agree
 }
 
+// sections selects which of the print functions a set report dumps. --auto has
+// always dumped every one of them; at the prompt none of them belong in the
+// report, since they are commands there, and printall is all of them at once.
+type sections uint
+
+const (
+	secDB sections = 1 << iota
+	secCheckpoints
+	secView
+	secStatus
+	secLog
+
+	sectionsNone sections = 0
+	sectionsFull          = secDB | secCheckpoints | secView | secStatus | secLog
+)
+
+// autoSections is what the report of a set that has just run dumps.
+func (r *Runner) autoSections() sections {
+	if !r.opts.Auto {
+		return sectionsNone
+	}
+	return sectionsFull
+}
+
+// reportSet reports the set that has just run, and keeps what printReport
+// needs to print the same report again for printall.
 func (r *Runner) reportSet(s testcase.Set, elapsed time.Duration) {
+	r.elapsed = elapsed
+	// Taken once, here, rather than where they are printed: they are this
+	// set's, and printall has to be able to print the same section again.
+	r.late = r.clients.TakeLate()
+	r.reported = true
+	r.printReport(r.autoSections())
+	_ = s
+}
+
+// printReport prints the report of the set that ran last: its transaction
+// results, then the sections sec selects, then the late outcomes. It is the
+// only place a set report is formatted - --auto asks for every section, the
+// prompt for none of them, and printall prints the whole of it again - so the
+// two cannot drift apart.
+func (r *Runner) printReport(sec sections) {
 	r.printf("\n-- transactions --\n")
 	var lat time.Duration
 	done := 0
@@ -266,20 +313,26 @@ func (r *Runner) reportSet(s testcase.Set, elapsed time.Duration) {
 	if done > 0 {
 		r.printf("  %d/%d replied, avg latency %.0f ms, throughput %.1f txn/s (wall %.2fs)\n",
 			done, len(r.outcomes), float64(lat.Microseconds())/1000/float64(done),
-			float64(done)/elapsed.Seconds(), elapsed.Seconds())
+			float64(done)/r.elapsed.Seconds(), r.elapsed.Seconds())
 	} else if len(r.outcomes) > 0 {
-		r.printf("  0/%d replied (wall %.2fs)\n", len(r.outcomes), elapsed.Seconds())
+		r.printf("  0/%d replied (wall %.2fs)\n", len(r.outcomes), r.elapsed.Seconds())
 	}
 	if _, agree := r.snapshotLive(); !agree {
 		r.printf("  WARNING: connected replicas do not agree on the datastore\n")
 	}
-	if r.opts.Auto {
+	if sec&secDB != 0 {
 		r.PrintDB(false)
-		if r.opts.CheckpointPeriod > 0 {
-			r.PrintCheckpoints()
-		}
+	}
+	if sec&secCheckpoints != 0 && r.opts.CheckpointPeriod > 0 {
+		r.PrintCheckpoints()
+	}
+	if sec&secView != 0 {
 		r.PrintView()
+	}
+	if sec&secStatus != 0 {
 		r.PrintStatusAll()
+	}
+	if sec&secLog != 0 {
 		for _, id := range r.cluster.Nodes() {
 			r.PrintLog(id)
 		}
@@ -287,17 +340,31 @@ func (r *Runner) reportSet(s testcase.Set, elapsed time.Duration) {
 	// Last, and only if there are any: the late outcomes are an addition to
 	// this report, so they are appended after every section the set has always
 	// printed rather than displacing one of them.
-	r.reportLate()
-	_ = s
+	r.printLate(r.late)
 }
 
-// reportLate lists the replies that arrived during this set for requests
+// PrintAll prints the whole report of the most recently completed set again:
+// the same sections --auto dumps, in the same order, from the same function.
+// It is the printall command.
+func (r *Runner) PrintAll() {
+	if !r.reported {
+		r.printf("no set has completed yet\n")
+		return
+	}
+	r.printReport(sectionsFull)
+}
+
+// reportLate takes the late outcomes that have arrived since they were last
+// taken and prints them. A set takes its own in reportSet; this is what the
+// final report uses for the ones that arrived after the last set.
+func (r *Runner) reportLate() { r.printLate(r.clients.TakeLate()) }
+
+// printLate lists the replies that arrived during this set for requests
 // whose client had already given up - including requests issued in an earlier
 // set, which is the normal case: an abandoned request completes once a quorum
 // comes back (sets 5 -> 6 of testcases.csv), or is reported superseded once a
 // newer request from the same client has committed ahead of it.
-func (r *Runner) reportLate() {
-	late := r.clients.TakeLate()
+func (r *Runner) printLate(late []client.LateOutcome) {
 	if len(late) == 0 {
 		return
 	}

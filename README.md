@@ -69,6 +69,8 @@ printstatus all   status of every sequence number
 printview         the new-view messages exchanged            (PrintView)
 printcheckpoints  the checkpoints every node holds           (§6)
 printdb --all     the datastore including the SmallBank keys
+printall          the whole report of the last completed set, exactly as
+                  --auto prints it                           (§5)
 bench [k=v ...]   run the SmallBank benchmark                (§7)
 state             compact per-node status table
 help              show the command list
@@ -484,6 +486,13 @@ brings forward a relay that §4.8 was going to do anyway.
   are listed first with their count, followed by the earlier ones and the total
   since startup. The startup election counts as a new-view (with an empty
   AcceptLog).
+
+At the prompt each of them is a command of its own, and `printall` is all of
+them at once: it prints the whole report of the set that completed last - every
+section above, in the order `--auto` prints them, over that set's own results
+rather than a fresh measurement of them - by calling the very same function
+`--auto` calls, so the two cannot drift apart. Before any set has completed it
+says so in one line instead.
 
 ---
 
