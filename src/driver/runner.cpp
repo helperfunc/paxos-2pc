@@ -2,10 +2,10 @@
 
 #include <algorithm>
 #include <chrono>
-#include <cmath>
 #include <format>
 #include <future>
 #include <istream>
+#include <numeric>
 #include <ostream>
 #include <thread>
 

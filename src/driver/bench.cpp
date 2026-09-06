@@ -4,7 +4,6 @@
 #include <charconv>
 #include <cstdlib>
 #include <format>
-#include <numeric>
 
 namespace pb::driver {
 
