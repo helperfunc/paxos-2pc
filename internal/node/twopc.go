@@ -38,6 +38,13 @@ func (c *coordState) sendDecision(n *Node, now time.Time) {
 }
 
 // partState is the participant cluster's view of one cross-shard transaction.
+//
+// A participant that has voted PREPARED is *in doubt* until it learns the
+// outcome, and it never resolves that doubt by itself: the coordinator may
+// already have committed.  nextAsk drives the termination protocol instead --
+// while in doubt the leader asks the coordinator cluster for the decision every
+// Timers.Decision, and the locks the prepare round took stay held.  That is the
+// blocking behaviour two-phase commit requires.
 type partState struct {
 	txn       msg.Txn
 	seq       int
@@ -47,9 +54,31 @@ type partState struct {
 	proposed  bool // the second-round entry has been proposed
 	decided   bool
 	pending   msg.Kind  // decision that arrived before our prepare executed
-	inquire   bool      // in-doubt after a leader change
-	nextAsk   time.Time // next inquiry
-	giveUp    time.Time // abort unilaterally after this
+	nextAsk   time.Time // next DECISION-REQUEST; zero while we are not in doubt
+}
+
+// askDecision sends one round of the termination protocol.  It goes to every
+// node of the coordinator cluster, not just its leader: the cluster may have
+// none, and any node that knows the outcome can answer.
+func (p *partState) askDecision(n *Node, now time.Time) {
+	p.nextAsk = now.Add(n.tm.Decision)
+	n.vlog("2pc decision request for %s to c%d", p.txn.ID, n.cfg.ClusterOf(p.txn.Sender))
+	n.broadcastCluster(n.cfg.ClusterOf(p.txn.Sender),
+		&msg.Message{Kind: msg.TPCDecisionReq, Txn: p.txn, Seq: p.seq})
+}
+
+// inDoubtParticipant reports whether this replica holds a transaction it has
+// prepared as a participant and has not yet been told the outcome of.  Its
+// locks cannot be released until a leader of this cluster runs the termination
+// protocol, so the cluster needs one even when no client is asking for
+// anything.
+func (n *Node) inDoubtParticipant() bool {
+	for _, p := range n.parts {
+		if p.prepared && !p.decided && !p.proposed {
+			return true
+		}
+	}
+	return false
 }
 
 // startCross runs the coordinator side of a cross-shard transfer: check the
@@ -113,19 +142,20 @@ func (n *Node) onTwoPC(m *msg.Message) {
 		if c := n.coords[t.ID]; c != nil {
 			c.acked = true
 		}
-	case msg.TPCInquire:
-		n.onInquire(m)
-	case msg.TPCOutcome:
+	case msg.TPCDecisionReq:
+		n.onDecisionRequest(m)
+	case msg.TPCDecision:
 		p := n.parts[t.ID]
-		if p == nil || p.decided || p.proposed || !n.isLeader {
+		if p == nil || p.decided || p.proposed || !p.prepared || !n.isLeader {
 			return
 		}
 		ph := msg.Abrt
 		if m.Outcome == "C" {
 			ph = msg.Cmt
 		}
+		n.vlog("2pc decision %s learned for %s", m.Outcome, t.ID)
 		p.proposed = true
-		p.inquire = false
+		p.nextAsk = time.Time{}
 		n.propose(msg.Entry{Seq: p.seq, Phase: ph, Second: true, Txn: t})
 	}
 }
@@ -205,22 +235,103 @@ func (n *Node) onDecision(m *msg.Message) {
 		return
 	}
 	p.proposed = true
-	p.inquire = false
+	p.nextAsk = time.Time{}
 	n.propose(msg.Entry{Seq: p.seq, Phase: ph, Second: true, Txn: t})
 }
 
-// onInquire answers a participant that lost its coordinator mid-transaction.
-func (n *Node) onInquire(m *msg.Message) {
+// onDecisionRequest is the coordinator cluster's side of the termination
+// protocol.  Every node of the cluster receives the request, because the
+// participant cannot know which of them leads -- or whether any of them does.
+//
+//   - A node that already knows the decision answers it, leader or not.  That
+//     is what lets a participant finish the moment a single coordinator replica
+//     comes back, with no election at all.
+//   - A node that has a P entry but no decision treats the request as a pending
+//     client request: the leader resolves the in-doubt entry, and a cluster
+//     with no leader starts its election timer, so an inquiry alone can wake a
+//     recovered coordinator cluster that has had no client request since.
+//   - A node that has never heard of the transaction stays silent.  Answering
+//     "abort" here would be wrong: it may simply be a replica that missed the
+//     prepare round, while a majority of its cluster committed the C entry.
+func (n *Node) onDecisionRequest(m *msg.Message) {
 	t := m.Txn
-	r, ok := n.done[t.ID]
-	if !ok {
+	if out, ok := n.decisionFor(t.ID); ok {
+		n.send(m.From, &msg.Message{Kind: msg.TPCDecision, Txn: t, Outcome: out})
 		return
 	}
-	out := "A"
-	if r.status == msg.StatusSuccess {
-		out = "C"
+	if n.prepEntry(t.ID) == nil && n.coords[t.ID] == nil {
+		return
 	}
-	n.send(m.From, &msg.Message{Kind: msg.TPCOutcome, Txn: t, Outcome: out})
+	if !n.leaderOrDefer(m) {
+		return
+	}
+	n.resolveInDoubt(t)
+}
+
+// decisionFor reports the outcome this node has recorded for a transaction, if
+// it has one: either the reply it produced for the client (the checkpointed
+// outcome) or a committed second-round entry that has not executed yet.
+func (n *Node) decisionFor(id string) (string, bool) {
+	if r, ok := n.done[id]; ok {
+		if r.status == msg.StatusSuccess {
+			return "C", true
+		}
+		return "A", true
+	}
+	for _, e := range n.caLog {
+		if e.Committed && e.Txn.ID == id {
+			if e.Phase == msg.Cmt {
+				return "C", true
+			}
+			return "A", true
+		}
+	}
+	return "", false
+}
+
+// prepEntry finds the committed prepare entry of a transaction.
+func (n *Node) prepEntry(id string) *msg.Entry {
+	for _, e := range n.seqLog {
+		if e.Committed && e.Phase == msg.Prep && e.Txn.ID == id {
+			return e
+		}
+	}
+	return nil
+}
+
+// resolveInDoubt is the coordinator leader's reaction to a decision request for
+// a transaction it has a prepare entry for but no decision.  If it never built
+// coordinator state for the entry -- it inherited it from a dead leader -- it
+// adopts it now with an expired deadline, so the rule in tickCoordinators
+// decides ABORT immediately.
+//
+// Deciding ABORT for such an entry is safe.  A 2PC COMMIT is only ever sent
+// after the C entry has been committed by a majority of this cluster, and any
+// entry a majority committed appears in the promise quorum a new leader merges
+// its log from.  So a leader that finds no C entry can be certain none was
+// committed, and therefore that no COMMIT was ever sent: nobody can have been
+// told that the transaction committed.
+func (n *Node) resolveInDoubt(t msg.Txn) {
+	c := n.coords[t.ID]
+	if c == nil {
+		e := n.prepEntry(t.ID)
+		if e == nil {
+			return
+		}
+		n.vlog("adopting in-doubt coordinator entry seq=%d txn=%s", e.Seq, t.ID)
+		c = &coordState{
+			txn:      t,
+			seq:      e.Seq,
+			part:     n.cfg.ClusterOf(t.Receiver),
+			deadline: time.Now(),
+		}
+		n.coords[t.ID] = c
+	}
+	if c.decided {
+		c.sendDecision(n, time.Now())
+		return
+	}
+	n.tickCoordinators(time.Now())
 }
 
 // tickCoordinators applies the coordinator's decision rules and re-sends the
@@ -246,56 +357,51 @@ func (n *Node) tickCoordinators(now time.Time) {
 	}
 }
 
-// tickParticipants drives deferred decisions and in-doubt resolution.
+// tickParticipants drives deferred decisions and the termination protocol.
+//
+// The protocol runs for as long as the participant is in doubt: it never gives
+// up and never decides on its own, so a coordinator cluster that stays without
+// a majority for the rest of the test set leaves the participant holding its
+// locks -- the blocking two-phase commit is famous for.  The traffic is bounded
+// at one round per Timers.Decision per in-doubt transaction, and the flush that
+// starts the next set clears everything.
 func (n *Node) tickParticipants(now time.Time) {
 	if !n.isLeader {
 		return
 	}
 	for _, p := range n.parts {
-		if p.decided || p.proposed {
+		if p.decided || p.proposed || !p.prepared {
 			continue
 		}
-		if p.pending != msg.Unknown && p.prepared {
+		if p.pending != msg.Unknown {
 			ph := msg.Abrt
 			if p.pending == msg.TPCCommit {
 				ph = msg.Cmt
 			}
 			p.proposed = true
+			p.nextAsk = time.Time{}
 			n.propose(msg.Entry{Seq: p.seq, Phase: ph, Second: true, Txn: p.txn})
 			continue
 		}
-		if !p.inquire {
-			continue
-		}
-		if now.After(p.giveUp) {
-			// The coordinator cluster never answered.  Abort unilaterally so
-			// the locks and the WAL entry are not held forever.
-			p.proposed = true
-			p.inquire = false
-			n.vlog("participant giving up on %s, aborting", p.txn.ID)
-			n.propose(msg.Entry{Seq: p.seq, Phase: msg.Abrt, Second: true, Txn: p.txn})
-			continue
-		}
-		if now.After(p.nextAsk) {
-			p.nextAsk = now.Add(n.tm.Resend)
-			n.broadcastCluster(n.cfg.ClusterOf(p.txn.Sender),
-				&msg.Message{Kind: msg.TPCInquire, Txn: p.txn})
+		if !p.nextAsk.IsZero() && now.After(p.nextAsk) {
+			p.askDecision(n, now)
 		}
 	}
 }
 
 // recoverInDoubt rebuilds the 2PC state a freshly elected leader inherits.
 // A prepare entry with no matching commit or abort entry means the previous
-// leader died mid-transaction.  As coordinator we may safely abort (a commit
-// decision would have left a committed C entry in the log we just merged); as
-// participant we must ask the coordinator cluster what happened.
+// leader died mid-transaction.  As coordinator we may safely abort (see
+// resolveInDoubt for why); as participant we take over the termination protocol
+// and ask the coordinator cluster at once, without waiting out a period.
 func (n *Node) recoverInDoubt() {
 	now := time.Now()
 	for seq, e := range n.seqLog {
 		if !e.Committed || e.Phase != msg.Prep {
 			continue
 		}
-		if ca, ok := n.caLog[seq]; ok && ca.Committed {
+		ca, hasCA := n.caLog[seq]
+		if hasCA && ca.Committed {
 			continue
 		}
 		t := e.Txn
@@ -305,20 +411,48 @@ func (n *Node) recoverInDoubt() {
 		sc := n.cfg.ClusterOf(t.Sender)
 		rc := n.cfg.ClusterOf(t.Receiver)
 		if sc == n.cl {
-			if n.coords[t.ID] == nil {
+			c := n.coords[t.ID]
+			if c == nil {
 				n.vlog("in-doubt coordinator entry seq=%d txn=%s", seq, t.ID)
-				n.coords[t.ID] = &coordState{txn: t, seq: seq, part: rc, deadline: now}
+				c = &coordState{txn: t, seq: seq, part: rc}
+				n.coords[t.ID] = c
 			}
+			if hasCA {
+				// A previous view already decided this transaction and its
+				// decision entry is still undecided.  checkPromises has just
+				// re-proposed it under our ballot, so it will commit on its
+				// own; proposing a different value at the same key would be
+				// exactly the Paxos violation the promise quorum rules out.
+				c.proposed = true
+				c.decision = ca.Phase
+				continue
+			}
+			// A PREPARED vote is sent once, to the leader that asked for it.
+			// This view will never see the one the previous view was waiting
+			// for, so the deadline is re-armed to now and the rule in
+			// tickCoordinators decides on the next tick: commit if the vote is
+			// already in and our own prepare succeeded, abort otherwise.
+			c.deadline = now
 			continue
 		}
-		if rc == n.cl && n.parts[t.ID] == nil {
-			n.vlog("in-doubt participant entry seq=%d txn=%s", seq, t.ID)
-			n.parts[t.ID] = &partState{
-				txn:      t,
-				seq:      seq,
-				prepared: seq <= n.lastExec,
-				inquire:  true,
-				giveUp:   now.Add(n.tm.InquireWait),
+		if rc == n.cl {
+			p := n.parts[t.ID]
+			if p == nil {
+				n.vlog("in-doubt participant entry seq=%d txn=%s", seq, t.ID)
+				p = &partState{txn: t, seq: seq, prepared: seq <= n.lastExec}
+				n.parts[t.ID] = p
+			}
+			if hasCA {
+				p.proposed = true // as above: the decision is already in the log
+				p.nextAsk = time.Time{}
+				continue
+			}
+			// We took over an in-doubt transaction, either as a state we
+			// carried as a follower or as one reconstructed from the log.
+			// Either way we are in doubt from this instant, so ask straight
+			// away rather than waiting out a full retry period first.
+			if p.prepared && !p.decided && !p.proposed && p.pending == msg.Unknown {
+				p.askDecision(n, now)
 			}
 		}
 	}

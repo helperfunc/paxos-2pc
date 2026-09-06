@@ -37,6 +37,13 @@ type InProcOptions struct {
 	Retries     int
 	Timeout     time.Duration
 	RetryLocked int
+
+	// AdminWait bounds an administrative round trip.  It is worth raising well
+	// above the client's default in tests: a flush recreates every replica's
+	// bbolt file and fsyncs it, so the first flush of a deployment is nine
+	// parallel fsyncs, which on a busy machine takes far longer than any
+	// protocol step and has nothing to do with what the test is measuring.
+	AdminWait time.Duration
 }
 
 // NewInProc builds and starts a deployment.  Close must be called by the
@@ -77,7 +84,8 @@ func NewInProc(o InProcOptions) (*InProc, error) {
 		p.trs = append(p.trs, tr)
 	}
 	cl := client.New(client.Options{
-		Config: cfg, Retries: o.Retries, Timeout: o.Timeout, RetryLocked: o.RetryLocked,
+		Config: cfg, Retries: o.Retries, Timeout: o.Timeout,
+		RetryLocked: o.RetryLocked, AdminWait: o.AdminWait,
 	})
 	tr, err := transport.NewMem(p.Net, client.Endpoint, cl.Handle)
 	if err != nil {

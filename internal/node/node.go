@@ -22,29 +22,34 @@ import (
 
 // Timers collects every protocol timeout.  Defaults are in DefaultTimers.
 type Timers struct {
-	Tick        time.Duration // granularity of the background timer
-	Election    time.Duration // silence from the leader before it is presumed dead
-	ElectDelay  time.Duration // per-node stagger before starting an election
-	Heartbeat   time.Duration // leader heartbeat period
-	Retransmit  time.Duration // re-send of uncommitted ACCEPTs
-	Prepared    time.Duration // coordinator waiting for PREPARED
-	Resend      time.Duration // 2PC COMMIT/ABORT re-send until ACK
-	ReadWait    time.Duration // longest a read-only request waits for the log to drain
-	InquireWait time.Duration // participant waiting for an in-doubt outcome
+	Tick       time.Duration // granularity of the background timer
+	Election   time.Duration // silence from the leader before it is presumed dead
+	ElectDelay time.Duration // per-node stagger before starting an election
+	Heartbeat  time.Duration // leader heartbeat period
+	Retransmit time.Duration // re-send of uncommitted ACCEPTs
+	Prepared   time.Duration // coordinator waiting for PREPARED
+	Resend     time.Duration // 2PC COMMIT/ABORT re-send until ACK
+	ReadWait   time.Duration // longest a read-only request waits for the log to drain
+
+	// Decision is the period of the termination protocol: how often an
+	// in-doubt participant leader asks the coordinator cluster what the
+	// outcome of a transaction it has voted PREPARED for was.  It is the
+	// --decision-retry flag.
+	Decision time.Duration
 }
 
 // DefaultTimers are the values used by the driver and recorded in the README.
 func DefaultTimers() Timers {
 	return Timers{
-		Tick:        20 * time.Millisecond,
-		Election:    300 * time.Millisecond,
-		ElectDelay:  40 * time.Millisecond,
-		Heartbeat:   60 * time.Millisecond,
-		Retransmit:  200 * time.Millisecond,
-		Prepared:    2 * time.Second,
-		Resend:      500 * time.Millisecond,
-		ReadWait:    800 * time.Millisecond,
-		InquireWait: 3 * time.Second,
+		Tick:       20 * time.Millisecond,
+		Election:   300 * time.Millisecond,
+		ElectDelay: 40 * time.Millisecond,
+		Heartbeat:  60 * time.Millisecond,
+		Retransmit: 200 * time.Millisecond,
+		Prepared:   2 * time.Second,
+		Resend:     500 * time.Millisecond,
+		ReadWait:   800 * time.Millisecond,
+		Decision:   500 * time.Millisecond,
 	}
 }
 
@@ -356,7 +361,7 @@ func (n *Node) Handle(m *msg.Message) {
 	case msg.Request:
 		n.onRequest(m)
 	case msg.TPCPrepare, msg.TPCPrepared, msg.TPCAbortVote, msg.TPCCommit,
-		msg.TPCAbort, msg.TPCAck, msg.TPCInquire, msg.TPCOutcome:
+		msg.TPCAbort, msg.TPCAck, msg.TPCDecisionReq, msg.TPCDecision:
 		n.onTwoPC(m)
 	}
 }
@@ -382,7 +387,14 @@ func (n *Node) tick() {
 	}
 	if !n.isLeader && n.leader != "" && n.leader != n.id && now.Sub(n.lastLeader) > n.tm.Election {
 		n.leader = ""
-		if len(n.pending) > 0 {
+		// Elections are demand-driven: a cluster with nothing to do does not
+		// elect a leader just because the old one went quiet.  Buffered client
+		// or 2PC work is one demand; an in-doubt participant entry is the
+		// other, and it is a demand no message will ever create, because the
+		// transaction that raised it is already in this replica's log.  Without
+		// this the termination protocol would stop dead the moment the
+		// participant's own leader failed.
+		if len(n.pending) > 0 || n.inDoubtParticipant() {
 			n.scheduleElection()
 		}
 	}

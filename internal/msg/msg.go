@@ -30,11 +30,15 @@ const (
 	TPCPrepare  // coordinator leader -> participant leader
 	TPCPrepared // participant leader -> coordinator leader (vote yes)
 	TPCAbortVote
-	TPCCommit  // coordinator leader -> participant leader (decision)
-	TPCAbort   // coordinator leader -> participant leader (decision)
-	TPCAck     // participant leader -> coordinator leader
-	TPCInquire // new participant leader -> coordinator cluster, "what happened to t?"
-	TPCOutcome // answer to an inquiry
+	TPCCommit // coordinator leader -> participant leader (decision)
+	TPCAbort  // coordinator leader -> participant leader (decision)
+	TPCAck    // participant leader -> coordinator leader
+
+	// The termination protocol an in-doubt participant runs.  TPCDecisionReq
+	// is addressed to every node of the coordinator cluster; any node that
+	// knows the outcome answers with TPCDecision.
+	TPCDecisionReq
+	TPCDecision
 
 	// --- administration (driver <-> node); never dropped by failed nodes ---
 	AdminFlush
@@ -88,10 +92,10 @@ func (k Kind) String() string {
 		return "2PC-ABORT"
 	case TPCAck:
 		return "2PC-ACK"
-	case TPCInquire:
-		return "2PC-INQUIRE"
-	case TPCOutcome:
-		return "2PC-OUTCOME"
+	case TPCDecisionReq:
+		return "2PC-DECISION-REQUEST"
+	case TPCDecision:
+		return "2PC-DECISION"
 	}
 	return "ADMIN"
 }

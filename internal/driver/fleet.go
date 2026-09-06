@@ -38,9 +38,25 @@ type Fleet struct {
 	verbose bool
 }
 
+// SpawnOptions describe the fleet of replica processes the driver starts.
+type SpawnOptions struct {
+	Exe        string
+	DataDir    string
+	Clusters   int
+	PerCluster int
+	Items      int
+	Verbose    bool
+
+	// Decision is the --decision-retry value passed to every replica: the
+	// period of the two-phase commit termination protocol.
+	Decision time.Duration
+}
+
 // Spawn starts one process per node.  Node processes are children of the
 // driver and are killed when it exits.
-func Spawn(exe, dataDir string, clusters, perCluster, items int, verbose bool) (*Fleet, error) {
+func Spawn(o SpawnOptions) (*Fleet, error) {
+	exe, dataDir := o.Exe, o.DataDir
+	clusters, perCluster, items, verbose := o.Clusters, o.PerCluster, o.Items, o.Verbose
 	total := clusters * perCluster
 	addrs := Addrs(total)
 	var peers []string
@@ -61,6 +77,9 @@ func Spawn(exe, dataDir string, clusters, perCluster, items int, verbose bool) (
 			"--peers", strings.Join(peers, ","),
 			"--client", addrs["client"],
 			"--data", dataDir,
+		}
+		if o.Decision > 0 {
+			args = append(args, "--decision-retry", o.Decision.String())
 		}
 		if verbose {
 			args = append(args, "--verbose")

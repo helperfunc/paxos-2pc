@@ -53,7 +53,8 @@ func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   shardbank node --id nI --listen HOST:PORT --peers n1=addr,... --client addr [options]
   shardbank run  --tests FILE [--clusters K] [--per-cluster M] [--auto] [--sets 1,2]
-                 [--window N] [--serial] [--retry-locked N] [--verbose]
+                 [--window N] [--serial] [--retry-locked N] [--decision-retry D]
+                 [--verbose]
 `)
 }
 
@@ -67,6 +68,8 @@ func runNode(args []string) error {
 	peers := fs.String("peers", "", "comma separated id=addr list of every node")
 	clientAddr := fs.String("client", "127.0.0.1:9200", "client address")
 	dir := fs.String("data", "data", "directory for the bbolt databases")
+	decision := fs.Duration("decision-retry", node.DefaultTimers().Decision,
+		"how often an in-doubt participant asks the coordinator cluster for the decision")
 	verbose := fs.Bool("verbose", false, "log protocol events")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -87,8 +90,12 @@ func runNode(args []string) error {
 		addrs[kv[0]] = kv[1]
 	}
 	cfg := msg.Config{Clusters: *clusters, PerCluster: *perCluster, Items: *items, Start: 10}
+	timers := node.DefaultTimers()
+	if *decision > 0 {
+		timers.Decision = *decision
+	}
 	n, err := node.New(node.Options{
-		ID: *id, Dir: *dir, Verbose: *verbose, Timers: node.DefaultTimers(), Config: cfg,
+		ID: *id, Dir: *dir, Verbose: *verbose, Timers: timers, Config: cfg,
 	})
 	if err != nil {
 		return err
@@ -120,6 +127,8 @@ func runDriver(args []string) error {
 		"re-submissions of a transfer that was skipped or aborted on a lock (0 disables)")
 	verbose := fs.Bool("verbose", false, "log protocol events on the nodes")
 	dataDir := fs.String("data", "data", "directory for the bbolt databases")
+	decision := fs.Duration("decision-retry", node.DefaultTimers().Decision,
+		"how often an in-doubt participant asks the coordinator cluster for the decision")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -159,7 +168,10 @@ func runDriver(args []string) error {
 	if err := os.MkdirAll(abs, 0o755); err != nil {
 		return err
 	}
-	fleet, err := driver.Spawn(exe, abs, *clusters, *perCluster, *items, *verbose)
+	fleet, err := driver.Spawn(driver.SpawnOptions{
+		Exe: exe, DataDir: abs, Clusters: *clusters, PerCluster: *perCluster,
+		Items: *items, Verbose: *verbose, Decision: *decision,
+	})
 	if err != nil {
 		return err
 	}

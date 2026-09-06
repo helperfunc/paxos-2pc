@@ -13,15 +13,15 @@ import (
 
 func fastTimers() node.Timers {
 	return node.Timers{
-		Tick:        5 * time.Millisecond,
-		Election:    150 * time.Millisecond,
-		ElectDelay:  20 * time.Millisecond,
-		Heartbeat:   30 * time.Millisecond,
-		Retransmit:  100 * time.Millisecond,
-		Prepared:    700 * time.Millisecond,
-		Resend:      200 * time.Millisecond,
-		ReadWait:    300 * time.Millisecond,
-		InquireWait: time.Second,
+		Tick:       5 * time.Millisecond,
+		Election:   150 * time.Millisecond,
+		ElectDelay: 20 * time.Millisecond,
+		Heartbeat:  30 * time.Millisecond,
+		Retransmit: 100 * time.Millisecond,
+		Prepared:   700 * time.Millisecond,
+		Resend:     200 * time.Millisecond,
+		ReadWait:   300 * time.Millisecond,
+		Decision:   200 * time.Millisecond,
 	}
 }
 
@@ -33,6 +33,14 @@ type system struct {
 
 func start(t *testing.T, clusters, perCluster int, serial bool) *system {
 	t.Helper()
+	return startWith(t, clusters, perCluster, serial, fastTimers())
+}
+
+// startWith is start with the protocol timers spelled out, for tests that need
+// to widen one of them (the in-doubt tests hold the coordinator's PREPARED
+// deadline open so that it cannot resolve the transaction by timing out).
+func startWith(t *testing.T, clusters, perCluster int, serial bool, tm node.Timers) *system {
+	t.Helper()
 	out := &strings.Builder{}
 	p, err := NewInProc(InProcOptions{
 		Clusters:    clusters,
@@ -42,10 +50,11 @@ func start(t *testing.T, clusters, perCluster int, serial bool) *system {
 		Out:         out,
 		Window:      16,
 		Serial:      serial,
-		Timers:      fastTimers(),
+		Timers:      tm,
 		Retries:     4,
 		Timeout:     400 * time.Millisecond,
 		RetryLocked: 8,
+		AdminWait:   20 * time.Second,
 	})
 	if err != nil {
 		t.Fatal(err)

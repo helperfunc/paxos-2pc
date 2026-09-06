@@ -231,6 +231,13 @@ func (n *Node) execPrepare(e *msg.Entry) {
 		if n.isLeader {
 			p.voted = true
 			n.broadcastCluster(sc, &msg.Message{Kind: msg.TPCPrepared, Txn: t})
+			// From the moment the vote is out we are in doubt: only the
+			// coordinator may decide this transaction now.  Arm the
+			// termination protocol, which stays silent as long as the
+			// decision arrives within one period -- the ordinary case.
+			if !p.decided && !p.proposed && p.pending == msg.Unknown {
+				p.nextAsk = time.Now().Add(n.tm.Decision)
+			}
 		}
 	}
 }
