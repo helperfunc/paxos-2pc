@@ -64,6 +64,7 @@ target_include_directories(doctest_main PUBLIC third_party)
 
 add_executable(paxos_tests
   test/test_codec.cpp
+  test/test_clock.cpp
   test/test_testcase.cpp
   test/test_replica.cpp
   test/test_client.cpp
@@ -87,7 +88,7 @@ target_compile_definitions(paxos_tests PRIVATE
 
 # Register the doctest cases as separate CTest entries, grouped by suite so a
 # failure names the area rather than the whole binary.
-foreach(suite codec testcase replica client integration abandoned checkpoint smallbank baseline smoke)
+foreach(suite codec clock testcase replica client integration abandoned checkpoint smallbank baseline smoke)
   add_test(NAME ${suite} COMMAND paxos_tests --test-suite=${suite} --no-skipped-summary)
   set_tests_properties(${suite} PROPERTIES TIMEOUT 300)
 endforeach()

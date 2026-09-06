@@ -142,17 +142,18 @@ ctest --test-dir build --output-on-failure
 One CTest entry per doctest suite. Measured on the development machine:
 
 ```
- 1/10 codec ..........  0.06 s
- 2/10 testcase .......  0.10 s
- 3/10 replica ........  0.09 s
- 4/10 client .........  0.41 s
- 5/10 integration .... 21.89 s
- 6/10 abandoned ...... 10.83 s
- 7/10 checkpoint ..... 18.61 s
- 8/10 smallbank ......  0.93 s
- 9/10 baseline ....... 19.37 s
-10/10 smoke ..........  2.26 s
-100% tests passed out of 10
+ 1/11 codec ..........  0.06 s
+ 2/11 clock ..........  0.10 s
+ 3/11 testcase .......  0.10 s
+ 4/11 replica ........  0.09 s
+ 5/11 client .........  0.41 s
+ 6/11 integration .... 21.89 s
+ 7/11 abandoned ...... 10.83 s
+ 8/11 checkpoint ..... 18.61 s
+ 9/11 smallbank ......  0.93 s
+10/11 baseline ....... 19.37 s
+11/11 smoke ..........  2.26 s
+100% tests passed out of 11
 ```
 
 A Release build with `-Wall -Wextra -Wpedantic -Wshadow -Wconversion` on all
@@ -882,8 +883,14 @@ hub, the benchmark's wall clock and the per-set wall clock the driver prints all
 resolve a single Paxos round without any extra machinery — this is one place
 where the C++ port needs less code than the Go original, which had to reach for
 `kernel32.dll` directly because the Go runtime reads the coarser interrupt-time
-page instead. The in-process benchmark test asserts a positive mean, median, p99
-*and* wall clock, which is exactly what a coarse clock would fail.
+page instead.
+
+`test/test_clock.cpp` pins the two properties that make that true, so they cannot
+regress silently: the clock resolves an interval far below the system timer
+period — it measured 18 µs on the development machine, against a 100 µs bound —
+and its tick-to-duration conversion is right, checked against a 50 ms sleep. The
+in-process benchmark test then asserts a positive mean, median, p99 *and* wall
+clock, which is exactly what a coarse clock would fail.
 
 Timers, timeouts and deadlines are a separate question and are unaffected: at
 20 ms and above the granularity of the event loop's `wait_until` is not in doubt.
