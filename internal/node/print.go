@@ -12,8 +12,12 @@ import (
 // notable events (view changes, rejected messages, attacks applied).
 func (n *Node) logLinesLocked() []string {
 	var out []string
+	// liveInSet, not alive: the driver quiesces the replicas before it collects
+	// their logs, so alive is false for all seven by the time this runs and the
+	// header used to claim every replica had been dead. What the reader needs is
+	// the liveness the set was configured with.
 	out = append(out, fmt.Sprintf("node=%s alive=%v view=%d leader=%s byzantine=%s",
-		n.id, n.alive, n.view, msg.LeaderOf(n.view), describeAttacks(n.byz)))
+		n.id, n.liveInSet, n.view, msg.LeaderOf(n.view), describeAttacks(n.byz)))
 	out = append(out, fmt.Sprintf("executed=%d pre-prepares-sent=%d view-changes-sent=%d new-views-sent=%d "+
 		"invalid-signatures-dropped=%d in-dark-drops=%d other-rejects=%d foreign-epoch-dropped=%d",
 		n.stats.Executed, n.stats.PrePreparesSent, n.stats.ViewChangesSent, n.stats.NewViewsSent,

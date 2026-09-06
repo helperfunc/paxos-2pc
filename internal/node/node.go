@@ -131,6 +131,12 @@ type Node struct {
 	// Per-set configuration.
 	setNumber int
 	alive     bool
+	// liveInSet is the liveness the flush installed for this set, which is
+	// what PrintLog reports. It is deliberately not the same field as alive:
+	// the driver quiesces every replica before it collects the logs, so alive
+	// is false by then for all seven and printing it said nothing about the
+	// set that had just run.
+	liveInSet bool
 	byz       msg.AttackSpec
 	baseTO    time.Duration
 	delay     time.Duration
@@ -260,6 +266,7 @@ func (n *Node) resetLocked() {
 	n.stats = msg.NodeStats{}
 	n.events = nil
 	n.alive = false
+	n.liveInSet = false
 	n.byz = msg.AttackSpec{}
 	n.setEpoch = 0
 	n.stallFor = 0
@@ -283,6 +290,7 @@ func (n *Node) Control(req msg.ControlReq) msg.ControlResp {
 		n.setNumber = req.Cfg.SetNumber
 		n.setEpoch = req.Cfg.Epoch
 		n.alive = req.Cfg.Alive
+		n.liveInSet = req.Cfg.Alive
 		n.byz = req.Cfg.Attacks
 		if req.Cfg.ReplicaTimeoutMs > 0 {
 			n.baseTO = time.Duration(req.Cfg.ReplicaTimeoutMs) * time.Millisecond
