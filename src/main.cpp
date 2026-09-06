@@ -34,9 +34,9 @@ void usage()
     std::print(std::cerr,
                "usage:\n"
                "  shardbank_cpp node --id nI --listen HOST:PORT --peers n1=addr,... --client addr [options]\n"
-               "  shardbank_cpp run  --tests FILE [--clusters K] [--per-cluster M] [--auto] [--sets 1,2]\n"
-               "                     [--window N] [--serial] [--retry-locked N] [--decision-retry MS]\n"
-               "                     [--default-consistency LEVEL] [--verbose]\n");
+               "  shardbank_cpp run  --tests FILE [--clusters K] [--per-cluster M] [--auto] [--summary]\n"
+               "                     [--sets 1,2] [--window N] [--serial] [--retry-locked N]\n"
+               "                     [--decision-retry MS] [--default-consistency LEVEL] [--verbose]\n");
 }
 
 // Flags is a minimal command-line parser: "--name value", "--name=value" and
@@ -198,6 +198,9 @@ int run_driver(const std::vector<std::string>& args)
     const int per_cluster = f.number("per-cluster", 3);
     const int items = f.number("items", 9000);
     const bool auto_mode = f.flag("auto");
+    // --summary shortens the report --auto writes after each set; it has
+    // nothing to say at the prompt, which prints a section when asked for it.
+    const bool summary = f.flag("summary");
     const int window = f.number("window", 16);
     const bool serial = f.flag("serial");
     const int retry_locked = f.number("retry-locked", 8);
@@ -319,6 +322,7 @@ int run_driver(const std::vector<std::string>& args)
     dopts.serial = serial;
     dopts.verbose = verbose;
     dopts.consistency = consistency;
+    dopts.summary = summary;
     driver::Driver d(dopts);
     int rc = 0;
     if (auto ok = d.wait_ready(std::chrono::seconds(15)); !ok) {

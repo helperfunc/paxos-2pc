@@ -42,6 +42,11 @@ struct Options {
     // Empty means msg::kUnspecified -- the specification's own behaviour,
     // which is what every supplied test file gets.
     std::string consistency;
+
+    // summary shortens the report --auto writes after a set to the outcome of
+    // every row, the balances it changed and the invariant check.  It says
+    // nothing about the prompt, which prints a section when asked for it.
+    bool summary = false;
 };
 
 // SetResult records what happened while a test set ran.
@@ -64,7 +69,8 @@ struct SetResult {
 
 // Sections selects the parts of a set's report the driver prints.  Every
 // section is on by default, which is what --auto prints after a set and what
-// the prompt's `printall` gives back for the last one.
+// the prompt's `printall` gives back for the last one; the named combinations
+// below turn sections off.
 struct Sections {
     bool header = true;    // the "=== set N ===" heading and the live-node line
     bool results = true;   // one line per row of the set, and its wall time
@@ -75,6 +81,16 @@ struct Sections {
 
     // all is the whole report: --auto and `printall`.
     static Sections all() { return Sections{}; }
+
+    // summary is --auto --summary: the outcome of every row, the balances it
+    // changed and the invariant check, without the per-node protocol dumps.
+    static Sections summary()
+    {
+        Sections s;
+        s.view = false;
+        s.perf = false;
+        return s;
+    }
 
     // at_prompt is what `next` prints, and only that: the prompt has a
     // command of its own for every other section.
@@ -159,7 +175,8 @@ private:
     std::ostream* out_ = nullptr;
     int win_ = 16;
     bool verbose_ = false;
-    std::string lvl_; // default consistency level for rows that name none
+    bool summary_ = false; // --summary: the short report, in auto mode
+    std::string lvl_;      // default consistency level for rows that name none
     msg::Config cfg_;
     int epoch_ = 0;
     Sections sec_ = Sections::at_prompt(); // what run_set reports of a set

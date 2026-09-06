@@ -89,6 +89,7 @@ handle, never by image name.
 | `--tests FILE` | `tests/testcases.csv` | test case CSV |
 | `--sets 2,3,15` | all | run only these set numbers |
 | `--auto` | off | run the selected sets without prompting; print PrintDB, PrintView, Performance and the invariant check after each |
+| `--summary` | off | with `--auto`: shorten that report to the transactions, PrintDB and the invariant line; ignored without `--auto` |
 | `--clusters K` | 3 | number of clusters |
 | `--per-cluster M` | 3 | replicas per cluster |
 | `--items N` | 9000 | size of the data set |
@@ -99,6 +100,29 @@ handle, never by image name.
 | `--decision-retry MS` | 500 | how often an in-doubt participant asks the coordinator cluster for the decision (section 5) |
 | `--verbose` | off | protocol logging on the replicas |
 | `--data DIR` | `data` | where the SQLite files live |
+
+`--auto --summary` prints, per set, the `=== set N ===` heading with the
+outcome of every row and the `set wall time ..., X/Y committed` line, then the
+PrintDB block and the `invariant: ...` line — and nothing else: no PrintView,
+no Performance. It is the same report, filtered: `--auto` without it prints
+exactly what it always printed, line for line, which is what the baseline
+suite below checks. A whole run of `testcases.csv` fits on two screens:
+
+```
+=== set 1 ===
+live nodes: n1, n2, n3, n4, n5, n6, n7, n8, n9
+  (1001, 1002, 1)        -> success (43ms, n1)
+  ...
+  set wall time 0.046s, 3/5 committed
+
+PrintDB: 6 modified item(s)
+  n1: 1001: 9, 1002: 11
+  ...
+  shard totals from the most up-to-date replica of each cluster: c1=30000 c2=30000 c3=30000
+  system total: 90000 (expected 90000)
+
+  invariant: total balance preserved
+```
 
 The runs used for section 11:
 
@@ -195,7 +219,7 @@ registers four suites of the doctest binary `build\shardbank_tests.exe`:
 | suite | what it covers |
 |---|---|
 | `unit` | the codec round trips, the CSV parser, the shard mapping for K=3 and K=5, the SQLite store, both transports, the zipfian generator, the partitioner, and the replica's state machine driven directly (locks, WAL undo, every 2PC path, new-view gap filling, the reply cache, flush, a disconnected node) |
-| `system` | whole test sets: every set of all three CSVs runs in one process on the in-memory transport, through the same driver, client and node code the binary uses, asserting the balance tables of the Go tests and the invariants; plus the recovery and catch-up cases, which use the in-memory network's message filter to hold a `COMMIT` (or a recovery `SYNC`) back and then require the replica to catch up on nothing but heartbeats; the three in-doubt cases of section 5; the six consistency cases of section 8; and the prompt's `printall`, which has to give back the very report `--auto` printed for the set |
+| `system` | whole test sets: every set of all three CSVs runs in one process on the in-memory transport, through the same driver, client and node code the binary uses, asserting the balance tables of the Go tests and the invariants; plus the recovery and catch-up cases, which use the in-memory network's message filter to hold a `COMMIT` (or a recovery `SYNC`) back and then require the replica to catch up on nothing but heartbeats; the three in-doubt cases of section 5; the six consistency cases of section 8; and the two report cases, which hold `printall` to the very report `--auto` printed for the set and `--auto --summary` to the sections it is allowed to print |
 | `process` | nine replica processes of the real binary over loopback TCP; it skips cleanly when the ports are busy |
 | `baseline` | the regression that holds the bonus features honest: every supplied test file is replayed end to end and compared, line for line, with the report the binary printed *before* the bonus work |
 

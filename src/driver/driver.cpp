@@ -122,7 +122,7 @@ std::map<std::string, std::string> addrs(int nodes)
     return m;
 }
 
-Driver::Driver(Options o) : cl_(o.cl), out_(o.out), verbose_(o.verbose)
+Driver::Driver(Options o) : cl_(o.cl), out_(o.out), verbose_(o.verbose), summary_(o.summary)
 {
     win_ = o.window;
     if (o.serial || win_ <= 0) {
@@ -357,9 +357,9 @@ std::string Driver::apply_control(const testcase::Cmd& c)
 
 // report_set prints the report of one set, section by section, in the order
 // the sections are listed here.  Every report of a set comes through it -- the
-// one --auto prints, the one the prompt prints after `next`, and the one
-// `printall` replays -- so no two of them can drift apart; sec is all that
-// separates them.
+// one --auto prints, the shorter one --auto --summary prints, the one the
+// prompt prints after `next` and the one `printall` replays -- so no two of
+// them can drift apart; sec is all that separates them.
 void Driver::report_set(const SetResult& r, Sections sec)
 {
     if (sec.header) {

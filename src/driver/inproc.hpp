@@ -36,6 +36,9 @@ struct InProcOptions {
     // means msg::kUnspecified: the behaviour the specification asks for.
     std::string consistency;
 
+    // summary is --summary: the short report in auto mode.
+    bool summary = false;
+
     // admin_wait bounds an administrative round trip.  It is worth raising
     // well above the client's default in tests: a flush recreates every
     // replica's database file and fsyncs it, so the first flush of a

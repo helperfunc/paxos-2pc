@@ -9,12 +9,12 @@
 #include "helpers.hpp"
 #include "testcase/testcase.hpp"
 
-// What --auto prints after a set and what the prompt's `printall` gives back
-// for the last one come out of a single function, so the two cannot say
-// different things.  This test holds them to it: one deployment runs a set in
-// auto mode, then replays it at the prompt, and the two reports have to match
-// line for line -- the heading, the outcome of every row, PrintDB, PrintView,
-// the Performance block and the invariant check.
+// The reports of a set all come out of a single function, so no two of them
+// can say different things.  These tests hold them to it: the prompt's
+// `printall` has to give back, line for line, the report --auto printed for
+// the set -- the heading, the outcome of every row, PrintDB, PrintView, the
+// Performance block and the invariant check -- and --auto --summary has to
+// print those same rows, balances and invariant, and nothing else.
 namespace {
 
 // Deployment is a whole system inside this process, driven through the same
@@ -24,7 +24,7 @@ struct Deployment {
     std::ostringstream out;
     std::unique_ptr<driver::InProc> p;
 
-    Deployment()
+    explicit Deployment(bool summary = false)
     {
         driver::InProcOptions o;
         o.clusters = 3;
@@ -37,6 +37,7 @@ struct Deployment {
         o.retries = 4;
         o.timeout = std::chrono::milliseconds(400);
         o.retry_locked = 8;
+        o.summary = summary;
         auto made = driver::InProc::create(o);
         REQUIRE(made.has_value());
         p = std::move(*made);
@@ -108,6 +109,29 @@ std::vector<std::string> report_lines(const std::string& text)
     return out;
 }
 
+// with_prefix counts the report lines that begin with a prefix.
+std::size_t with_prefix(const std::vector<std::string>& lines, const std::string& prefix)
+{
+    std::size_t n = 0;
+    for (const auto& l : lines) {
+        if (l.starts_with(prefix)) {
+            ++n;
+        }
+    }
+    return n;
+}
+
+// first_with returns the first line that holds text, or "" when none does.
+std::string first_with(const std::vector<std::string>& lines, const std::string& text)
+{
+    for (const auto& l : lines) {
+        if (l.find(text) != std::string::npos) {
+            return l;
+        }
+    }
+    return "";
+}
+
 } // namespace
 
 TEST_SUITE("system")
@@ -137,6 +161,35 @@ TEST_SUITE("system")
         for (std::size_t i = 0; i < want.size(); ++i) {
             CHECK_MESSAGE(got[i] == want[i], "line " << i + 1 << ":\n  --auto  : " << want[i]
                                                      << "\n  printall: " << got[i]);
+        }
+    }
+
+    TEST_CASE("--auto --summary prints the rows, the balances and the invariant, and no more")
+    {
+        Deployment d(true);
+        std::istringstream nothing;
+        d.p->driver->interactive(one_set("demo.csv", 1), true, nothing);
+        const std::vector<std::string> lines = report_lines(d.take());
+
+        // What a summary run has to say: the heading, the six transfers of the
+        // set and their wall time, PrintDB, and the invariant check.
+        REQUIRE(lines.size() > 4);
+        CHECK(lines[0] == "=== set 1 ===");
+        CHECK(lines[1] == "live nodes: n1, n2, n4, n5, n7, n8");
+        CHECK(with_prefix(lines, "  (") == 6);
+        CHECK(with_prefix(lines, "  set wall time ") == 1);
+        CHECK(with_prefix(lines, "PrintDB: ") == 1);
+        CHECK(with_prefix(lines, "  n1: ") == 1);
+        CHECK(with_prefix(lines, "  shard totals ") == 1);
+        CHECK(with_prefix(lines, "  system total: ") == 1);
+        CHECK(lines.back() == "  invariant: total balance preserved");
+
+        // And what it must not: every other section of the full report.
+        for (const char* banned : {"PrintView", "NEW-VIEW", "Performance", "transactions submitted",
+                                   "replies received", "throughput", "latency", "PrintStatus",
+                                   "PrintLog", "PrintCheckpoints"}) {
+            const std::string line = first_with(lines, banned);
+            CHECK_MESSAGE(line.empty(), "a summary run printed a " << banned << " line: " << line);
         }
     }
 }

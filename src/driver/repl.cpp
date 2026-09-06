@@ -124,11 +124,13 @@ std::expected<BenchParams, std::string> parse_bench(const std::vector<std::strin
 // interactive runs the driver's prompt loop.  In auto mode it runs every
 // selected set without prompting and prints PrintDB, PrintView, Performance
 // and the invariant check after each one -- the report run_set writes for it,
-// which is also the one `printall` replays.
+// which is also the one `printall` replays.  With --summary that report keeps
+// the transactions, the balances and the invariant check, and drops the
+// per-node dumps.
 void Driver::interactive(const std::vector<testcase::Set>& sets, bool auto_mode, std::istream& in)
 {
     if (auto_mode) {
-        sec_ = Sections::all();
+        sec_ = summary_ ? Sections::summary() : Sections::all();
         for (const auto& s : sets) {
             if (auto r = run_set(s); !r) {
                 print(std::format("error: {}\n", r.error()));
