@@ -122,6 +122,78 @@ bench::Config small_config(int ops, int accounts) {
   return c;
 }
 
+// Accounts is the two balances of every seeded account, in account order.
+struct Accounts {
+  std::vector<int> checking;
+  std::vector<int> savings;
+};
+
+// TypeFixture funds a small account population through the ordinary per-set
+// flush and then issues single operations through the real client hub, so that
+// each transaction type's effect is read back off the replicated datastore
+// after it has been through consensus.
+struct TypeFixture : Fixture {
+  static constexpr int kAccounts = 3;
+  static constexpr int kChecking = 100;
+  static constexpr int kSavings = 50;
+
+  TypeFixture() {
+    cfg.bench_accounts = kAccounts;
+    cfg.bench_checking = kChecking;
+    cfg.bench_savings = kSavings;
+    // The driver copies the configuration, so it has to be built after the
+    // benchmark population is set.
+    d = driver::Driver(cfg, &cluster, &hub, driver::string_sink(&out));
+    reset();
+  }
+
+  // reset flushes the cluster back to the funded starting state.
+  void reset() {
+    testcase::Set s;
+    s.number = 0;
+    s.live = msg::node_ids();
+    s.attack_raw = "[]";
+    REQUIRE(d.flush(s).has_value());
+  }
+
+  // apply issues one operation and returns its outcome.
+  client::Outcome apply(msg::ReqType type, int sender, int receiver, int amount) {
+    client::Row row;
+    row.index = 0;
+    row.type = type;
+    row.sender = bench::account_name(sender);
+    row.receiver = receiver < 0 ? std::string() : bench::account_name(receiver);
+    row.amount = amount;
+    row.client = "A";
+    auto out_rows = hub.run_segment({row}, driver::Millis(0), cfg.set_deadline);
+    REQUIRE(out_rows.size() == 1);
+    REQUIRE_MESSAGE(out_rows[0].ok, "the operation went unanswered");
+    return out_rows[0];
+  }
+
+  // accounts_of reads one replica's benchmark accounts back.
+  Accounts accounts_of(const std::string& id) {
+    msg::ControlReq q;
+    q.op = msg::kOpPrintBench;
+    auto r = cluster.control(id, q);
+    REQUIRE(r.has_value());
+    return Accounts{r->bench_checking, r->bench_savings};
+  }
+
+  // agreed reads the accounts back and requires all seven replicas to hold the
+  // same thing, which is the property every one of these cases rests on.
+  Accounts agreed() {
+    const Accounts ref = accounts_of("n1");
+    for (const auto& id : msg::node_ids()) {
+      CAPTURE(id);
+      const Accounts other = accounts_of(id);
+      CHECK(other.checking == ref.checking);
+      CHECK(other.savings == ref.savings);
+    }
+    return ref;
+  }
+};
+
 }  // namespace
 
 // ---------------------------------------------------------------------------
@@ -271,6 +343,83 @@ TEST_CASE("run uses the configured concurrency") {
 // ---------------------------------------------------------------------------
 // End to end
 // ---------------------------------------------------------------------------
+
+// Each of the six transaction types, one at a time, against a replicated
+// datastore of three accounts funded with 100 checking and 50 savings. The
+// SmallBank definitions are the specification of what these have to do, and two
+// of them create or destroy money on purpose.
+TEST_CASE("each transaction type has its documented effect") {
+  TypeFixture f;
+  const int c0 = TypeFixture::kChecking;
+  const int s0 = TypeFixture::kSavings;
+
+  SUBCASE("Balance reads the customer's total holdings") {
+    const auto o = f.apply(msg::ReqType::kBalance, 0, -1, 0);
+    CHECK(o.result == "SUCCESS");
+    CHECK(o.balance == c0 + s0);
+    CHECK(o.read_path == "read-only");
+    // A read moves nothing.
+    const auto a = f.agreed();
+    CHECK(a.checking[0] == c0);
+    CHECK(a.savings[0] == s0);
+  }
+
+  SUBCASE("DepositChecking adds to checking and nothing else") {
+    CHECK(f.apply(msg::ReqType::kDepositChecking, 0, -1, 20).result == "SUCCESS");
+    const auto a = f.agreed();
+    CHECK(a.checking[0] == c0 + 20);
+    CHECK(a.savings[0] == s0);
+    CHECK(a.checking[1] == c0);
+  }
+
+  SUBCASE("TransactSavings goes both ways and refuses to overdraw") {
+    CHECK(f.apply(msg::ReqType::kTransactSavings, 0, -1, 20).result == "SUCCESS");
+    CHECK(f.agreed().savings[0] == s0 + 20);
+    CHECK(f.apply(msg::ReqType::kTransactSavings, 0, -1, -30).result == "SUCCESS");
+    CHECK(f.agreed().savings[0] == s0 - 10);
+    // More than the account holds is refused, and the balance does not move.
+    const auto refused = f.apply(msg::ReqType::kTransactSavings, 0, -1, -1000);
+    CHECK(refused.result == "FAILED (insufficient savings)");
+    const auto a = f.agreed();
+    CHECK(a.savings[0] == s0 - 10);
+    CHECK(a.checking[0] == c0);
+  }
+
+  SUBCASE("Amalgamate empties the sender into the receiver's checking") {
+    CHECK(f.apply(msg::ReqType::kAmalgamate, 0, 1, 0).result == "SUCCESS");
+    const auto a = f.agreed();
+    CHECK(a.checking[0] == 0);
+    CHECK(a.savings[0] == 0);
+    CHECK(a.checking[1] == c0 + c0 + s0);
+    CHECK(a.savings[1] == s0);
+    // It conserves money exactly.
+    CHECK(a.checking[0] + a.savings[0] + a.checking[1] + a.savings[1] == 2 * (c0 + s0));
+  }
+
+  SUBCASE("SendPayment moves checking only if it is there") {
+    CHECK(f.apply(msg::ReqType::kSendPayment, 0, 1, 40).result == "SUCCESS");
+    auto a = f.agreed();
+    CHECK(a.checking[0] == c0 - 40);
+    CHECK(a.checking[1] == c0 + 40);
+    CHECK(a.savings[0] == s0);
+    // Savings do not back a payment: 60 left in checking, 50 in savings.
+    const auto refused = f.apply(msg::ReqType::kSendPayment, 0, 1, 100);
+    CHECK(refused.result == "FAILED (insufficient checking)");
+    a = f.agreed();
+    CHECK(a.checking[0] == c0 - 40);
+    CHECK(a.checking[1] == c0 + 40);
+  }
+
+  SUBCASE("WriteCheck costs a penalty when it overdraws") {
+    // Within the customer's total holdings: no penalty.
+    CHECK(f.apply(msg::ReqType::kWriteCheck, 0, -1, 30).result == "SUCCESS");
+    CHECK(f.agreed().checking[0] == c0 - 30);
+    // Beyond them: the cheque bounces and costs one unit more.
+    const auto bounced = f.apply(msg::ReqType::kWriteCheck, 0, -1, 200);
+    CHECK(bounced.result == "SUCCESS (overdrawn, penalty applied)");
+    CHECK(f.agreed().checking[0] == c0 - 30 - 201);
+  }
+}
 
 // The whole claim of this item: the SmallBank operations are ordinary requests,
 // so they are ordered and executed like everything else and every replica ends
