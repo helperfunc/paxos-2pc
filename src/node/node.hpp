@@ -216,6 +216,12 @@ class Node {
   // Per-set configuration.
   int set_number_ = 0;
   bool alive_ = false;
+  // live_in_set_ is the liveness the flush installed for this set, which is
+  // what PrintLog reports. It is deliberately not the same field as alive_:
+  // the driver quiesces every replica before it collects the logs, so alive_
+  // is false by then for all seven and printing it said nothing about the set
+  // that had just run.
+  bool live_in_set_ = false;
   msg::AttackSpec byz_;
   std::chrono::milliseconds base_to_{1200};
   std::chrono::milliseconds delay_{150};

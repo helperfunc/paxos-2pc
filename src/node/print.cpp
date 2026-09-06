@@ -38,7 +38,11 @@ std::string request_summary(const msg::RequestPtr& req) { return req ? req->str(
 // reached, the requests still pending, and the ordered event trace.
 std::vector<std::string> Node::log_lines() const {
   std::vector<std::string> out;
-  out.push_back(std::format("node={} alive={} view={} leader={} byzantine={}", id_, alive_, view_,
+  // live_in_set_, not alive_: the driver quiesces the replicas before it
+  // collects their logs, so alive_ is false for all seven by the time this runs
+  // and the header used to claim every replica had been dead. What the reader
+  // needs is the liveness the set was configured with.
+  out.push_back(std::format("node={} alive={} view={} leader={} byzantine={}", id_, live_in_set_, view_,
                             msg::leader_of(view_), describe_attacks(byz_)));
   out.push_back(std::format(
       "executed={} pre-prepares-sent={} view-changes-sent={} new-views-sent={} "

@@ -70,6 +70,7 @@ void Node::reset() {
   stats_ = msg::NodeStats{};
   events_.clear();
   alive_ = false;
+  live_in_set_ = false;
   set_epoch_ = 0;
   byz_ = msg::AttackSpec{};
   stall_for_ = std::chrono::milliseconds{0};
@@ -91,6 +92,7 @@ msg::ControlResp Node::control(const msg::ControlReq& req) {
       set_number_ = req.cfg.set_number;
       set_epoch_ = req.cfg.epoch;
       alive_ = req.cfg.alive;
+      live_in_set_ = req.cfg.alive;
       byz_ = req.cfg.attacks;
       if (req.cfg.replica_timeout_ms > 0) base_to_ = std::chrono::milliseconds(req.cfg.replica_timeout_ms);
       if (req.cfg.delay_ms > 0) delay_ = std::chrono::milliseconds(req.cfg.delay_ms);
