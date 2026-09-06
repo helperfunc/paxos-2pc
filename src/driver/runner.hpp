@@ -2,8 +2,15 @@
 // transactions to the client hub (failing the leader where the file says LF),
 // waits for the replicas to settle, and implements PrintDB / PrintLog /
 // PrintStatus / PrintView plus the interactive prompt.
+//
+// A set's report is rendered once, when the set completes, into an ordered list
+// of sections (Section below). What a mode prints is a selection from that list
+// (Sections), and printall reprints the whole of it: the report a set produced
+// therefore cannot be contradicted by what the system does afterwards.
 #pragma once
 
+#include <functional>
+#include <initializer_list>
 #include <iosfwd>
 #include <map>
 #include <memory>
@@ -43,26 +50,64 @@ struct Options {
     Millis converge_timeout{20000};
 };
 
-// Sections selects the parts of a set's report that follow the transaction
-// results. The results themselves and the late outcomes are always printed, so
-// Sections{} - nothing selected - is the report the interactive prompt makes,
-// where printall is what asks for the rest.
-struct Sections {
-    bool db = false;
-    bool checkpoints = false;
-    bool view = false;
-    bool status = false;
-    bool logs = false;
+// SectionID names the parts of a set's report, in the order they are rendered.
+// PrintCheckpoints is rendered only when checkpointing was asked for, since the
+// report is what --auto prints (README §8.6); every other section is always
+// there.
+enum class SectionID {
+    Transactions,
+    Db,
+    Checkpoints,
+    View,
+    Status,
+    Logs,
+    Late,
+};
 
-    // full is everything --auto dumps after a set, which is also what printall
-    // reprints.
-    [[nodiscard]] static Sections full() {
-        return {.db = true, .checkpoints = true, .view = true, .status = true, .logs = true};
+// Section is one rendered part of a report: its id, so that a selection can
+// pick it out, and the characters it printed.
+struct Section {
+    SectionID id;
+    std::string text;
+};
+
+// Sections is a selection of a rendered report. A mode prints the sections it
+// selects, in the order the report has them; nothing is rendered a second time,
+// so a selection can leave a section out but can never change one.
+class Sections {
+public:
+    constexpr Sections() = default;
+    constexpr Sections(std::initializer_list<SectionID> ids) {
+        for (const SectionID id : ids) mask_ |= bit(id);
     }
 
-    // summary is what --auto --summary leaves of it: the datastore, which is
-    // the one section that says what the set did.
-    [[nodiscard]] static Sections summary() { return {.db = true}; }
+    [[nodiscard]] constexpr bool has(SectionID id) const { return (mask_ & bit(id)) != 0; }
+
+    // full is the whole report: what --auto prints for a set, and what printall
+    // reprints.
+    [[nodiscard]] static constexpr Sections full() {
+        return {SectionID::Transactions, SectionID::Db,     SectionID::Checkpoints,
+                SectionID::View,         SectionID::Status, SectionID::Logs,
+                SectionID::Late};
+    }
+
+    // summary is what --auto --summary keeps of it: what the set did - the
+    // transaction results and the datastore - without the protocol dumps.
+    [[nodiscard]] static constexpr Sections summary() {
+        return {SectionID::Transactions, SectionID::Db, SectionID::Late};
+    }
+
+    // results is what the prompt prints when a set has just run: the answer to
+    // "next". The rest of the report is rendered and kept all the same, and
+    // printall is how it is asked for.
+    [[nodiscard]] static constexpr Sections results() {
+        return {SectionID::Transactions, SectionID::Late};
+    }
+
+private:
+    static constexpr unsigned bit(SectionID id) { return 1U << static_cast<unsigned>(id); }
+
+    unsigned mask_ = 0;
 };
 
 class Runner {
@@ -91,10 +136,10 @@ public:
     void print_checkpoints();
     void print_state();
 
-    // print_all reprints the report of the most recently completed set: every
-    // section --auto prints for a set, in the same order and format, because it
-    // is the same report function that prints them. This is the printall
-    // command.
+    // print_all reprints, verbatim, the report rendered when the last set
+    // completed: the very characters --auto printed for that set. This is the
+    // printall command. It is a replay and never a fresh query, so nothing that
+    // happened since - a bench at the prompt, a late reply - can show up in it.
     void print_all();
 
     // final_report closes the run: any late outcome that arrived after the last
@@ -104,6 +149,10 @@ public:
     [[nodiscard]] const std::vector<client::Outcome>& outcomes() const { return outcomes_; }
     [[nodiscard]] const std::vector<testcase::Set>& sets() const { return opts_.sets; }
     [[nodiscard]] client::Hub& clients() { return *hub_; }
+
+    // report is the rendered report of the last completed set - every section,
+    // whatever the mode printed of it - and is empty until a set has completed.
+    [[nodiscard]] const std::vector<Section>& report() const { return report_; }
 
 private:
     [[nodiscard]] std::vector<testcase::Set> selected() const;
@@ -116,13 +165,20 @@ private:
     std::pair<std::string, bool> snapshot_live();
     // report_sections is what a set's report shows when the set has just run.
     [[nodiscard]] Sections report_sections() const;
-    void report_set(double elapsed_seconds, Sections secs, bool replay = false);
-    void report_late(bool take);
+    // render_report renders the whole report of the set that has just finished
+    // into report_; print_report prints the parts of it secs selects.
+    void render_report(double elapsed_seconds);
+    void print_report(Sections secs);
+    void render_results(double elapsed_seconds);
+    void render_late(const std::vector<client::LateOutcome>& late);
     void print_view_record(const msg::ViewRecord& v);
     int run_bench_ops(const std::vector<std::string>& ids, const std::vector<msg::Txn>& ops,
                       const std::function<void(const client::Outcome&)>& each);
 
     void emit(const std::string& text);
+    // capture runs one print function with its output diverted into a string,
+    // which is how a section is rendered rather than printed.
+    std::string capture(const std::function<void()>& print_it);
 
     Options opts_;
     Cluster* cluster_;
@@ -131,12 +187,14 @@ private:
     std::map<std::string, bool> live_;
     std::vector<client::Outcome> outcomes_;
     int last_set_ = 0;
-    // What the last set's report was made of, kept so that printall can reprint
-    // it. The late outcomes are kept rather than taken from the hub again: a
-    // second take would report a different (usually empty) list.
-    double last_elapsed_ = 0;
-    std::vector<client::LateOutcome> last_late_;
-    bool reported_ = false;
+    // report_ is the last completed set's report, rendered once when that set
+    // completed - in every mode, whatever the mode went on to print of it. It
+    // is what printall reprints, so a replay cannot contradict the block the
+    // set printed, however far the deployment has moved on since.
+    std::vector<Section> report_;
+    // sink_ is the section currently being rendered, if one is: emit appends to
+    // it instead of writing to the output stream.
+    std::string* sink_ = nullptr;
 };
 
 }  // namespace pb::driver

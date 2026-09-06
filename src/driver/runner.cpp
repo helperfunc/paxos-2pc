@@ -32,7 +32,8 @@ constexpr const char* kHelpText =
     "  printstatus all   print the status of every sequence number\n"
     "  printview         print the new-view messages exchanged (PrintView)\n"
     "  printcheckpoints  print the checkpoints every node holds (PrintCheckpoints)\n"
-    "  printall          print everything --auto prints for the last completed set\n"
+    "  printall          reprint the report of the last completed set, exactly as\n"
+    "                    --auto printed it\n"
     "  bench [k=v ...]   run the SmallBank benchmark; keys: ops, accounts, hot,\n"
     "                    skew, concurrency, initial, seed\n"
     "  state             print a compact per-node status table\n"
@@ -62,6 +63,20 @@ std::string lower(std::string s) {
     return s;
 }
 
+// SinkGuard points the runner's output at a string for as long as it is alive,
+// and puts the previous destination back afterwards, however the render ends.
+class SinkGuard {
+public:
+    SinkGuard(std::string*& slot, std::string* sink) : slot_(slot), prev_(slot) { slot = sink; }
+    ~SinkGuard() { slot_ = prev_; }
+    SinkGuard(const SinkGuard&) = delete;
+    SinkGuard& operator=(const SinkGuard&) = delete;
+
+private:
+    std::string*& slot_;
+    std::string* prev_;
+};
+
 }  // namespace
 
 Runner::Runner(Options opts)
@@ -89,8 +104,23 @@ Runner::~Runner() {
     if (hub_) hub_->close();
 }
 
+// emit writes one piece of output. Every print function goes through it, which
+// is what lets the same function render a section of a report and answer a
+// prompt command: while a section is being rendered the text goes into it
+// instead of to the stream.
 void Runner::emit(const std::string& text) {
+    if (sink_ != nullptr) {
+        *sink_ += text;
+        return;
+    }
     if (out_ != nullptr) (*out_) << text;
+}
+
+std::string Runner::capture(const std::function<void()>& print_it) {
+    std::string text;
+    const SinkGuard guard(sink_, &text);
+    print_it();
+    return text;
 }
 
 std::vector<testcase::Set> Runner::selected() const {
@@ -158,9 +188,11 @@ void Runner::run_set(const testcase::Set& s) {
     const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start);
 
     wait_converge(opts_.converge_timeout);
-    last_elapsed_ = static_cast<double>(elapsed.count()) / 1e6;
-    report_set(last_elapsed_, report_sections());
-    reported_ = true;
+    // The report is rendered once, here, in every mode, and only then is any of
+    // it printed: what this mode shows of the set, and what printall reprints
+    // later, are two selections from the same characters.
+    render_report(static_cast<double>(elapsed.count()) / 1e6);
+    print_report(report_sections());
 }
 
 void Runner::fail_leader() {
@@ -238,21 +270,59 @@ std::pair<std::string, bool> Runner::snapshot_live() {
 }
 
 // report_sections is what a set's report shows once the set has run: everything
-// --auto dumps, the datastore alone under --auto --summary, and nothing at the
-// interactive prompt, where the results are the answer to "next" and printall is
-// how the rest is asked for.
+// --auto dumps, the results and the datastore under --auto --summary, and the
+// results alone at the interactive prompt, where they are the answer to "next"
+// and printall is how the rest is asked for.
 Sections Runner::report_sections() const {
-    if (!opts_.automatic) return Sections{};
+    if (!opts_.automatic) return Sections::results();
     return opts_.summary ? Sections::summary() : Sections::full();
 }
 
-// report_set prints a set's report: the transaction results, then the sections
-// secs selects, then the late outcomes. Every form of the report comes through
-// here - --auto selects every section, the prompt none of them, and printall
-// reprints the whole of --auto's block - so no two of them can drift apart.
-// replay reprints the late outcomes the set already reported instead of taking a
-// fresh batch from the hub.
-void Runner::report_set(double elapsed_seconds, Sections secs, bool replay) {
+// render_report renders the whole report of the set that has just finished -
+// every section --auto prints, in that order - into report_, replacing the
+// previous set's. It runs once per set, in every mode, at the point --auto
+// prints, and it is the only place any of these sections is produced: whatever
+// a mode prints of a set, and whatever printall reprints afterwards, is a
+// selection from these characters. Nothing that happens later - a bench at the
+// prompt, a reply that arrives late - can change what the set reported.
+void Runner::render_report(double elapsed_seconds) {
+    report_.clear();
+    const auto section = [this](SectionID id, const std::function<void()>& print_it) {
+        report_.push_back(Section{id, capture(print_it)});
+    };
+    section(SectionID::Transactions, [&] { render_results(elapsed_seconds); });
+    section(SectionID::Db, [this] { print_db(); });
+    // PrintCheckpoints is part of the report only when checkpointing was asked
+    // for (README §8.6): the report is exactly what --auto prints.
+    if (opts_.checkpoint_period > 0) {
+        section(SectionID::Checkpoints, [this] { print_checkpoints(); });
+    }
+    section(SectionID::View, [this] { print_view(); });
+    section(SectionID::Status, [this] { print_status_all(); });
+    section(SectionID::Logs, [this] {
+        for (const auto& id : cluster_->nodes()) print_log(id);
+    });
+    // Last, and only if there are any: the late outcomes are an addition to
+    // this report, so they are appended after every section the set has always
+    // printed rather than displacing one of them. They are taken from the hub
+    // once, here - a second take would return a different, usually empty list -
+    // so a reply arriving while the report is being rendered belongs to the
+    // next set's report, or to the final one.
+    section(SectionID::Late, [this] { render_late(hub_->take_late()); });
+}
+
+// print_report prints the sections secs selects, in the order the report has
+// them.
+void Runner::print_report(Sections secs) {
+    for (const auto& s : report_) {
+        if (secs.has(s.id)) emit(s.text);
+    }
+}
+
+// render_results is the head of a set's report: one line per transaction, the
+// reply count with the latency and throughput, and a warning if the connected
+// replicas did not end up with the same datastore.
+void Runner::render_results(double elapsed_seconds) {
     emit("\n-- transactions --\n");
     double lat_us = 0;
     int done = 0;
@@ -274,33 +344,17 @@ void Runner::report_set(double elapsed_seconds, Sections secs, bool replay) {
     if (!snapshot_live().second) {
         emit("  WARNING: connected replicas do not agree on the datastore\n");
     }
-    if (secs.db) print_db();
-    if (secs.checkpoints && opts_.checkpoint_period > 0) print_checkpoints();
-    if (secs.view) print_view();
-    if (secs.status) print_status_all();
-    if (secs.logs) {
-        for (const auto& id : cluster_->nodes()) print_log(id);
-    }
-    // Last, and only if there are any: the late outcomes are an addition to
-    // this report, so they are appended after every section the set has always
-    // printed rather than displacing one of them.
-    report_late(!replay);
 }
 
-// report_late lists the replies that arrived during this set for requests whose
-// client had already given up - including requests issued in an earlier set,
-// which is the normal case: an abandoned request completes once a quorum comes
-// back (sets 5 -> 6 of testcases.csv), or is reported superseded once a newer
-// request from the same client has committed ahead of it.
-//
-// take says where the outcomes come from: a set's own report takes the ones that
-// have arrived since the last report and keeps them, and printall reprints the
-// kept ones, since taking again would report a different list.
-void Runner::report_late(bool take) {
-    if (take) last_late_ = hub_->take_late();
-    if (last_late_.empty()) return;
+// render_late lists the replies that arrived for requests whose client had
+// already given up - including requests issued in an earlier set, which is the
+// normal case: an abandoned request completes once a quorum comes back (sets
+// 5 -> 6 of testcases.csv), or is reported superseded once a newer request from
+// the same client has committed ahead of it.
+void Runner::render_late(const std::vector<client::LateOutcome>& late) {
+    if (late.empty()) return;
     emit("\n-- late outcomes (replies for requests their client had given up on) --\n");
-    for (const auto& l : last_late_) {
+    for (const auto& l : late) {
         emit(std::format(
             "  {} {:<12} ts={:<3} {:<10} (issued in set {}, {:.0f} ms after giving up)\n",
             l.req.client, l.req.txn.str(), l.req.ts, l.result, l.req.set,
@@ -314,7 +368,7 @@ void Runner::report_late(bool take) {
 // request the clients ever issued.
 void Runner::final_report() {
     emit("\n================ FINAL REPORT ================\n");
-    report_late(true);
+    render_late(hub_->take_late());
     const auto left = hub_->unresolved();
     if (left.empty()) {
         emit("every request issued in this run ended in a reported state\n");
@@ -617,15 +671,18 @@ void Runner::print_state() {
     emit(std::format("  believed leader per client: {}\n", join(parts, " ")));
 }
 
-// print_all reprints the report of the most recently completed set. It goes
-// through report_set with every section selected, which is what --auto asks for,
-// so the prompt cannot come to print something else than the automatic run does.
+// print_all reprints the report of the most recently completed set: the
+// characters rendered when that set finished, every section of them, in order.
+// Nothing is queried again, so the replay is the very block --auto printed for
+// the set - the same numbers, the same log entries, the same late outcomes -
+// however far the deployment has moved on since. The individual print commands
+// are what show the system as it is now.
 void Runner::print_all() {
-    if (!reported_) {
+    if (report_.empty()) {
         emit("no set has completed yet\n");
         return;
     }
-    report_set(last_elapsed_, Sections::full(), /*replay=*/true);
+    for (const auto& s : report_) emit(s.text);
 }
 
 // -------------------------------------------------------------- interactive
