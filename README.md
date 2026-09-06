@@ -68,7 +68,9 @@ sequence number seen, `PrintView`, and `PrintLog` for all seven replicas.
 | `--replica-timeout` | `1200ms` | replica view-change timer |
 | `--client-timeout` | `3s` | client retransmission timer |
 | `--attack-delay` | `150ms` | `ta`, the delay of the timing attack |
-| `--max-retries` | `4` | client timeouts before it records "no reply" |
+| `--max-retries` | `4` | attempts a request must have had before it may be abandoned (the floor of the retry rule; see §7.1) |
+| `--stall-window` | `0` = 4 client timers | how long the hub must go without a reply for **any** client before a request may be abandoned |
+| `--max-attempts` | `20` | hard cap on the transmissions of one request |
 | `--stagger` | `10ms` | delay between successive request submissions |
 
 ### Starting a replica by hand
@@ -438,10 +440,58 @@ change — confirmed by set 4 and demo set 2, which finish in view 1.
 | replica view-change timer | 1200 ms for the earliest request still waiting, restarted on every execution, doubling per consecutive round, capped at 8 s | long enough that the 450 ms worst case of the timing attack never trips it, short enough that a set needing two consecutive view changes still finishes in under 5 s. Because it is restarted by execution, the *length of a burst* does not enter into it — see §5.1 |
 | client timer | 3000 ms | more than twice the replica timer, so one view change completes before the client gives up on an attempt |
 | `ta` (timing attack) | 150 ms | one eighth of the replica timer |
-| client retry bound | 4 timeouts | bounds sets that can never reach a quorum (set 7) so the run terminates |
+| client attempt floor | 4 transmissions | no request is ever abandoned before this; §7.1 |
+| client stall window | 12 s (4 client timers) | hub-wide silence a request needs on top of the floor before it is abandoned; §7.1 |
+| client attempt cap | 20 transmissions | backstop for a request the cluster answers nobody about; §7.1 |
 | submission stagger | 10 ms | see below |
 
 All of these are flags on `pbftbank run`.
+
+### 7.1 The client retry rule
+
+A client retransmits — broadcasting to all seven replicas — on **every** expiry of
+its timer. What changed is when it stops.
+
+The old rule was a fixed budget: four expiries of the three second timer and the
+request was recorded as "no reply". That is a statement about *this request's*
+latency, and latency is the one thing a Byzantine-fault-tolerant protocol is
+allowed to lose under load. On a machine oversubscribed eight or sixteen times
+the replicas were still working through the backlog, executing steadily, when the
+clients gave up on them — and the run reported lost requests where there was only
+slowness. “Set 10 under load”, at the end of this README, has the measurements.
+
+The rule now needs the *system* to have stopped answering, not this request to
+have been slow. A request is abandoned when
+
+* it has had at least **4 attempts** (`--max-retries`) **and** the hub has not
+  accepted a reply — for any client, from any replica — for a **stall window** of
+  4 client timer periods, 12 s (`--stall-window`); **or**
+* it reaches a hard cap of **20 attempts** (`--max-attempts`).
+
+The stall window is the interesting half. The client hub hosts all ten clients,
+so it sees every reply the cluster produces; a reply for somebody else is proof
+that the replicas are executing and signing, and a request queued behind that
+work has not failed, it is waiting. The heartbeat is recorded before the reply is
+matched against anything, so a reply for another client, and a late reply for a
+request this client already gave up on, both count. The cap is there because that
+argument has a hole: a cluster could answer nine clients forever and never the
+tenth, and something has to end that request.
+
+The counter is a count of **transmissions**, not of expiries: it is 1 as soon as
+the request has been sent once. A read-only request that falls back to consensus
+(§4) keeps the attempts it has already made rather than starting a second budget —
+it is the same request continuing on a different path.
+
+Two consequences worth stating.
+
+* **Sets that can never agree still terminate.** Set 7 has no quorum of valid
+  replicas, so nothing ever replies to a transfer; its four transfers are
+  abandoned 12 s in, at their fourth attempt and the end of the first silent
+  window, exactly as before.
+* **A set that ends in a give-up says which half of the rule ended it.** The
+  per-transaction line reads
+  `NO REPLY after 4 attempt(s) (no replica has answered any client for 12.004s)`
+  or `(attempt cap of 20 reached)`.
 
 ### How transactions are submitted
 
@@ -555,7 +605,7 @@ the queue in order, sends freely for `StallRunMs`, and stalls again, up to
 `StallCycles` times. `StallAfterSends` says how many messages it may send
 before the first stall.
 
-It exists because the failure in §11.1 is a scheduling failure, and the way to
+It exists because the failure in “Set 10 under load” is a scheduling failure, and the way to
 study a scheduling failure is to schedule it. A stalled replica is not crashed
 and not uniformly slow: it is absent for a while and then catches up, and —
 this is the part that matters — **its timers keep running while it is absent**,
@@ -631,7 +681,7 @@ going away, and it must never stop without saying why.
 | 4 | `n1` time + dark(n6) | no view change; n1–n5 execute; `n6` stays `X` and stale | 0 | `9 10 10 10 11 10 10 10 10 10` on n1–n5 |
 | 5 | `n1` equivocation(n6,n7) | gaps at the odd sequence numbers stall execution, timers fire, `n2` takes over and fills 1,3,5,7 with no-ops; all execute | 1 (view 2) | `9 9 9 9 10 10 11 11 11 11` on all 7 |
 | 6 | `n1` time + dark(n6) + equivocation(n7) | same as set 5; `n6` also catches up under the honest new leader | 1 (view 2) | `9 9 9 9 14 10 10 10 10 10` on all 7 |
-| 7 | `n3` sign, 5 live | only 4 valid replicas — **no agreement**; every instance stays `PP`, all clients give up | 0 completed (5 rounds attempted) | `10` everywhere |
+| 7 | `n3` sign, 5 live | only 4 valid replicas — **no agreement**; every instance stays `PP`, all clients give up | 0 completed (4 rounds attempted) | `10` everywhere |
 | 8 | `n1` equivocation(n5,n6), 6 live | neither subset reaches a quorum, everything stalls at `PP`, `n2` takes over with an empty `O` and re-orders the four requests | 1 (view 2) | `9 11 8 12 7 13 6 14 10 10` on n1–n6 |
 | 9 | `n1`,`n2` crash | two consecutive view-change rounds (view 2 dies with the crashed `n2`), `n3` leads view 3 and everything executes; `n1`,`n2` stay `PP` | 1 completed, 2 rounds | `9 11 9 11 9 11 9 11 10 10` on n3–n7 |
 | 10 | `n7` dark(n1,n2), 50 transfers | all 50 execute on all 7 replicas | 0 | `10` everywhere (the workload is a closed ring) |
@@ -670,10 +720,30 @@ nothing to compare. The report then says
 check that never ran. None of the supplied sets is in that position — the
 smallest comparison set is the four replicas of sets 4, 7 and 10.
 
-Set 7 attempts five rounds rather than six because the timer doubles across
-consecutive rounds and is only cleared by catching up (§5.1); a set that can
-never agree therefore backs off instead of spinning. The outcome — no
-agreement, everything `PP`, five give-ups, no view installed — is unchanged.
+Set 7 attempts four rounds rather than one per client timer because the replica
+timer doubles across consecutive rounds and is only cleared by catching up
+(§5.1); a set that can never agree therefore backs off instead of spinning. The
+outcome — no agreement, everything `PP`, five give-ups, no view installed — is
+unchanged.
+
+**Set 7 takes 24.1 s** (it took 27 s under the fixed four-attempt budget). Its
+four transfers are abandoned together 12 s in: the fourth attempt and the end of
+the first 12 s silent window fall due at the same moment. The trailing read-only
+row `(H)` accounts for the remaining 12 s, and it is worth saying exactly why,
+because 12 s is not obvious.
+
+* The read is a **separate submission segment** (§7): a read-only row is issued
+  only after every transfer written above it has finished, so its clock starts at
+  12 s, not at 0.
+* It is then the one request in the set that *does* draw replies. Four of the
+  five live replicas answer the read-only multicast immediately — only `n3`'s
+  signature is bad — which is one short of the `2f+1` matching replies a
+  read-only request needs. Those four replies are perfectly good evidence that
+  the cluster is alive, so they restart the hub's silence clock at 12 s, and the
+  request cannot be abandoned before 24 s however many attempts it has made.
+
+That is the retry rule working, not failing: the replicas really were answering.
+A set with no trailing read finishes in the 12 s the four transfers take.
 
 
 ### 11.1 Set 10 under load
@@ -681,7 +751,7 @@ agreement, everything `PP`, five give-ups, no view installed — is unchanged.
 Set 10 is the set that notices how busy the machine is, and it used to notice
 badly. Fifty transfers are in flight at once, so a replica's pending set stays
 non-empty for the whole burst; on a machine with nothing else to do the burst
-takes about 110 ms, and on a loaded one it takes seconds.
+takes about 130 ms, and on a loaded one it takes seconds.
 
 **What went wrong.** With the timer armed once and never restarted (§5.1), a
 loaded run deposed the leader 1.2 s into a burst it was working through
@@ -693,41 +763,68 @@ prepared, because a slot re-proposed by a new view lost its prepared status and
 so vanished from the P set of the next view-change — so the O sets came back
 empty and the sequence-number space grew without anything ever executing.
 
-**Measurements.** All of these are `--sets 10` against the *race-instrumented*
-binary — which is itself about an order of magnitude slower than the ordinary
-one — with N busy-loop processes of twelve threads each competing for twelve
-cores.
+**The residue the timer fix left behind, and what the retry rule does with it.**
+Fixing the timer stopped the storm but left one thing that still looked like a
+lost request and was not. Four attempts at three seconds is a twelve-second
+budget, and a machine oversubscribed eight or sixteen times running a
+race-instrumented cluster delivers a small fraction of its usual throughput, so
+the budget expired while the replicas were still working through the backlog.
+The old README recorded the workaround — repeating the run with
+`--max-retries 20` gave 50/50 in six of six — which is the same thing as saying
+the budget, not the protocol, was the problem. §7.1 replaced it with the
+progress rule.
 
-| load | before | after |
+**The deterministic A/B.** A loaded machine cannot be asked to reproduce the
+interesting regime on demand, so the stall hook is used to produce it exactly:
+all seven replicas are squeezed in four cycles of *mute for 1.2 timeouts, run
+for 0.4*, which is a cluster that is slow but visibly working. The same squeeze
+is then run twice, once with the client budget capped at its attempt floor —
+which is precisely the old rule — and once with the progress rule.
+`TestTheProgressRuleBeatsAFixedBudget` is that test; four consecutive runs:
+
+| | fixed budget | progress rule |
 | --- | --- | --- |
-| none | 50/50, 0 rounds, 110 ms | 50/50, 0 rounds, 110 ms |
-| 4 × 12 threads (6 runs) | 50/50, 0 rounds | **50/50, 0 rounds in 6 of 6**, bursts of 1.6–4.1 s |
-| 8 × 12 threads (6 runs) | 5 runs 50/50; one collapsed to **0/50, 8 rounds, view 8**; a separately captured run at this load reached **24 rounds, view 24, 0 executed** | 4 runs 50/50; the other two degraded to 42/50 and 30/50 over 5 rounds |
-| 16 × 12 threads | 3 runs: 0/50, 10/50, 10/50 | 6 runs: 16–22/50, 4–6 rounds, view 3–4 |
+| run 1 | 39/50 in 2.60 s, 2 rounds | **50/50** in 1.36 s, 1 round |
+| run 2 | 37/50 in 4.70 s, 3 rounds | **50/50** in 1.37 s, 1 round |
+| run 3 | 39/50 in 3.17 s, 2 rounds | **50/50** in 1.38 s, 1 round |
+| run 4 | 39/50 in 3.16 s, 2 rounds | **50/50** in 1.37 s, 1 round |
 
-Two things to read out of that table. The bursts at the four-process load run
-1.6 s to 4.1 s, three or more times the 1.2 s replica timer, and now finish in
-view 1 — that is exactly the case the old timer tripped over. And the storm is
-gone at every load: the rounds no longer feed themselves, so the worst observed
-outcome went from "nothing executes for a minute across twenty-four rounds" to
-"the cluster keeps executing, more slowly, across a handful".
+The progress rule answers every request, and it does so in **less than half the
+wall time**. That second part is not a bonus, it is the mechanism: a client that
+abandons a request the replicas are still ordering leaves the request in their
+pending sets, so their view-change timers keep running for work nobody is
+waiting for any more, and the extra rounds are what stretch the fixed-budget
+runs to three and four seconds.
 
-What is left at the heavier loads is not a lost request. Four attempts at 3 s
-is a twelve-second budget, and a machine oversubscribed eight or sixteen times
-running a race-instrumented cluster delivers a small fraction of its usual
-throughput, so clients give up while the replicas are still working through the
-backlog. Repeating the eight-process load with `--max-retries 20` — the client
-budget widened, the replica timer untouched — gave **50/50 in view 1 in six of
-six runs**. Which load level a given machine falls off at is a property of that
-machine, not of the protocol; what the protocol now guarantees is that falling
-off costs latency and view changes rather than agreement or requests.
+**The loaded runs.** These are `--sets 10` against the *race-instrumented*
+binary — itself about an order of magnitude slower than the ordinary one — with
+eight busy-loop processes of twelve threads each competing for twelve cores,
+six runs per arm. **The machine was shared with two other Go projects
+throughout, so the absolute load is heavier than the table above this section
+was measured at and the two are not comparable.**
+
+| arm | replied, per run | worst | median |
+| --- | --- | --- | --- |
+| fixed four-attempt budget | 0, 0, 0, 0, 49, 0 | 0/50 | 0/50 |
+| progress rule | 0, 50, 27, 43, 29, 36 | 0/50 | 32/50 |
+
+The progress rule is better in five of the six pairs and never worse. It does
+not reach 50/50, and the reason is worth recording rather than explaining away:
+**at this load the cluster genuinely stops**. A separate diagnostic run under
+four busy-loop processes, with the replicas' own counters read out of
+`PrintLog`, ended the ninety-second set having executed **2 of 50** requests
+across ten view-change rounds, with six of the seven replicas showing
+`executed=0`. There were no replies because there were no executions; a client
+that reports "no reply" there is reporting the truth. The rule promises not to
+abandon a cluster that is still answering — which is what the deterministic A/B
+above measures — and it cannot promise to rescue one that has stopped.
 
 Measured on this machine with nothing else running, process deployment: set 10
-runs 50 transfers in 110 ms — **455 replies/s at ~5 ms average latency**. Under
-the timing attack (set 4) the average latency is 397 ms, which is the expected
-`3 × ta` plus processing. The whole `testcases.csv` run takes about 41 s, 27 s
-of which is set 7 waiting for the clients' retry budget to run out. `demo.csv`
-takes about 7 s.
+runs 50 transfers in 126 ms — **397 replies/s at ~6 ms average latency**. Under
+the timing attack (set 4) the average latency is around 400 ms, which is the
+expected `3 × ta` plus processing. The whole `testcases.csv` run takes about
+38 s, 24 s of which is set 7 waiting out the retry rule. `demo.csv` takes about
+7 s.
 
 ---
 

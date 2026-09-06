@@ -54,6 +54,12 @@ type stall struct {
 // runStalledSet10 runs set 10 -- fifty concurrent transfers in a ring -- with
 // the named replicas squeezed as described.
 func runStalledSet10(t *testing.T, nodes []string, sq stall) SetResult {
+	return runStalledSet10With(t, nodes, sq, func(*Config) {})
+}
+
+// runStalledSet10With is the same with a hook that adjusts the configuration,
+// so that a test can run one squeeze under two different client retry rules.
+func runStalledSet10With(t *testing.T, nodes []string, sq stall, tune func(*Config)) SetResult {
 	t.Helper()
 	set := loadSet(t, "../../tests/testcases.csv", 10)
 	cfg := testTune()
@@ -64,16 +70,17 @@ func runStalledSet10(t *testing.T, nodes []string, sq stall) SetResult {
 	// Six messages is one pre-prepare broadcast: the backups learn that work
 	// exists and start their view-change timers, and then the squeeze begins.
 	cfg.StallAfter = 6
-	// A squeezed cluster is genuinely slower, so the clients get a budget that
-	// outlasts the squeeze. What is under test is that every request is
-	// eventually executed and answered, not that a cluster running at a
-	// fraction of its speed still answers inside the ordinary 3.6 seconds: a
-	// client that runs out of patience is not the protocol losing a request.
+	// A squeezed cluster is genuinely slower, and the clients are left on the
+	// ordinary retry rule on purpose: the squeeze never silences the whole hub
+	// for a stall window, because the replicas keep releasing what they held
+	// and answering somebody, so no request may be abandoned however many
+	// attempts it takes. Before the progress rule this test needed its retry
+	// budget widened by hand to pass.
 	cfg.ClientTimeout = 3 * cfg.ReplicaTimeout
-	cfg.MaxRetries = 12
+	tune(&cfg)
 	cl := NewMemCluster(false)
 	defer cl.Close()
-	hub := client.New(cl.ClientTransport(), cfg.ClientTimeout, cfg.MaxRetries)
+	hub := client.New(cl.ClientTransport(), cfg.ClientTimeout, cfg.MinAttempts)
 	d := New(cfg, cl, hub, io.Discard)
 	res, err := d.RunSet(set)
 	if err != nil {
@@ -156,4 +163,59 @@ func TestSpuriousViewChangeLosesNoRequest(t *testing.T) {
 			"(elapsed %s, %d replied)", res.Elapsed.Round(time.Millisecond), res.Executed)
 	}
 	checkRingCompleted(t, res)
+}
+
+// TestTheProgressRuleBeatsAFixedBudget is the A/B behind the retry rule, run
+// deterministically rather than by loading the machine. The same squeeze is
+// applied twice: once with the client budget capped at its attempt floor, which
+// is exactly the old fixed rule, and once with the shipped progress rule.
+//
+// The regime this reproduces is the one that matters and the one a loaded
+// machine will not reproduce on demand: the cluster is *slow but working*. The
+// replicas keep releasing what they held and answering somebody, so the hub is
+// never silent for a stall window and the progress rule keeps waiting, while a
+// fixed budget expires against a cluster that is visibly making progress.
+//
+// The assertion is one-sided on purpose. The progress rule must answer
+// everything; how badly the fixed budget does depends on how the squeeze lines
+// up with the timers, so that half is reported rather than required.
+func TestTheProgressRuleBeatsAFixedBudget(t *testing.T) {
+	if testing.Short() {
+		t.Skip("the squeeze is measured in view-change timeouts")
+	}
+	to := testTune().ReplicaTimeout
+	sq := stall{mute: 6 * to / 5, run: 2 * to / 5, cycles: 4}
+	// The client timer is pulled down to half a replica timeout so that the
+	// fixed budget -- the attempt floor times the client timer -- is shorter
+	// than the squeezed cluster takes to work through the fifty transfers.
+	// That inequality is the failure: the budget runs out while the replicas
+	// are still executing. The stall window is four client timers, and the
+	// squeeze never goes mute for that long, so the progress rule keeps
+	// waiting exactly where the fixed one stops.
+	timers := func(c *Config) { c.ClientTimeout = c.ReplicaTimeout / 2 }
+
+	fixed := runStalledSet10With(t, msg.NodeIDs(), sq, func(c *Config) {
+		timers(c)
+		// A cap equal to the floor is the old rule: the attempts run out and
+		// the request is abandoned, whatever the cluster is doing.
+		c.MaxAttempts = c.MinAttempts
+	})
+	progress := runStalledSet10With(t, msg.NodeIDs(), sq, timers)
+
+	t.Logf("fixed budget of %d attempts: %d/%d replied over %d view-change round(s) in %s",
+		testTune().MinAttempts, fixed.Executed, len(fixed.Set.Txns), fixed.Rounds,
+		fixed.Elapsed.Round(time.Millisecond))
+	t.Logf("progress rule: %d/%d replied over %d view-change round(s) in %s",
+		progress.Executed, len(progress.Set.Txns), progress.Rounds,
+		progress.Elapsed.Round(time.Millisecond))
+
+	if progress.NoReply != 0 {
+		t.Errorf("the progress rule abandoned %d request(s) against a cluster that kept "+
+			"answering other clients throughout", progress.NoReply)
+	}
+	if progress.Executed < fixed.Executed {
+		t.Errorf("the progress rule answered %d requests and the fixed budget %d; it is "+
+			"strictly more patient, so it cannot answer fewer",
+			progress.Executed, fixed.Executed)
+	}
 }

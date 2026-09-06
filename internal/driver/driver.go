@@ -27,8 +27,15 @@ type Config struct {
 	ClientTimeout  time.Duration
 	ReplicaTimeout time.Duration
 	Delay          time.Duration
-	MaxRetries     int
-	SetDeadline    time.Duration
+	// The client retry rule. MinAttempts is the floor below which no request is
+	// abandoned; ClientStallWindow is how long the hub must go without a reply
+	// for *any* client before it may abandon one; MaxAttempts is the hard cap.
+	// A zero ClientStallWindow means four client timer periods and a zero
+	// MaxAttempts means the hub's default of 20.
+	MinAttempts       int
+	ClientStallWindow time.Duration
+	MaxAttempts       int
+	SetDeadline       time.Duration
 	// The stall hook: each replica in StallNodes alternates between holding
 	// everything it sends for StallFor and sending freely for StallRunFor,
 	// starting once it has sent StallAfter messages in the set and lasting
@@ -46,12 +53,14 @@ type Config struct {
 // DefaultConfig returns the tuned defaults documented in the README.
 func DefaultConfig() Config {
 	return Config{
-		Stagger:        10 * time.Millisecond,
-		ClientTimeout:  3 * time.Second,
-		ReplicaTimeout: 1200 * time.Millisecond,
-		Delay:          150 * time.Millisecond,
-		MaxRetries:     4,
-		SetDeadline:    90 * time.Second,
+		Stagger:           10 * time.Millisecond,
+		ClientTimeout:     3 * time.Second,
+		ReplicaTimeout:    1200 * time.Millisecond,
+		Delay:             150 * time.Millisecond,
+		MinAttempts:       4,
+		ClientStallWindow: 0, // four client timer periods
+		MaxAttempts:       client.DefaultMaxAttempts,
+		SetDeadline:       90 * time.Second,
 	}
 }
 
@@ -128,8 +137,10 @@ func (d *Driver) Flush(s testcase.Set) error {
 			return fmt.Errorf("flushing %s for set %d: %w", id, s.Number, err)
 		}
 	}
+	d.hub.SetTimings(d.cfg.ClientTimeout, d.cfg.MinAttempts, d.cfg.ClientStallWindow, d.cfg.MaxAttempts)
+	// Reset last, so that the silence the retry rule measures starts when the
+	// set does rather than when its parameters were installed.
 	d.hub.Reset(d.cfg.Verbose, d.epoch)
-	d.hub.SetTimings(d.cfg.ClientTimeout, d.cfg.MaxRetries)
 	return nil
 }
 

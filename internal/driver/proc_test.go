@@ -72,7 +72,7 @@ func TestProcessDeployment(t *testing.T) {
 	}
 	cfg := DefaultConfig()
 	cfg.Stagger = 20 * time.Millisecond
-	hub := client.New(cl.ClientTransport(), cfg.ClientTimeout, cfg.MaxRetries)
+	hub := client.New(cl.ClientTransport(), cfg.ClientTimeout, cfg.MinAttempts)
 	d := New(cfg, cl, hub, io.Discard)
 
 	// Set 7 gives the clients no quorum to talk to, so it is only as long as
@@ -80,7 +80,7 @@ func TestProcessDeployment(t *testing.T) {
 	// the smoke test to a few seconds.
 	quick := cfg
 	quick.ClientTimeout = 1500 * time.Millisecond
-	quick.MaxRetries = 2
+	quick.MinAttempts = 2
 	dQuick := New(quick, cl, hub, io.Discard)
 
 	// Set 1 (all seven replicas honest), set 5 (the equivocating leader, which

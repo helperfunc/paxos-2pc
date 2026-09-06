@@ -32,7 +32,7 @@ var (
 		c.ReplicaTimeout = timeScale * 700 * time.Millisecond
 		c.ClientTimeout = timeScale * 1200 * time.Millisecond
 		c.Delay = timeScale * 80 * time.Millisecond
-		c.MaxRetries = 3
+		c.MinAttempts = 3
 		c.Stagger = timeScale * 15 * time.Millisecond
 		c.SetDeadline = timeScale * 60 * time.Second
 		return c
@@ -109,7 +109,7 @@ func runFile(t *testing.T, path string, want map[int]expectation) {
 	cfg := testTune()
 	cl := NewMemCluster(false)
 	defer cl.Close()
-	hub := client.New(cl.ClientTransport(), cfg.ClientTimeout, cfg.MaxRetries)
+	hub := client.New(cl.ClientTransport(), cfg.ClientTimeout, cfg.MinAttempts)
 	d := New(cfg, cl, hub, io.Discard)
 
 	for _, s := range sets {
@@ -198,7 +198,7 @@ func TestNoDoubleExecution(t *testing.T) {
 	cfg := testTune()
 	cl := NewMemCluster(false)
 	defer cl.Close()
-	hub := client.New(cl.ClientTransport(), cfg.ClientTimeout, cfg.MaxRetries)
+	hub := client.New(cl.ClientTransport(), cfg.ClientTimeout, cfg.MinAttempts)
 	d := New(cfg, cl, hub, io.Discard)
 	res, err := d.RunSet(set)
 	if err != nil {

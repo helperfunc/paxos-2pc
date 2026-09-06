@@ -139,7 +139,13 @@ func runDriver(args []string) {
 	clientTO := fs.Duration("client-timeout", 3*time.Second, "client retransmission timer")
 	replicaTO := fs.Duration("replica-timeout", 1200*time.Millisecond, "replica view-change timer")
 	delay := fs.Duration("attack-delay", 150*time.Millisecond, "ta, the delay of the timing attack")
-	retries := fs.Int("max-retries", 4, "client timeouts before it gives up on a request")
+	minAttempts := fs.Int("max-retries", 4,
+		"attempts a request must have had before it may be abandoned (the floor of the retry rule)")
+	stallWindow := fs.Duration("stall-window", 0,
+		"how long the client hub must go without a reply for any client before it may abandon a request "+
+			"(0 means four client timer periods)")
+	maxAttempts := fs.Int("max-attempts", client.DefaultMaxAttempts,
+		"hard cap on the transmissions of a single request")
 	stagger := fs.Duration("stagger", 10*time.Millisecond, "delay between successive request submissions")
 	_ = fs.Parse(args)
 
@@ -154,7 +160,9 @@ func runDriver(args []string) {
 	cfg.ClientTimeout = *clientTO
 	cfg.ReplicaTimeout = *replicaTO
 	cfg.Delay = *delay
-	cfg.MaxRetries = *retries
+	cfg.MinAttempts = *minAttempts
+	cfg.ClientStallWindow = *stallWindow
+	cfg.MaxAttempts = *maxAttempts
 	cfg.Stagger = *stagger
 	if *setsFlag != "" {
 		for _, s := range strings.Split(*setsFlag, ",") {
@@ -205,7 +213,7 @@ func runDriver(args []string) {
 		os.Exit(130)
 	}()
 
-	hub := client.New(cl.ClientTransport(), cfg.ClientTimeout, cfg.MaxRetries)
+	hub := client.New(cl.ClientTransport(), cfg.ClientTimeout, cfg.MinAttempts)
 	d := driver.New(cfg, cl, hub, os.Stdout)
 	if err := d.Run(sets, os.Stdin); err != nil {
 		fmt.Fprintf(os.Stderr, "pbftbank run: %v\n", err)

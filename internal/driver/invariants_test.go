@@ -52,7 +52,7 @@ func runSet10(t *testing.T, build func(Cluster) Cluster) (SetResult, string) {
 	if build != nil {
 		cl = build(mem)
 	}
-	hub := client.New(mem.ClientTransport(), cfg.ClientTimeout, cfg.MaxRetries)
+	hub := client.New(mem.ClientTransport(), cfg.ClientTimeout, cfg.MinAttempts)
 	var out bytes.Buffer
 	d := New(cfg, cl, hub, &out)
 	res, err := d.RunSet(set)

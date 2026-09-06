@@ -91,7 +91,7 @@ func TestSet7ReportsAndTheRunContinues(t *testing.T) {
 	cfg.Sets = []int{7, 8}
 	cl := NewMemCluster(false)
 	defer cl.Close()
-	hub := client.New(cl.ClientTransport(), cfg.ClientTimeout, cfg.MaxRetries)
+	hub := client.New(cl.ClientTransport(), cfg.ClientTimeout, cfg.MinAttempts)
 	var out bytes.Buffer
 	d := New(cfg, cl, hub, &out)
 
@@ -207,7 +207,7 @@ func TestARemovedReplicaIsReportedNotFatal(t *testing.T) {
 	mem := NewMemCluster(false)
 	defer mem.Close()
 	cl := &brokenCluster{Cluster: mem, node: "n4", op: msg.OpPrintDB, times: -1}
-	hub := client.New(mem.ClientTransport(), cfg.ClientTimeout, cfg.MaxRetries)
+	hub := client.New(mem.ClientTransport(), cfg.ClientTimeout, cfg.MinAttempts)
 	var out bytes.Buffer
 	d := New(cfg, cl, hub, &out)
 
@@ -238,7 +238,7 @@ func TestASetThatCannotBeSetUpDoesNotAbortTheRun(t *testing.T) {
 	// Flush stops at the first replica that will not answer, so one failure is
 	// enough to take out set 1 and leave set 2 alone.
 	cl := &brokenCluster{Cluster: mem, node: "n4", op: msg.OpFlush, times: 1}
-	hub := client.New(mem.ClientTransport(), cfg.ClientTimeout, cfg.MaxRetries)
+	hub := client.New(mem.ClientTransport(), cfg.ClientTimeout, cfg.MinAttempts)
 	var out bytes.Buffer
 	d := New(cfg, cl, hub, &out)
 
