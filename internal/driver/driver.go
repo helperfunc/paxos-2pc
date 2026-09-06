@@ -13,6 +13,7 @@ import (
 	"sync"
 	"time"
 
+	"pbftbank/internal/bench"
 	"pbftbank/internal/client"
 	"pbftbank/internal/msg"
 	"pbftbank/internal/node"
@@ -48,6 +49,11 @@ type Config struct {
 	// ThresholdSignatures makes the vote messages carry Shoup threshold
 	// signature shares and the certificates one combined signature.
 	ThresholdSignatures bool
+	// The SmallBank account population a flush seeds. RunBench sets these for
+	// the duration of a benchmark; a CSV set leaves them at zero.
+	BenchAccounts int
+	BenchChecking int
+	BenchSavings  int
 	// The stall hook: each replica in StallNodes alternates between holding
 	// everything it sends for StallFor and sending freely for StallRunFor,
 	// starting once it has sent StallAfter messages in the set and lasting
@@ -145,6 +151,9 @@ func (d *Driver) Flush(s testcase.Set) error {
 			CheckpointPeriod:    d.cfg.CheckpointPeriod,
 			FastPathWaitMs:      int(d.cfg.FastPathWait / time.Millisecond),
 			ThresholdSignatures: d.cfg.ThresholdSignatures,
+			BenchAccounts:       d.cfg.BenchAccounts,
+			BenchChecking:       d.cfg.BenchChecking,
+			BenchSavings:        d.cfg.BenchSavings,
 			Verbose:             d.cfg.Verbose,
 		}
 		if s.IsByzantine(id) {
@@ -236,9 +245,9 @@ func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
 	res.Outcomes = append([]client.Outcome(nil), outcomes...)
 	outMu.Unlock()
 
-	// Let any last replies and certificates settle, then stop the replicas so
-	// that the inspection commands see a stable state.
-	time.Sleep(250 * time.Millisecond)
+	// Wait for the replicas to stop executing, then stop them so that the
+	// inspection commands see a stable state.
+	d.awaitQuiescence()
 	for _, id := range msg.NodeIDs() {
 		_, _ = d.cluster.Control(id, msg.ControlReq{Op: msg.OpQuiesce})
 	}
@@ -268,6 +277,53 @@ func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
 	res.Consistent, res.Conserved, res.Comparable = d.invariants(s, res)
 	return res, nil
 }
+
+// awaitQuiescence waits until no replica has executed anything for a short
+// while, so that the datastores compared afterwards are the ones the set
+// finished with.
+//
+// A fixed pause was not enough. The clients need only f+1 replies, so a set can
+// complete while a straggler is still working through its backlog -- and on a
+// busy machine that straggler is still behind when the comparison runs, which
+// the report then calls a disagreement. It is not one: the replica had not
+// disagreed, it had not finished. So the driver watches the replicas' execution
+// counters instead of guessing, and gives up after a bounded wait so a replica
+// that is genuinely stuck cannot hang the run.
+func (d *Driver) awaitQuiescence() {
+	const (
+		poll   = 100 * time.Millisecond
+		stable = 3 // consecutive polls with no execution anywhere
+	)
+	deadline := time.Now().Add(quiesceLimit)
+	last := map[string]int{}
+	quiet := 0
+	for time.Now().Before(deadline) {
+		time.Sleep(poll)
+		moved := false
+		for _, id := range msg.NodeIDs() {
+			r, err := d.cluster.Control(id, msg.ControlReq{Op: msg.OpPrintDB})
+			if err != nil {
+				continue
+			}
+			if prev, seen := last[id]; !seen || prev != r.Stats.Executed {
+				moved = true
+			}
+			last[id] = r.Stats.Executed
+		}
+		if moved {
+			quiet = 0
+			continue
+		}
+		if quiet++; quiet >= stable {
+			return
+		}
+	}
+}
+
+// quiesceLimit bounds the wait above. It is generous because the only cost of
+// waiting is the report arriving later, while the cost of not waiting is a
+// straggler being reported as a disagreement.
+const quiesceLimit = 10 * time.Second
 
 // viewStats counts the views that a quorum of replicas actually installed and
 // the number of view-change rounds that were started.
@@ -711,6 +767,24 @@ func (d *Driver) prompt(rd *bufio.Reader, s testcase.Set) bool {
 			d.PrintView()
 		case "printcheckpoints", "checkpoints", "cp":
 			d.PrintCheckpoints()
+		case "bench", "smallbank":
+			cfg := bench.DefaultConfig()
+			if len(fields) > 1 {
+				n, err := strconv.Atoi(fields[1])
+				if err != nil || n <= 0 {
+					d.printf("usage: bench [operations]\n")
+					continue
+				}
+				cfg.Ops = n
+			}
+			res, err := d.RunBench(cfg)
+			if err != nil {
+				d.printf("bench: %v\n", err)
+				continue
+			}
+			d.PrintBench(res)
+			d.printf("\nThe cluster has been flushed for the benchmark; " +
+				"'next' starts the following set from a clean state.\n")
 		case "printstatus", "status":
 			if len(fields) < 2 {
 				d.PrintAllStatus()
@@ -736,6 +810,8 @@ func (d *Driver) prompt(rd *bufio.Reader, s testcase.Set) bool {
 			d.printf("  printlog [node]   log of one replica (or all)\n")
 			d.printf("  printview         every NEW-VIEW message of this set\n")
 			d.printf("  printcheckpoints  the checkpoints and state transfers of this set\n")
+			d.printf("  bench [ops]       run the SmallBank benchmark (default %d operations)\n",
+				bench.DefaultConfig().Ops)
 			d.printf("  quit              stop\n")
 		default:
 			d.printf("unknown command %q; type 'help'\n", fields[0])

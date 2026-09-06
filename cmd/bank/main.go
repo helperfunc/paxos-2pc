@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"pbftbank/internal/bench"
 	"pbftbank/internal/client"
 	"pbftbank/internal/driver"
 	"pbftbank/internal/msg"
@@ -36,6 +37,8 @@ func main() {
 		runNode(os.Args[2:])
 	case "run":
 		runDriver(os.Args[2:])
+	case "bench":
+		runBench(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -52,9 +55,12 @@ usage:
   pbftbank node --id <nX> --listen <addr> --peers n1=addr,...,n7=addr --client <addr>
                 [--verbose] [--exit-with-parent]
   pbftbank run  --tests <file.csv> [--auto] [--sets 1,5] [--verbose] [--in-process]
+  pbftbank bench [--ops 200] [--accounts 100] [--hot 10] [--skew 0.9] [--clients 10]
 
 'pbftbank run' spawns the seven replica processes itself; 'pbftbank node' is
-what it spawns and is rarely started by hand.
+what it spawns and is rarely started by hand. 'pbftbank bench' runs the
+SmallBank workload through the same seven replicas and the same consensus path;
+it is also available as the 'bench' command at the per-set prompt.
 `)
 }
 
@@ -235,4 +241,87 @@ func runDriver(args []string) {
 		cl.Close()
 		os.Exit(1)
 	}
+}
+
+// runBench is the 'pbftbank bench' subcommand: bring the seven replicas up,
+// fund the SmallBank accounts and drive the workload through them.
+func runBench(args []string) {
+	fs := flag.NewFlagSet("bench", flag.ExitOnError)
+	def := bench.DefaultConfig()
+	ops := fs.Int("ops", def.Ops, "operations to issue")
+	accounts := fs.Int("accounts", def.Accounts, "SmallBank accounts")
+	hot := fs.Int("hot", def.Hot, "accounts in the hot set")
+	skew := fs.Float64("skew", def.HotFraction, "fraction of account accesses that land in the hot set")
+	clients := fs.Int("clients", def.Clients, "concurrent closed-loop clients, at most 10")
+	checking := fs.Int("checking", def.Checking, "initial checking balance of every account")
+	savings := fs.Int("savings", def.Savings, "initial savings balance of every account")
+	maxAmount := fs.Int("max-amount", def.MaxAmount, "largest amount a single operation moves")
+	seed := fs.Int64("seed", def.Seed, "workload seed; the same seed replays the same operations")
+	verbose := fs.Bool("verbose", false, "log protocol events")
+	inProcess := fs.Bool("in-process", false, "run the replicas as goroutines instead of processes")
+	replicaTO := fs.Duration("replica-timeout", 1200*time.Millisecond, "replica view-change timer")
+	clientTO := fs.Duration("client-timeout", 3*time.Second, "client retransmission timer")
+	thresholdSigs := fs.Bool("threshold-signatures", true,
+		"carry Shoup threshold signature shares on the votes and one combined signature in each certificate")
+	noFastPath := fs.Bool("no-fast-path", false, "always run the commit phase")
+	fs.IntVar(&def.Mix.Amalgamate, "mix-amalgamate", def.Mix.Amalgamate, "Amalgamate weight")
+	fs.IntVar(&def.Mix.Balance, "mix-balance", def.Mix.Balance, "Balance weight")
+	fs.IntVar(&def.Mix.DepositChecking, "mix-deposit", def.Mix.DepositChecking, "DepositChecking weight")
+	fs.IntVar(&def.Mix.SendPayment, "mix-payment", def.Mix.SendPayment, "SendPayment weight")
+	fs.IntVar(&def.Mix.TransactSavings, "mix-savings", def.Mix.TransactSavings, "TransactSavings weight")
+	fs.IntVar(&def.Mix.WriteCheck, "mix-check", def.Mix.WriteCheck, "WriteCheck weight")
+	_ = fs.Parse(args)
+
+	cfg := driver.DefaultConfig()
+	cfg.Verbose = *verbose
+	cfg.ReplicaTimeout = *replicaTO
+	cfg.ClientTimeout = *clientTO
+	cfg.ThresholdSignatures = *thresholdSigs
+	if *noFastPath {
+		cfg.FastPathWait = 0
+	}
+
+	bcfg := bench.Config{
+		Accounts: *accounts, Hot: *hot, HotFraction: *skew,
+		Checking: *checking, Savings: *savings,
+		Ops: *ops, Clients: *clients, Mix: def.Mix,
+		MaxAmount: *maxAmount, Seed: *seed,
+	}
+
+	var cl driver.Cluster
+	if *inProcess {
+		cl = driver.NewMemCluster(*verbose)
+	} else {
+		exe, err := os.Executable()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "locating this binary: %v\n", err)
+			os.Exit(1)
+		}
+		pc, err := driver.StartProcCluster(exe, *verbose)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "starting the replicas: %v\n", err)
+			os.Exit(1)
+		}
+		cl = pc
+	}
+	defer cl.Close()
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	go func() {
+		<-sig
+		fmt.Fprintf(os.Stderr, "pbftbank bench: interrupted; stopping the replicas\n")
+		cl.Close()
+		os.Exit(130)
+	}()
+
+	hub := client.New(cl.ClientTransport(), cfg.ClientTimeout, cfg.MinAttempts)
+	d := driver.New(cfg, cl, hub, os.Stdout)
+	res, err := d.RunBench(bcfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "pbftbank bench: %v\n", err)
+		cl.Close()
+		os.Exit(1)
+	}
+	d.PrintBench(res)
 }

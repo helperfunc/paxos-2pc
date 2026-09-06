@@ -88,11 +88,20 @@ func newCheckpointState(period int) *checkpointState {
 // stateLocked renders the replica's current state in the canonical form the
 // checkpoint digest is taken over.
 func (n *Node) stateLocked() msg.State {
-	clients := msg.ClientIDs() // already in order
-	st := msg.State{Clients: append([]string(nil), clients...)}
-	for _, c := range clients {
-		st.Balances = append(st.Balances, n.balances[c])
+	// Every key in the datastore, sorted, not just the ten CSV clients: a
+	// SmallBank run (smallbank.go) puts its accounts in the same store, and a
+	// checkpoint has to cover the whole state or a replica that installs one
+	// would silently lose the accounts it did not mention.
+	keys := make([]string, 0, len(n.balances))
+	for k := range n.balances {
+		keys = append(keys, k)
 	}
+	sort.Strings(keys)
+	st := msg.State{Clients: keys}
+	for _, k := range keys {
+		st.Balances = append(st.Balances, n.balances[k])
+	}
+	clients := msg.ClientIDs()
 	for _, c := range clients {
 		ts, ok := n.lastTS[c]
 		if !ok {

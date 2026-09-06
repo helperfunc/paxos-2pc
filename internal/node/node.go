@@ -164,6 +164,10 @@ type Node struct {
 	// and the certificates a single combined signature; see threshold.go.
 	threshold bool
 
+	// benchAccounts is how many SmallBank accounts the flush seeded; see
+	// smallbank.go. Zero for an ordinary CSV set.
+	benchAccounts int
+
 	pending      map[string]*pendingReq
 	pendingOrder []string
 
@@ -239,6 +243,7 @@ func (n *Node) resetLocked() {
 	n.chk = newCheckpointState(0)
 	n.fastWait = 0
 	n.threshold = false
+	n.benchAccounts = 0
 	n.pending = map[string]*pendingReq{}
 	n.pendingOrder = nil
 	n.viewChanging = false
@@ -293,6 +298,9 @@ func (n *Node) Control(req msg.ControlReq) msg.ControlResp {
 			n.fastWait = time.Duration(req.Cfg.FastPathWaitMs) * time.Millisecond
 		}
 		n.threshold = req.Cfg.ThresholdSignatures
+		if req.Cfg.BenchAccounts > 0 {
+			n.seedBenchmarkLocked(req.Cfg.BenchAccounts, req.Cfg.BenchChecking, req.Cfg.BenchSavings)
+		}
 		if n.stallLeft <= 0 {
 			n.stallLeft = -1 // keep cycling for the rest of the set
 		}
@@ -318,6 +326,8 @@ func (n *Node) Control(req msg.ControlReq) msg.ControlResp {
 		resp.Lines = n.viewChangeRoundLinesLocked()
 	case msg.OpPrintCheckpoints:
 		resp.Checkpoints = n.checkpointReportLocked()
+	case msg.OpPrintBench:
+		resp.BenchChecking, resp.BenchSavings = n.benchStateLocked()
 	}
 	resp.View = n.view
 	resp.Alive = n.alive
@@ -553,7 +563,7 @@ func (n *Node) handleRequest(req *msg.Request) {
 }
 
 func (n *Node) handleReadRequest(req *msg.Request) {
-	if req == nil || req.Type != msg.OpRead {
+	if req == nil || !req.Type.IsReadOnly() {
 		return
 	}
 	if !keys.Verify(req, req.Sig) {
@@ -565,11 +575,16 @@ func (n *Node) handleReadRequest(req *msg.Request) {
 		n.event("crash attack: suppressed read-only reply to %s", req.Client)
 		return
 	}
+	balance := n.balances[req.Sender]
+	if req.Type == msg.OpBalance {
+		// SmallBank's Balance reads the customer's total holdings.
+		balance = n.balances[msg.CheckingKey(req.Sender)] + n.balances[msg.SavingsKey(req.Sender)]
+	}
 	res := execResult{
 		client:    req.Client,
 		timestamp: req.Timestamp,
 		result:    "SUCCESS",
-		balance:   n.balances[req.Sender],
+		balance:   balance,
 	}
 	n.sendReply(res, true)
 }
@@ -1272,6 +1287,8 @@ func (n *Node) execute(inst *instance) {
 	case msg.OpRead:
 		res.result = "SUCCESS"
 		res.balance = n.balances[req.Sender]
+	default:
+		res = n.executeSmallBank(req)
 	}
 	n.applied[d] = res
 	n.lastTS[req.Client] = req.Timestamp

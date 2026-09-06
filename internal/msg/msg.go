@@ -159,7 +159,44 @@ const (
 	OpRead ReqType = 2
 	// OpNoOp is the null request the new leader uses to fill sequence gaps.
 	OpNoOp ReqType = 3
+
+	// The six SmallBank transaction types. Sender and Receiver name benchmark
+	// accounts rather than the ten CSV clients, and every account has a
+	// checking and a savings balance in the same datastore under the keys
+	// CheckingKey and SavingsKey. See internal/bench.
+	//
+	// OpBalance is the only read-only one and takes the read-only path.
+	OpBalance ReqType = 4
+	// OpDepositChecking adds Amount to Sender's checking balance.
+	OpDepositChecking ReqType = 5
+	// OpTransactSavings adds Amount to Sender's savings balance, refusing to
+	// overdraw it.
+	OpTransactSavings ReqType = 6
+	// OpAmalgamate moves everything Sender holds into Receiver's checking
+	// balance and leaves Sender at zero.
+	OpAmalgamate ReqType = 7
+	// OpSendPayment moves Amount from Sender's checking balance to Receiver's,
+	// if it is there.
+	OpSendPayment ReqType = 8
+	// OpWriteCheck takes Amount out of Sender's checking balance, with a one
+	// unit penalty when it exceeds Sender's total holdings.
+	OpWriteCheck ReqType = 9
 )
+
+// CheckingKey and SavingsKey are the datastore keys of a SmallBank account's
+// two balances. They are ordinary keys in the same key-value store as the ten
+// clients' balances, which is what makes the benchmark run through exactly the
+// same consensus and execution path.
+func CheckingKey(account string) string { return account + ":checking" }
+
+// SavingsKey is the savings half of the same account.
+func SavingsKey(account string) string { return account + ":savings" }
+
+// IsReadOnly reports whether a request type takes the read-only fast path.
+func (t ReqType) IsReadOnly() bool { return t == OpRead || t == OpBalance }
+
+// IsSmallBank reports whether a request type belongs to the benchmark.
+func (t ReqType) IsSmallBank() bool { return t >= OpBalance && t <= OpWriteCheck }
 
 // Request is a signed client request.
 //
@@ -210,6 +247,18 @@ func (r *Request) String() string {
 		return fmt.Sprintf("(%s, %s, %d)", r.Sender, r.Receiver, r.Amount)
 	case OpRead:
 		return fmt.Sprintf("(%s)", r.Sender)
+	case OpBalance:
+		return fmt.Sprintf("Balance(%s)", r.Sender)
+	case OpDepositChecking:
+		return fmt.Sprintf("DepositChecking(%s, %d)", r.Sender, r.Amount)
+	case OpTransactSavings:
+		return fmt.Sprintf("TransactSavings(%s, %d)", r.Sender, r.Amount)
+	case OpAmalgamate:
+		return fmt.Sprintf("Amalgamate(%s, %s)", r.Sender, r.Receiver)
+	case OpSendPayment:
+		return fmt.Sprintf("SendPayment(%s, %s, %d)", r.Sender, r.Receiver, r.Amount)
+	case OpWriteCheck:
+		return fmt.Sprintf("WriteCheck(%s, %d)", r.Sender, r.Amount)
 	default:
 		return "<no-op>"
 	}

@@ -44,8 +44,18 @@ own process, and after each set drops into a prompt:
   printlog [node]    log of one replica (or all)
   printview          every NEW-VIEW message of this set
   printcheckpoints   the checkpoints and state transfers of this set
+  bench [ops]        run the SmallBank benchmark
   quit               stop
 ```
+
+### The SmallBank benchmark
+
+```powershell
+.\pbftbank.exe bench --ops 200
+```
+
+Drives the SmallBank workload through the same seven replicas and the same
+consensus path; see §10.4. It is also the `bench` command at the per-set prompt.
 
 ### Run everything without prompting
 
@@ -157,6 +167,7 @@ Single module `pbftbank`, single binary built from `cmd/bank` and installed as
 | `internal/node` | the replica state machine: normal case, view change, execution, Byzantine behaviours, the four print functions |
 | `internal/client` | the ten closed-loop clients, their timers and their reply-matching logic |
 | `internal/tsig` | Shoup's threshold RSA scheme: dealing, signing shares, Chaum-Pedersen proofs, combining |
+| `internal/bench` | the SmallBank workload: operation mix, hot-set skew, and the latency and throughput measurement |
 | `internal/testcase` | the CSV parser, including the attack grammar |
 | `internal/driver` | starts the cluster, flushes and configures it per set, dispatches the transactions, and renders the print functions |
 
@@ -967,6 +978,97 @@ and would never ship `p` and `q`. `crypto/rsa` is used for the key type and the
 public-key verification, but not for generation: it does not produce safe
 primes, which the scheme requires.
 
+### 10.4 The SmallBank benchmark
+
+The specification's fourth bonus part. SmallBank (Cahill, Röhm and Fekete, TODS
+2009) models a retail bank: every customer holds a **checking** and a **savings**
+balance, six transaction types touch them, and the accesses are skewed so that a
+small hot set receives most of them.
+
+The point of running it here is that it is **not a separate system**. An
+operation is an ordinary signed client request; the leader orders it; the
+replicas execute it against the same key-value datastore that holds the ten CSV
+clients' balances, under the keys `acctN:checking` and `acctN:savings`. So every
+measured operation goes through pre-prepare, prepare, commit (or the fast path),
+execution and reply, with the same signatures, the same view-change timers and
+the same exactly-once table.
+
+| transaction | effect |
+| --- | --- |
+| `Balance(N)` | read-only: the customer's total holdings. Takes the read-only path (§4) and falls back to consensus if it cannot gather `2f+1` matching replies |
+| `DepositChecking(N, V)` | checking += V |
+| `TransactSavings(N, V)` | savings += V, signed; a withdrawal that would overdraw the savings account is refused |
+| `Amalgamate(N1, N2)` | everything `N1` holds moves into `N2`'s checking; `N1` is left at zero |
+| `SendPayment(N1, N2, V)` | V moves from `N1`'s checking to `N2`'s, if it is there |
+| `WriteCheck(N, V)` | V leaves checking, **with a one unit penalty** when it exceeds the customer's total holdings — SmallBank's bounced cheque |
+
+**Money is not conserved by a SmallBank run, on purpose.** The two deposits add
+money from outside the bank and the bounced cheque destroys it; only `Balance`,
+`Amalgamate` and `SendPayment` conserve. The report therefore prints each
+replica's totals and states the property that does hold — **the seven rows must
+agree with each other** — rather than claiming an invariant the workload breaks.
+`TestTheConservingMixConservesMoney` runs the conserving subset and requires the
+total to be exactly what the accounts were funded with.
+
+**Running it.** Either as a subcommand or from the per-set prompt:
+
+```powershell
+.\pbftbank.exe bench --ops 200 --accounts 100 --hot 10 --skew 0.9 --clients 10
+```
+
+```
+set 3> bench 200
+```
+
+`--checking`, `--savings`, `--max-amount`, `--seed` and six `--mix-*` weights
+tune the rest; `--threshold-signatures=false` and `--no-fast-path` are accepted
+too, which is what the comparisons below use. The accounts are funded by the
+per-set flush rather than by a warm-up workload: every replica is handed the
+identical instruction, so they all start from the identical datastore, which is
+what an initial snapshot is, and the funding stays out of the measurement. The
+run flushes the cluster like any test set, so a CSV set run afterwards is
+unaffected.
+
+**Measured**, 200 operations over 100 accounts (10 hot taking 90% of accesses),
+10 concurrent closed-loop clients, real binary, seven honest replicas:
+
+| configuration | throughput | mean | median | p99 | failure rate |
+| --- | --- | --- | --- | --- | --- |
+| shipped defaults | 15.1 ops/s | 629 ms | 681 ms | 1431 ms | 10.0% |
+| `--threshold-signatures=false` | 61.1 ops/s | 34 ms | 21 ms | 34 ms | 12.0% |
+| ...and `--no-fast-path` | 62.8 ops/s | 41 ms | 30 ms | 44 ms | 11.5% |
+
+The failure rate is the workload's own: `SendPayment` and `TransactSavings` are
+refused when the account cannot cover them, and with 90% of accesses landing on
+ten accounts that `Amalgamate` keeps emptying, one operation in eight is
+refused. No operation went unanswered in any run.
+
+Two things in that table need explaining rather than averaging away.
+
+* **`Balance`'s p99 is about 3 s** in every configuration, against a mean of
+  ~110 ms. That is the read-only path meeting the case the specification
+  describes: with ten clients writing to ten hot accounts, a read-only multicast
+  sometimes cannot gather `2f+1` *matching* replies, because the replicas are at
+  different points of the same total order. The client then waits out its timer
+  and resubmits through consensus. It is the intended behaviour and the
+  benchmark is what makes it visible.
+* **The fast path looks free in that table** and is not. The `Balance` fallbacks
+  dominate the wall clock — a closed-loop client blocked for 3 s issues nothing
+  else — so they swamp the difference. Removing the read-only type
+  (`--mix-balance 0`) leaves a write-only workload where the comparison is
+  clean:
+
+| configuration (write-only mix) | throughput | mean | median | p99 |
+| --- | --- | --- | --- | --- |
+| ed25519 votes, fast path | **336.9 ops/s** | 29 ms | 27 ms | 63 ms |
+| ed25519 votes, `--no-fast-path` | 214.2 ops/s | 46 ms | 42 ms | 86 ms |
+
+That is the fast path's real effect on a seven-honest-replica workload: **57%
+more throughput and a third off the latency**, which is what removing one of the
+four linear hops buys. It is a better measurement than any of the CSV sets can
+give, because set 10 — the only long one — cannot take the fast path at all
+(§10.2).
+
 ---
 
 ## 11. Known limitations
@@ -997,6 +1099,12 @@ primes, which the scheme requires.
   way a missed prepare certificate is covered by the commit certificate. Both
   transports here deliver reliably, so it is theoretical, and PBFT's answer —
   the view change — is implemented and would recover it.
+* **The benchmark's accounts are funded by the flush, not through consensus.**
+  Every replica is handed the identical instruction and applies it before the
+  run starts, so it is an initial snapshot rather than an unordered write -- but
+  the funding is not itself ordered by the protocol. Warming up through
+  consensus would order two hundred deposits before every run and measure
+  nothing extra.
 * **Client faults are not modelled.** The spec only asks for faulty replicas,
   and says explicitly that no access control is needed. Replicas do verify every
   client signature and reject bad ones.

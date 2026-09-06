@@ -224,7 +224,7 @@ func (h *Hub) Submit(id string, t msg.ReqType, sender, receiver string, amount i
 	req.Sig = keys.Sign(req)
 	fl := &inflight{
 		req:      req,
-		readOnly: t == msg.OpRead,
+		readOnly: t.IsReadOnly(),
 		replies:  map[string]*msg.Reply{},
 		attempts: 1, // the dispatch below is the first attempt
 		start:    time.Now(),
@@ -336,7 +336,7 @@ func (h *Hub) giveUpLocked(fl *inflight) (string, bool) {
 
 func readPath(fl *inflight) string {
 	switch {
-	case fl.req.Type != msg.OpRead:
+	case !fl.req.Type.IsReadOnly():
 		return "consensus"
 	case fl.fellBack:
 		return "read-only -> consensus"

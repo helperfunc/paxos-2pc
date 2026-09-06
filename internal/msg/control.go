@@ -78,7 +78,14 @@ type SetConfig struct {
 	// signature shares instead of ed25519 signatures, and certificates carry
 	// one combined signature instead of 2f+1 votes.
 	ThresholdSignatures bool
-	Verbose             bool
+	// The SmallBank benchmark's account population. A flush seeds
+	// BenchAccounts accounts, named acct0..acctN-1, with BenchChecking and
+	// BenchSavings in their two balances; zero accounts means an ordinary CSV
+	// set with no benchmark state at all.
+	BenchAccounts int
+	BenchChecking int
+	BenchSavings  int
+	Verbose       bool
 }
 
 // Control operation names.
@@ -89,6 +96,7 @@ const (
 	OpPrintStatus      = "printstatus"
 	OpPrintView        = "printview"
 	OpPrintCheckpoints = "printcheckpoints"
+	OpPrintBench       = "printbench"
 	OpQuiesce          = "quiesce"
 	OpShutdown         = "shutdown"
 )
@@ -204,4 +212,8 @@ type ControlResp struct {
 	Seqs        []int
 	Stats       NodeStats
 	Checkpoints CheckpointReport
+	// The SmallBank accounts' two balances, in account order. Only
+	// OpPrintBench fills them.
+	BenchChecking []int
+	BenchSavings  []int
 }
