@@ -261,6 +261,14 @@ void Node::exec_prepare(const msg::Entry& e)
             ok.kind = msg::Kind::TPCPrepared;
             ok.txn = t;
             broadcast_cluster(sc, ok);
+            // From the moment the vote is out we are in doubt: only the
+            // coordinator may decide this transaction now.  Arm the
+            // termination protocol, which stays silent as long as the
+            // decision arrives within one period -- the ordinary case.
+            PartState& p = it->second;
+            if (!p.decided && !p.proposed && p.pending == msg::Kind::Unknown) {
+                p.next_ask = Clock::now() + tm_.decision;
+            }
         }
     }
 }

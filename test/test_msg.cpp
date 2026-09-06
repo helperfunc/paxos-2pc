@@ -89,7 +89,7 @@ TEST_SUITE("unit")
     {
         CHECK(msg::is_admin(msg::Kind::AdminFlush));
         CHECK(msg::is_admin(msg::Kind::AdminReply));
-        CHECK_FALSE(msg::is_admin(msg::Kind::TPCOutcome));
+        CHECK_FALSE(msg::is_admin(msg::Kind::TPCDecision));
         CHECK_FALSE(msg::is_admin(msg::Kind::Request));
     }
 }

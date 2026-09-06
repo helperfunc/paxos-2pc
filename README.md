@@ -72,6 +72,7 @@ ever terminated by handle, never by image name.
 | `--window N` | 16 | maximum transactions in flight at the client |
 | `--serial` | off | closed-loop client (one transaction at a time) |
 | `--retry-locked N` | 8 | re-submissions of a transfer that was skipped or aborted because a record was locked; `0` disables |
+| `--decision-retry MS` | 500 | how often an in-doubt participant asks the coordinator cluster for the decision (section 5) |
 | `--verbose` | off | protocol logging on the replicas |
 | `--data DIR` | `data` | where the SQLite files live |
 
@@ -285,7 +286,7 @@ The fields that matter per message kind:
 | `REQUEST` | `txn` (id, sender, receiver, amount, read-only flag, client, timestamp) |
 | `REPLY` | `txn`, `status`, `reason`, `balance`, `leader`, `ballot` |
 | `2PC-PREPARE` / `PREPARED` / `ABORT-VOTE` / `COMMIT` / `ABORT` / `ACK` | `txn`, `seq` |
-| `2PC-INQUIRE` / `OUTCOME` | `txn`, `outcome` (`"C"` or `"A"`) |
+| `2PC-DECISION-REQUEST` / `DECISION` | `txn`, `seq` / `txn`, `outcome` (`"C"` or `"A"`) |
 | admin | `req_id`, `config`, `items`, `values`, `views`, `text`, `ok`, `balance` |
 
 Every message also carries the flush **epoch** (section 11).
@@ -419,25 +420,66 @@ the receiver.
 5. The participant replicates the same decision at its own `P` sequence number,
    releases its lock (commit) or undoes through the WAL and releases (abort),
    and acknowledges. The coordinator resends the decision every 500 ms until the
-   acknowledgment arrives.
+   acknowledgment arrives. A participant that has voted `PREPARED` and has not
+   yet been told the outcome runs the termination protocol below; it never
+   decides on its own.
 
 So each involved replica appends exactly two entries per cross-shard
 transaction, one after the prepare phase and one after the decision.
 
-### Recovering an in-doubt transaction
+### The termination protocol: an in-doubt participant blocks
+
+A participant that has sent `2PC-PREPARED` is **in doubt**: the coordinator may
+already have committed, so the participant may not decide anything by itself.
+It never does. From the moment its vote goes out it arms a timer, and while the
+doubt lasts its leader broadcasts `2PC-DECISION-REQUEST(t)` to **every** node of
+the coordinator cluster once per `--decision-retry` (500 ms), holding the
+receiver's lock and its WAL record meanwhile. That blocking is what two-phase
+commit requires; the driver's `note: locks still held` line reports it and the
+flush that starts the next set clears it.
+
+A coordinator node answers a request in one of three ways:
+
+* it **knows the outcome** — a committed `C` or `A` entry, or the checkpointed
+  status in its exactly-once reply cache — and replies `2PC-DECISION(t, C|A)`,
+  leader or not. A single recovered replica can therefore release a stranded
+  participant with no election at all.
+* it **has a `P` entry and no decision**: the request is treated as a pending
+  client request. Its leader resolves the entry; a cluster with *no* leader
+  starts its election timer, so the inquiry alone wakes a coordinator cluster
+  that has come back and has had no client request since.
+* it has **never heard of the transaction** and stays silent. Answering "abort"
+  there would be wrong: it may simply be a replica that missed the prepare
+  round while a majority of its cluster committed the `C` entry.
 
 When a replica becomes leader it scans its merged log for `P` entries with no
-matching `C`/`A`:
+matching `C`/`A` and adopts them:
 
-* **As coordinator** it aborts them. This is safe: the previous leader could
-  only have replied "success" after its `C` entry reached a majority, and any
-  entry that reached a majority is in the log the new leader merged from a
-  promise quorum.
-* **As participant** it cannot decide alone, so it sends `2PC-INQUIRE` to the
-  coordinator cluster; any replica that already knows the outcome answers
-  `2PC-OUTCOME`. If nobody answers within 3 s it aborts unilaterally rather than
-  hold the lock forever. This last step is a pragmatic heuristic, not a proof —
-  see "Known limitations".
+* **As coordinator** it re-arms the deadline of each one — a `PREPARED` vote is
+  sent once, to the leader that asked for it, so this view will never see the
+  one the last view was waiting for — and may then decide `ABORT`. That is
+  safe: a `2PC-COMMIT` is only ever sent after the `C` entry has been committed
+  by a majority of the cluster, and any entry a majority committed appears in
+  the promise quorum the new leader merged its log from. A leader that finds no
+  `C` entry can be certain none was committed, so nobody can have been told the
+  transaction committed. A view that finds an undecided decision entry already
+  in its log leaves it alone rather than proposing a competing value at the same
+  key, which would be exactly the Paxos violation the promise quorum rules out.
+* **As participant** it takes the termination protocol over and asks at once,
+  without waiting out a period. An in-doubt entry is also a demand for a leader
+  in its own right: a replica holding one schedules an election when its own
+  leader goes quiet, because no message will ever arrive to create that demand —
+  the transaction that raised it is already in the replica's own log.
+
+The coordinator keeps its own 2 s `PREPARED` deadline for the other direction:
+the case where the participant never answers at all.
+
+Progress is not guaranteed — a participant whose coordinator cluster never
+regains a majority holds its locks for the rest of the set — and that is the
+price of safety, not a defect: it is the blocking two-phase commit is famous
+for. What was replaced is worse than blocking: the earlier implementation
+aborted unilaterally after 3 s, which can undo a transfer the coordinator has
+already committed and told the client about, and so lose money.
 
 ---
 
@@ -580,14 +622,14 @@ cross-shard transfer into an intra-shard one` asserts exactly that.
 | 2PC coordinator waiting for `PREPARED` | 2 s |
 | 2PC decision resend until `ACK` | 500 ms |
 | read-only request waiting for the log to drain | 800 ms |
-| participant waiting for an in-doubt outcome | 3 s |
+| 2PC termination protocol, `--decision-retry` | 500 ms |
 | client per-attempt timeout / attempts | 1 s / 4 |
 | admin request timeout | 3 s |
 | client lock-conflict backoff (jittered), re-submissions | 10 ms doubling to 200 ms, 8 |
 
 The in-process test suite runs the same protocol with every timer scaled down
-(5 ms tick, 150 ms election, 700 ms prepared deadline, …) so a whole CSV takes
-seconds.
+(5 ms tick, 150 ms election, 700 ms prepared deadline, 200 ms decision retry, …)
+so a whole CSV takes seconds.
 
 ---
 
@@ -758,11 +800,14 @@ request as required.
   deliberately no lock lease and no leader-side proposal timeout: releasing a
   lock while its transaction is still undecided would let a second transfer
   read a balance the first one is about to change.
-* **In-doubt participant resolution has a timeout fallback.** If the whole
-  coordinator cluster is unreachable, a newly elected participant leader aborts
-  after 3 s instead of blocking forever. Classic 2PC would block; aborting keeps
-  the test sets terminating, and the coordinator cluster reconciles on the next
-  flush.
+* **An in-doubt participant blocks, by design.** If the whole coordinator
+  cluster is unreachable, the participant holds its locks and keeps asking for
+  the decision for the rest of the set (section 5). That is textbook 2PC and it
+  is the safe behaviour, but it means such a set can end with locks still held;
+  the driver reports them as `note: locks still held after the set` and the
+  flush that starts the next set clears them.  An earlier version aborted
+  unilaterally after 3 s to keep the sets terminating, which could undo a
+  transfer the coordinator had already committed.
 * **The lock table and the WAL are in memory**, as the assignment allows. Only
   the balances are in SQLite. A replica that is killed and restarted (rather
   than disconnected) therefore loses its in-flight 2PC state; the failure model

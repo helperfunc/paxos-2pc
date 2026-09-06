@@ -288,7 +288,7 @@ TEST_SUITE("unit")
         CHECK(f->locks_.empty());
     }
 
-    TEST_CASE("2PC participant: a new leader inherits an in-doubt prepare and inquires")
+    TEST_CASE("2PC participant: a new leader inherits an in-doubt prepare and blocks on it")
     {
         Fixture f;
         f->quorum_ = 1;
@@ -302,15 +302,53 @@ TEST_SUITE("unit")
         f->parts_.clear();
         f->recover_in_doubt();
         REQUIRE(f->parts_.contains("x"));
-        CHECK(f->parts_["x"].inquire);
         CHECK(f->parts_["x"].prepared);
+        CHECK_MESSAGE(f->parts_["x"].next_ask != node::TimePoint{},
+                      "the new leader must take over the termination protocol");
+        CHECK(f->in_doubt_participant());
 
-        // Nobody answers: the participant gives up and aborts unilaterally so
-        // the lock is not held for ever.
-        f->parts_["x"].give_up = node::Clock::now() - std::chrono::milliseconds(1);
-        f->tick_participants(node::Clock::now() + std::chrono::milliseconds(1));
+        // Nobody answers.  Unlike the old unilateral abort, the participant
+        // waits: the coordinator may already have committed, so undoing the
+        // credit here could lose money.  The lock stays held for as long as
+        // the doubt lasts.
+        for (int i = 0; i < 20; ++i) {
+            f->tick_participants(node::Clock::now() + std::chrono::seconds(10));
+        }
+        CHECK(f.balance(1) == 11);
+        CHECK_FALSE(f->locks_.empty());
+
+        // Only the coordinator's answer ends it.
+        msg::Message dec;
+        dec.kind = msg::Kind::TPCDecision;
+        dec.from = "n7";
+        dec.txn = t;
+        dec.outcome = "A";
+        f->on_two_pc(dec);
         CHECK(f.balance(1) == 10);
         CHECK(f->locks_.empty());
+        CHECK_FALSE(f->in_doubt_participant());
+    }
+
+    TEST_CASE("2PC coordinator: a node answers a decision request from its reply cache")
+    {
+        Fixture f;
+        const auto t = txn("x", 1, 21, 1);
+        f->is_leader_ = false; // any replica may answer, leader or not
+        f->done_["x"] = node::Outcome{msg::kStatusSuccess, "", 0};
+        CHECK(f->decision_for("x") == std::optional<std::string>{"C"});
+
+        f->done_["y"] = node::Outcome{msg::kStatusAborted, "", 0};
+        CHECK(f->decision_for("y") == std::optional<std::string>{"A"});
+
+        // A committed C entry that has not executed yet answers just as well.
+        const auto z = txn("z", 2, 22, 1);
+        f->ca_log_[7] = entry(7, msg::Phase::Cmt, f->ballot_, z, true);
+        f->ca_log_[7].second = true;
+        CHECK(f->decision_for("z") == std::optional<std::string>{"C"});
+
+        // A transaction this replica has never heard of gets no answer at all:
+        // saying "abort" might contradict a majority that committed it.
+        CHECK_FALSE(f->decision_for("never").has_value());
     }
 
     TEST_CASE("2PC coordinator: a new leader aborts an in-doubt prepare entry")

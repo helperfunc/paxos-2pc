@@ -469,14 +469,31 @@ int Node::lagging_ca(int commit_upto)
     return 0;
 }
 
+// missing_ca names the second-round decisions this replica is still waiting
+// for: the sequence numbers of the prepare entries it has executed that have
+// no decided C or A entry beside them.
+//
+// The obvious half is an entry it accepted and never saw committed.  The other
+// half is the one a disconnected replica lands in: it executed the prepare
+// entry, the transaction was decided while it was away, and the whole second
+// round -- ACCEPT and COMMIT alike -- passed it by.  Nothing in its own log
+// hints at the gap, because a C/A entry reuses the sequence number of its
+// prepare entry and so leaves none, and its executed sequence number is level
+// with the leader's.  It has to name the prepare entries it is in doubt about
+// and let the leader answer, or it would hold the locks of that transaction
+// until the next flush.
 std::vector<int> Node::missing_ca() const
 {
     std::vector<int> out;
-    for (const auto& [seq, e] : ca_log_) {
+    for (const auto& [seq, e] : seq_log_) {
         if (seq > last_exec_) {
             break;
         }
-        if (!e.committed) {
+        if (!e.committed || e.phase != msg::Phase::Prep) {
+            continue;
+        }
+        const auto ca = ca_log_.find(seq);
+        if (ca == ca_log_.end() || !ca->second.committed) {
             out.push_back(seq);
         }
     }

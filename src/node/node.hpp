@@ -41,7 +41,12 @@ struct Timers {
     Duration prepared = std::chrono::milliseconds(2000);   // coordinator waiting for PREPARED
     Duration resend = std::chrono::milliseconds(500);      // 2PC COMMIT/ABORT re-send until ACK
     Duration read_wait = std::chrono::milliseconds(800);   // longest a read waits for the log to drain
-    Duration inquire_wait = std::chrono::milliseconds(3000); // participant waiting for an outcome
+
+    // decision is the period of the termination protocol: how often an
+    // in-doubt participant leader asks the coordinator cluster what the
+    // outcome of a transaction it has voted PREPARED for was.  It is the
+    // --decision-retry flag.
+    Duration decision = std::chrono::milliseconds(500);
 };
 
 struct Options {
@@ -85,6 +90,13 @@ struct CoordState {
 };
 
 // PartState is the participant cluster's view of one cross-shard transaction.
+//
+// A participant that has voted PREPARED is *in doubt* until it learns the
+// outcome, and it never resolves that doubt by itself: the coordinator may
+// already have committed.  next_ask drives the termination protocol instead --
+// while in doubt the leader asks the coordinator cluster for the decision every
+// Timers::decision, and the locks the prepare round took stay held.  That is
+// the blocking behaviour two-phase commit requires.
 struct PartState {
     msg::Txn txn;
     int seq = 0;
@@ -94,9 +106,9 @@ struct PartState {
     bool proposed = false;
     bool decided = false;
     msg::Kind pending = msg::Kind::Unknown; // decision that arrived before our prepare executed
-    bool inquire = false;
+    // next_ask is when the next DECISION-REQUEST goes out; it is default
+    // constructed while we are not in doubt.
     TimePoint next_ask;
-    TimePoint give_up;
 };
 
 class Node {
@@ -252,7 +264,12 @@ public:
     bool leader_or_defer(const msg::Message& m);
     void on_prepare_request(const msg::Txn& t);
     void on_decision(const msg::Message& m);
-    void on_inquire(const msg::Message& m);
+    void on_decision_request(const msg::Message& m);
+    void ask_decision(PartState& p, TimePoint now);
+    bool in_doubt_participant() const;
+    std::optional<std::string> decision_for(const std::string& id) const;
+    const msg::Entry* prep_entry(const std::string& id) const;
+    void resolve_in_doubt(const msg::Txn& t);
     void send_decision(CoordState& c, TimePoint now);
     void tick_coordinators(TimePoint now);
     void tick_participants(TimePoint now);

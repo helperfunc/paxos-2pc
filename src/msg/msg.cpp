@@ -183,8 +183,8 @@ std::string kind_name(Kind k)
     case Kind::TPCCommit: return "2PC-COMMIT";
     case Kind::TPCAbort: return "2PC-ABORT";
     case Kind::TPCAck: return "2PC-ACK";
-    case Kind::TPCInquire: return "2PC-INQUIRE";
-    case Kind::TPCOutcome: return "2PC-OUTCOME";
+    case Kind::TPCDecisionReq: return "2PC-DECISION-REQUEST";
+    case Kind::TPCDecision: return "2PC-DECISION";
     case Kind::Unknown: return "UNKNOWN";
     default: break;
     }

@@ -52,7 +52,7 @@ inline node::Timers fast_timers()
     t.prepared = std::chrono::milliseconds(700);
     t.resend = std::chrono::milliseconds(200);
     t.read_wait = std::chrono::milliseconds(300);
-    t.inquire_wait = std::chrono::milliseconds(1000);
+    t.decision = std::chrono::milliseconds(200);
     return t;
 }
 

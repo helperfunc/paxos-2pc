@@ -35,7 +35,8 @@ void usage()
                "usage:\n"
                "  shardbank_cpp node --id nI --listen HOST:PORT --peers n1=addr,... --client addr [options]\n"
                "  shardbank_cpp run  --tests FILE [--clusters K] [--per-cluster M] [--auto] [--sets 1,2]\n"
-               "                     [--window N] [--serial] [--retry-locked N] [--verbose]\n");
+               "                     [--window N] [--serial] [--retry-locked N] [--decision-retry MS]\n"
+               "                     [--verbose]\n");
 }
 
 // Flags is a minimal command-line parser: "--name value", "--name=value" and
@@ -166,6 +167,9 @@ int run_node(const std::vector<std::string>& args)
     o.dir = f.str("data", "data");
     o.verbose = f.flag("verbose");
     o.config = cfg;
+    if (const int d = f.number("decision-retry", 0); d > 0) {
+        o.timers.decision = std::chrono::milliseconds(d);
+    }
     auto n = node::Node::create(o);
     if (!n) {
         std::print(std::cerr, "shardbank: {}\n", n.error());
@@ -199,6 +203,12 @@ int run_driver(const std::vector<std::string>& args)
     const int retry_locked = f.number("retry-locked", 8);
     const bool verbose = f.flag("verbose");
     const std::string data_dir = f.str("data", "data");
+    // The period of the two-phase commit termination protocol, in
+    // milliseconds; it is handed to every replica the driver spawns.
+    const int decision_retry = f.number(
+        "decision-retry",
+        static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(node::Timers{}.decision)
+                             .count()));
 
     auto sets = testcase::load(tests);
     if (!sets) {
@@ -262,7 +272,8 @@ int run_driver(const std::vector<std::string>& args)
                                    "--listen", addrs.at(id),
                                    "--peers", peers,
                                    "--client", addrs.at(client::kEndpoint),
-                                   "--data", abs};
+                                   "--data", abs,
+                                   "--decision-retry", std::to_string(decision_retry)};
         if (verbose) {
             a.push_back("--verbose");
         }

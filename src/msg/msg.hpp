@@ -43,8 +43,12 @@ enum class Kind : std::uint8_t {
     TPCCommit,
     TPCAbort,
     TPCAck,
-    TPCInquire,
-    TPCOutcome,
+
+    // The termination protocol an in-doubt participant runs.  TPCDecisionReq
+    // is addressed to every node of the coordinator cluster; any node that
+    // knows the outcome answers with TPCDecision.
+    TPCDecisionReq,
+    TPCDecision,
 
     // --- administration (driver <-> node); never dropped by failed nodes ---
     AdminFlush,

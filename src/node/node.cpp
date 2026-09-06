@@ -199,8 +199,8 @@ void Node::handle(msg::Message& m)
     case msg::Kind::TPCCommit:
     case msg::Kind::TPCAbort:
     case msg::Kind::TPCAck:
-    case msg::Kind::TPCInquire:
-    case msg::Kind::TPCOutcome:
+    case msg::Kind::TPCDecisionReq:
+    case msg::Kind::TPCDecision:
         on_two_pc(m);
         break;
     default: break;
@@ -227,7 +227,14 @@ void Node::tick()
     }
     if (!is_leader_ && !leader_.empty() && leader_ != id_ && elapsed(now, last_leader_) > tm_.election) {
         leader_.clear();
-        if (!pending_.empty()) {
+        // Elections are demand-driven: a cluster with nothing to do does not
+        // elect a leader just because the old one went quiet.  Buffered client
+        // or 2PC work is one demand; an in-doubt participant entry is the
+        // other, and it is a demand no message will ever create, because the
+        // transaction that raised it is already in this replica's log.
+        // Without this the termination protocol would stop dead the moment the
+        // participant's own leader failed.
+        if (!pending_.empty() || in_doubt_participant()) {
             schedule_election();
         }
     }
