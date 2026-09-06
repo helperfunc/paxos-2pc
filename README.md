@@ -44,9 +44,17 @@ own process, and after each set drops into a prompt:
   printlog [node]    log of one replica (or all)
   printview          every NEW-VIEW message of this set
   printcheckpoints   the checkpoints and state transfers of this set
+  printall           the whole report --auto prints for a set
   bench [ops]        run the SmallBank benchmark
   quit               stop
 ```
+
+`printall` repeats, for the set that finished most recently, exactly what
+`--auto` prints after a set: the result block, `PrintDB`, `PrintStatus` for
+every sequence number, `PrintView`, and `PrintLog` for all seven replicas, in
+that order. It is the same function `--auto` calls, so the two cannot drift
+apart; `internal/driver/report_test.go` compares the two renderings line for
+line. Before any set has completed it says `no set has completed yet`.
 
 ### The SmallBank benchmark
 
@@ -606,6 +614,12 @@ the control RPC and render it; nothing is scraped from replica stdout.
   produced no new-view because the designated leader was faulty — that is the
   only place the failed round of set 9 (view 2, led by the crashed `n2`) is
   visible.
+
+The order they are printed in after a set — the result block, `PrintDB`,
+`PrintStatus`, `PrintView`, `PrintCheckpoints` when it is on, then `PrintLog`
+for all seven replicas — lives in one place, `Driver.Report`, which takes the
+sections it is to print. `--auto` asks it for all of them, and so does the
+`printall` prompt command.
 
 ---
 

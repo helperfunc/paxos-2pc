@@ -125,6 +125,10 @@ type Driver struct {
 	// the client hub, so that a message left over from the previous set is
 	// recognisable as such wherever it lands.
 	epoch int
+	// last is the set that finished most recently, kept so that the printall
+	// prompt command can repeat the report --auto prints for it. It stays nil
+	// until a set has completed.
+	last *SetResult
 }
 
 // New builds a driver.
@@ -276,6 +280,10 @@ func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
 		}
 	}
 	res.Consistent, res.Conserved, res.Comparable = d.invariants(s, res)
+	// Remember it for printall, which repeats the report of the set that
+	// finished most recently.
+	done := res
+	d.last = &done
 	return res, nil
 }
 
@@ -461,6 +469,59 @@ func equalInts(a, b []int) bool {
 // ---------------------------------------------------------------------------
 // Reporting
 // ---------------------------------------------------------------------------
+
+// Section names one block of a set's report. Report takes the blocks it is to
+// print, so that --auto and the printall prompt command both render a set
+// through the same function and cannot drift apart.
+type Section uint
+
+const (
+	SecSummary Section = 1 << iota
+	SecDB
+	SecStatus
+	SecView
+	SecCheckpoints
+	SecLogs
+)
+
+// AllSections is the whole report: what --auto prints after every set and what
+// printall repeats.
+const AllSections = SecSummary | SecDB | SecStatus | SecView | SecCheckpoints | SecLogs
+
+// Report prints one set's report: the sections in want, in the order the
+// assignment asks for them. It is the only place that order lives.
+func (d *Driver) Report(res SetResult, want Section) {
+	if want&SecSummary != 0 {
+		d.Summary(res)
+	}
+	if want&SecDB != 0 {
+		d.PrintDB()
+	}
+	if want&SecStatus != 0 {
+		d.PrintAllStatus()
+	}
+	if want&SecView != 0 {
+		d.PrintView()
+	}
+	// Only when checkpointing was asked for. The prompt command stays
+	// available either way, and says so when nothing was configured.
+	if want&SecCheckpoints != 0 && d.cfg.CheckpointPeriod > 0 {
+		d.PrintCheckpoints()
+	}
+	if want&SecLogs != 0 {
+		d.PrintAllLogs()
+	}
+}
+
+// PrintAll is the printall prompt command: it repeats, for the set that
+// finished most recently, the whole report --auto prints for a set.
+func (d *Driver) PrintAll() {
+	if d.last == nil {
+		d.printf("no set has completed yet\n")
+		return
+	}
+	d.Report(*d.last, AllSections)
+}
 
 // Summary prints the per-set result table.
 func (d *Driver) Summary(res SetResult) {
@@ -738,19 +799,11 @@ func (d *Driver) Run(sets []testcase.Set, in io.Reader) error {
 			failed = append(failed, s.Number)
 			continue
 		}
-		d.Summary(res)
 		if d.cfg.Auto {
-			d.PrintDB()
-			d.PrintAllStatus()
-			d.PrintView()
-			// Only when checkpointing was asked for. The prompt command stays
-			// available either way, and says so when nothing was configured.
-			if d.cfg.CheckpointPeriod > 0 {
-				d.PrintCheckpoints()
-			}
-			d.PrintAllLogs()
+			d.Report(res, AllSections)
 			continue
 		}
+		d.Report(res, SecSummary)
 		if quit := d.prompt(rd, s); quit {
 			break
 		}
@@ -784,6 +837,8 @@ func (d *Driver) prompt(rd *bufio.Reader, s testcase.Set) bool {
 			d.PrintView()
 		case "printcheckpoints", "checkpoints", "cp":
 			d.PrintCheckpoints()
+		case "printall", "all":
+			d.PrintAll()
 		case "bench", "smallbank":
 			cfg := bench.DefaultConfig()
 			if len(fields) > 1 {
@@ -827,6 +882,7 @@ func (d *Driver) prompt(rd *bufio.Reader, s testcase.Set) bool {
 			d.printf("  printlog [node]   log of one replica (or all)\n")
 			d.printf("  printview         every NEW-VIEW message of this set\n")
 			d.printf("  printcheckpoints  the checkpoints and state transfers of this set\n")
+			d.printf("  printall          the whole report --auto prints for a set\n")
 			d.printf("  bench [ops]       run the SmallBank benchmark (default %d operations)\n",
 				bench.DefaultConfig().Ops)
 			d.printf("  quit              stop\n")
