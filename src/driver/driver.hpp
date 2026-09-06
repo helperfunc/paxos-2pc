@@ -37,6 +37,14 @@ struct Config {
   Millis client_stall_window{0};
   int max_attempts = client::kDefaultMaxAttempts;
   Millis set_deadline{90000};
+  // first_epoch, when positive, makes this driver number its own flushes from
+  // it rather than drawing from the process-wide counter. The flush epoch is
+  // inside every signed body and therefore inside every request digest, so a
+  // run that has to reproduce the digests of a standalone run — the baseline
+  // test — needs the epochs a standalone run would have assigned. Everything
+  // else leaves it at zero, which keeps epochs unique across every driver in
+  // the process.
+  int first_epoch = 0;
   // The stall hook: each replica in stall_nodes alternates between holding
   // everything it sends for stall_for and sending freely for stall_run_for,
   // starting once it has sent stall_after messages in the set and lasting
@@ -111,6 +119,7 @@ class Driver {
   void printf_(std::format_string<A...> fmt, A&&... a) {
     out_(std::format(fmt, std::forward<A>(a)...));
   }
+  int next_flush_epoch();
   std::pair<int, int> view_stats();
   std::pair<bool, bool> invariants(const testcase::Set& s, const SetResult& res);
   bool prompt(std::istream& in, const testcase::Set& s);
@@ -119,6 +128,9 @@ class Driver {
   Cluster* cluster_;
   client::Hub* hub_;
   Sink out_;
+  // The flushes this driver has performed, used only when cfg_.first_epoch is
+  // set.
+  int flushes_ = 0;
 };
 
 }  // namespace driver

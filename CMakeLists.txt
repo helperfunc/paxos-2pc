@@ -81,6 +81,7 @@ add_executable(pbft_tests
   test/test_testcase.cpp
   test/test_node.cpp
   test/test_retry.cpp
+  test/test_baseline.cpp
   test/test_flush.cpp
   test/test_integration.cpp
   test/test_viewchange.cpp
@@ -103,8 +104,9 @@ add_test(NAME retry COMMAND pbft_tests --test-suite=retry)
 add_test(NAME flush COMMAND pbft_tests --test-suite=flush)
 add_test(NAME integration COMMAND pbft_tests --test-suite=integration)
 add_test(NAME viewchange COMMAND pbft_tests --test-suite=viewchange)
+add_test(NAME baseline COMMAND pbft_tests --test-suite=baseline)
 add_test(NAME process COMMAND pbft_tests --test-suite=process)
 set_tests_properties(unit protocol retry PROPERTIES TIMEOUT 120)
 set_tests_properties(flush PROPERTIES TIMEOUT 300)
-set_tests_properties(integration viewchange PROPERTIES TIMEOUT 600)
+set_tests_properties(integration viewchange baseline PROPERTIES TIMEOUT 900)
 set_tests_properties(process PROPERTIES TIMEOUT 600)

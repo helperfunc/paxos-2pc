@@ -42,8 +42,15 @@ int next_epoch() {
 
 }  // namespace
 
+// next_flush_epoch hands out this flush's epoch: the process-wide counter
+// unless the driver was told to number its own sets from cfg_.first_epoch.
+int Driver::next_flush_epoch() {
+  if (cfg_.first_epoch <= 0) return next_epoch();
+  return cfg_.first_epoch + flushes_++;
+}
+
 std::expected<void, std::string> Driver::flush(const testcase::Set& s) {
-  const int epoch = next_epoch();
+  const int epoch = next_flush_epoch();
   for (const auto& id : msg::node_ids()) {
     msg::ControlReq req;
     req.op = msg::kOpFlush;
