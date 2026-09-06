@@ -338,13 +338,13 @@ func (c *Client) Handle(m *msg.Message) {
 }
 
 // NextTxn builds a transaction with a fresh client timestamp, at the default
-// (linearizable) consistency level.
+// (unspecified) consistency level: the behaviour the specification asks for.
 func (c *Client) NextTxn(sender, receiver int, amount int64, readOnly bool) msg.Txn {
 	return c.NextTxnAt(sender, receiver, amount, readOnly, "")
 }
 
 // NextTxnAt is NextTxn with an explicit consistency level.  An empty level
-// means linearizable.
+// means msg.Unspecified.
 func (c *Client) NextTxnAt(sender, receiver int, amount int64, readOnly bool, level string) msg.Txn {
 	ts := c.seq.Add(1)
 	return msg.Txn{
@@ -382,7 +382,7 @@ func (c *Client) Submit(sender, receiver int, amount int64, readOnly bool) Resul
 }
 
 // SubmitAt is Submit at an explicit consistency level; an empty level means
-// linearizable.
+// msg.Unspecified.
 func (c *Client) SubmitAt(sender, receiver int, amount int64, readOnly bool, level string) Result {
 	start := time.Now()
 	r := c.attempt(c.NextTxnAt(sender, receiver, amount, readOnly, level))

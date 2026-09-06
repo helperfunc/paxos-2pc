@@ -193,6 +193,46 @@ func TestBenchmarkRunsAtEveryConsistencyLevel(t *testing.T) {
 	}
 }
 
+// TestOnlyAnExplicitlyLinearizableReadNeedsTheLeadershipLease is the line
+// between the specification's read and the one the bonus adds.
+//
+// The leader is cut off from everything its followers would send it -- no
+// PROMISE, no ACCEPTED, no HEARTBEAT-ACK -- so its lease lapses while it still
+// believes it leads and while its own database is perfectly intact.  A read
+// that names no level is answered from that database, which is what the
+// specification asks for and what set 2 of testcases.csv depends on.  A read
+// that asks for linearizable is not answered at all, because with no quorum the
+// leader cannot know whether a newer leader has moved the record on.
+func TestOnlyAnExplicitlyLinearizableReadNeedsTheLeadershipLease(t *testing.T) {
+	s := start(t, 3, 3, false)
+	s.warmUp(t, [2]int{1001, 1002})
+	lead := s.waitLeader(t, 4*time.Second, "n1", "n2", "n3")
+
+	var h holdback
+	h.install(s, func(to string, m *msg.Message) bool {
+		return to == lead && m.From != client.Endpoint
+	})
+	defer s.Net.SetFilter(nil)
+	// One heartbeat period of silence is all the lease has.
+	time.Sleep(4 * fastTimers().Heartbeat)
+
+	plain := s.Client.Submit(1002, 0, 0, true)
+	if plain.Status != msg.StatusReadOK || plain.Balance != 11 {
+		t.Fatalf("a read that names no level = %q/%d, want read/11\n%s",
+			plain.Status, plain.Balance, s.out.String())
+	}
+	if plain.From != lead {
+		t.Errorf("the specification's read is served by the leader %s, came from %q",
+			lead, plain.From)
+	}
+
+	lin := s.Client.SubmitAt(1002, 0, 0, true, msg.Linearizable)
+	if lin.Replied {
+		t.Errorf("a linearizable read from a leader with no quorum was answered %q/%d\n%s",
+			lin.Status, lin.Balance, s.out.String())
+	}
+}
+
 // TestTheDefaultConsistencyLevelAppliesToRowsThatNameNone checks the fallback
 // the supplied test files rely on: they carry no level at all, so whatever the
 // driver was configured with is what they run at.
@@ -210,8 +250,8 @@ func TestTheDefaultConsistencyLevelAppliesToRowsThatNameNone(t *testing.T) {
 	if got := d.levelOf(testcase.Cmd{Op: testcase.Transfer, Level: msg.Sequential}); got != msg.Sequential {
 		t.Errorf("a row that names a level = %q, want %q", got, msg.Sequential)
 	}
-	if got := newDriver("").levelOf(testcase.Cmd{Op: testcase.Transfer}); got != msg.Linearizable {
+	if got := newDriver("").levelOf(testcase.Cmd{Op: testcase.Transfer}); got != msg.Unspecified {
 		t.Errorf("with no --default-consistency a row runs at %q, want %q",
-			got, msg.Linearizable)
+			got, msg.Unspecified)
 	}
 }

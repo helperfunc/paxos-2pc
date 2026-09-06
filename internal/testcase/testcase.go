@@ -14,7 +14,10 @@
 //	(sender, receiver, amount, linearizable)
 //	(sender, sequential)
 //
-// When the level is left out the driver's default applies.
+// Only those three may be named.  When the level is left out the driver's
+// default applies, and that default is msg.Unspecified -- the behaviour the
+// project specification asks for -- so a file that names no level anywhere runs
+// exactly as it did before the levels existed.
 package testcase
 
 import (

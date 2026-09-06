@@ -164,26 +164,31 @@ func (n *Node) startRead(t msg.Txn) {
 	n.tickReads(time.Now())
 }
 
-// tickReads answers linearizable read-only requests.  Three things have to be
-// true first:
+// tickReads answers the read-only requests the leader serves itself.  Two
+// things have to be true of every one of them first:
 //
 //   - the log has drained past every transaction accepted before the read
 //     arrived, so the read cannot miss a transfer the client was already told
 //     about;
-//   - the record is unlocked, so the read does not observe a half-finished
-//     two-phase commit;
-//   - and we are still the leader.
+//   - and the record is unlocked, so the read does not observe a half-finished
+//     two-phase commit.
 //
-// The last one is not free.  A leader that has been partitioned away still
-// believes it leads, and answering out of its own database would let a client
-// read a value a newer leader has already changed.  So the read is served only
-// while the lease holds: a majority of the cluster has recognised this ballot
-// within the last *heartbeat* period, through a PROMISE, an ACCEPTED or a
-// HEARTBEAT-ACK.  One heartbeat is a safe window because an election only
-// starts after a full election timeout of silence from the leader (300 ms
-// against 60 ms), so no rival can have been elected inside it.  If the window
-// has lapsed the read sends one heartbeat round of its own and waits for the
-// answers -- the "quick round trip", well under a millisecond on loopback.
+// That is the whole of the specification's read, and it is what a request that
+// named no consistency level gets: the leader answers from its own committed
+// state, without consensus.
+//
+// A request that explicitly asks for linearizable adds the part the
+// specification leaves out, and it is not free.  A leader that has been
+// partitioned away still believes it leads, and answering out of its own
+// database would let a client read a value a newer leader has already changed.
+// So such a read is served only while the lease holds: a majority of the
+// cluster has recognised this ballot within the last *heartbeat* period,
+// through a PROMISE, an ACCEPTED or a HEARTBEAT-ACK.  One heartbeat is a safe
+// window because an election only starts after a full election timeout of
+// silence from the leader (300 ms against 60 ms), so no rival can have been
+// elected inside it.  If the window has lapsed the read sends one heartbeat
+// round of its own and waits for the answers -- the "quick round trip", well
+// under a millisecond on loopback.
 //
 // A leader that still cannot confirm itself by the deadline answers nothing.
 // Guessing would break the very promise the level makes, and staying silent is
@@ -194,20 +199,29 @@ func (n *Node) tickReads(now time.Time) {
 	if len(n.reads) == 0 {
 		return
 	}
-	lease := n.leaseOK(now)
+	lease, leaseKnown := false, false
 	keep := n.reads[:0]
 	probe := false
 	for _, r := range n.reads {
-		drained := n.lastExec >= r.waitSeq && !n.locked(r.txn.Sender)
-		if !lease && !r.probed {
-			r.probed = true
-			probe = true
+		// Only an explicitly linearizable read pays for the lease check, so
+		// the lease itself is not even computed until one asks for it.
+		held := true
+		if r.txn.Leased() {
+			if !leaseKnown {
+				lease, leaseKnown = n.leaseOK(now), true
+			}
+			held = lease
+			if !held && !r.probed {
+				r.probed = true
+				probe = true
+			}
 		}
-		if (!drained || !lease) && now.Before(r.deadline) {
+		drained := n.lastExec >= r.waitSeq && !n.locked(r.txn.Sender)
+		if (!drained || !held) && now.Before(r.deadline) {
 			keep = append(keep, r)
 			continue
 		}
-		if !lease {
+		if !held {
 			n.vlog("read of %d dropped: cannot confirm leadership", r.txn.Sender)
 			continue
 		}

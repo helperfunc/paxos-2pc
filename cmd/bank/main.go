@@ -129,12 +129,13 @@ func runDriver(args []string) error {
 	dataDir := fs.String("data", "data", "directory for the bbolt databases")
 	decision := fs.Duration("decision-retry", node.DefaultTimers().Decision,
 		"how often an in-doubt participant asks the coordinator cluster for the decision")
-	consistency := fs.String("default-consistency", msg.Linearizable,
-		"consistency level for rows that name none: linearizable, sequential or eventual")
+	consistency := fs.String("default-consistency", msg.Unspecified,
+		"level for rows that name none; the default is the specification's own "+
+			"read, and linearizable, sequential and eventual are the opt-in levels")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	if !msg.IsLevel(*consistency) {
+	if *consistency != msg.Unspecified && !msg.IsLevel(*consistency) {
 		return fmt.Errorf("run: unknown consistency level %q", *consistency)
 	}
 	sets, err := testcase.Load(*tests)

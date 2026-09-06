@@ -158,12 +158,22 @@ func (p Phase) String() string {
 // sequence-number order.
 func (p Phase) Sequenced() bool { return p == Noop || p == Intra || p == Prep }
 
-// The three consistency levels a client may ask for, one per transaction.
-// Section 5 of the README spells out what each of them promises.
+// The three consistency levels a client may ask for, one per transaction, and
+// the unnamed level a transaction that asks for nothing runs at.  Section 7 of
+// the README spells out what each of them promises.
 const (
-	// Linearizable is the default: a read is served by the cluster leader from
-	// committed state, and only after the leader has confirmed that it still
-	// leads; a write replies once it has committed and executed.
+	// Unspecified is what a transaction that named no level gets: the
+	// behaviour the project specification asks for and the only one the
+	// supplied test files ever exercise.  A read is answered by the leader of
+	// the cluster out of its own committed state, with no consensus round and
+	// no leadership check; a write replies once it has committed and executed.
+	// It is never spelled in a test file -- leaving the field out is how a row
+	// asks for it -- and it is the default of --default-consistency, so the
+	// bonus levels below cannot change what a plain run prints.
+	Unspecified = "unspecified"
+	// Linearizable is Unspecified plus the part the specification leaves out:
+	// the leader confirms that it still leads before it answers a read, and a
+	// leader that cannot confirm it answers nothing at all.
 	Linearizable = "linearizable"
 	// Sequential lets any replica serve a read out of its own executed state.
 	// That state is always a prefix of the one total order the cluster agrees
@@ -177,19 +187,24 @@ const (
 )
 
 // NormLevel maps a level name -- possibly empty, possibly unknown -- onto one
-// of the three.  An omitted level means linearizable, which is why every test
-// file that names no level at all is processed exactly as it was before.
+// of the four.  Anything that is not one of the three opt-in levels, the empty
+// string included, is Unspecified, which is why every test file that names no
+// level at all is processed exactly as it was before the levels existed.
 func NormLevel(s string) string {
 	switch s {
+	case Linearizable:
+		return Linearizable
 	case Sequential:
 		return Sequential
 	case Eventual:
 		return Eventual
 	}
-	return Linearizable
+	return Unspecified
 }
 
-// IsLevel reports whether s names a consistency level.
+// IsLevel reports whether s names one of the three opt-in consistency levels.
+// Unspecified is deliberately not one of them: a command asks for it by naming
+// no level, never by spelling it.
 func IsLevel(s string) bool {
 	return s == Linearizable || s == Sequential || s == Eventual
 }
@@ -205,13 +220,21 @@ type Txn struct {
 	TS       int64 // client timestamp, unique per client
 
 	// Level is the consistency level the client asked for.  Empty means
-	// Linearizable; always read it through NormLevel.
+	// Unspecified; always read it through NormLevel.
 	Level string
 }
 
 // Stale reports whether this transaction may be served by a replica that is
 // not the leader, out of whatever it has executed so far.
-func (t Txn) Stale() bool { return t.ReadOnly && NormLevel(t.Level) != Linearizable }
+func (t Txn) Stale() bool {
+	l := NormLevel(t.Level)
+	return t.ReadOnly && (l == Sequential || l == Eventual)
+}
+
+// Leased reports whether this read may only be answered while the leader can
+// still prove it leads.  Only the explicit Linearizable level asks for that; a
+// read that named no level gets the specification's leader-local answer.
+func (t Txn) Leased() bool { return t.ReadOnly && NormLevel(t.Level) == Linearizable }
 
 // Key identifies a log entry.  Second distinguishes the two consensus rounds
 // of a cross-shard transaction, which share a sequence number.

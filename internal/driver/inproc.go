@@ -45,7 +45,8 @@ type InProcOptions struct {
 	// protocol step and has nothing to do with what the test is measuring.
 	AdminWait time.Duration
 
-	// Consistency is the default level for commands that name none.
+	// Consistency is the default level for commands that name none.  Empty
+	// means msg.Unspecified: the behaviour the specification asks for.
 	Consistency string
 }
 

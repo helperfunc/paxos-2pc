@@ -28,7 +28,8 @@ type Options struct {
 	Verbose bool
 
 	// Consistency is the level given to a command whose CSV row names none.
-	// Empty means linearizable, which is what every supplied test file gets.
+	// Empty means msg.Unspecified -- the specification's own behaviour, which
+	// is what every supplied test file gets.
 	Consistency string
 }
 
@@ -304,13 +305,20 @@ func (d *Driver) reportSet(r *SetResult) {
 		idx++
 		switch {
 		case c.Op == testcase.Read:
-			if res.Status == msg.StatusReadOK {
-				d.printf("  %-26s -> %d (%s)\n", c.String(), res.Balance, orDash(res.From))
-			} else {
-				d.printf("  %-26s -> %s\n", c.String(), res.Status)
+			switch {
+			case res.Status != msg.StatusReadOK:
+				d.printf("  %-22s -> %s\n", c.String(), res.Status)
+			case res.Txn.Stale():
+				// A sequential or eventual read is answered by whichever
+				// replica the client happened to pick, so naming it is part of
+				// the answer.  Under the specification's own level the leader
+				// always answers, and the line stays as it was.
+				d.printf("  %-22s -> %d (%s)\n", c.String(), res.Balance, orDash(res.From))
+			default:
+				d.printf("  %-22s -> %d\n", c.String(), res.Balance)
 			}
 		default:
-			d.printf("  %-26s -> %s (%.0fms, %s%s)%s\n", c.String(), res.Status,
+			d.printf("  %-22s -> %s (%.0fms, %s%s)%s\n", c.String(), res.Status,
 				float64(res.Latency.Microseconds())/1000, orDash(res.From),
 				retryText(res.Retries), finalText(r.Final, res))
 		}
@@ -595,12 +603,22 @@ func (d *Driver) Performance() {
 		d.printf("  accepted (eventual)    : %d (%s)\n", s.Accepted, tallyFinal(d.last.Final))
 	}
 	d.printf("  wall time              : %.3f s\n", s.Wall.Seconds())
-	d.printf("  throughput             : %.1f completed txn/s\n", s.Throughp)
+	d.printf("  throughput             : %.1f %s txn/s\n", s.Throughp, countedAs(s))
 	d.printf("  latency  mean/median   : %.2f ms / %.2f ms\n", ms(s.Mean), ms(s.Median))
 	d.printf("  latency  p99/max       : %.2f ms / %.2f ms\n", ms(s.P99), ms(s.Max))
 }
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+// countedAs names what the throughput figure counts.  Only an eventual write is
+// ever counted before it commits, so a run without one says "committed" exactly
+// as it did before the levels existed.
+func countedAs(s client.Stats) string {
+	if s.Accepted > 0 {
+		return "completed"
+	}
+	return "committed"
+}
 
 // --------------------------------------------------------------- resharding
 
@@ -835,8 +853,9 @@ func (d *Driver) Benchmark(p BenchParams) {
 			stats.Accepted, tallyFinal(d.last.Final))
 	}
 	d.printf("  wall time %.3f s\n", wall.Seconds())
-	d.printf("  throughput %.1f completed txn/s (%.1f replies/s, %.1f per cluster)\n",
-		stats.Throughp, float64(stats.Replied)/wall.Seconds(), stats.Throughp/float64(cfg.Clusters))
+	d.printf("  throughput %.1f %s txn/s (%.1f replies/s, %.1f per cluster)\n",
+		stats.Throughp, countedAs(stats),
+		float64(stats.Replied)/wall.Seconds(), stats.Throughp/float64(cfg.Clusters))
 	d.printf("  latency mean %.2f ms, median %.2f ms, p99 %.2f ms, max %.2f ms\n",
 		ms(stats.Mean), ms(stats.Median), ms(stats.P99), ms(stats.Max))
 }

@@ -60,7 +60,7 @@ the driver exits (also on Ctrl+C).
 | `--serial` | off | closed-loop client (one transaction at a time) |
 | `--retry-locked N` | 8 | re-submissions of a transfer that was skipped or aborted because a record was locked; `0` disables |
 | `--decision-retry D` | `500ms` | how often an in-doubt participant asks the coordinator cluster for the outcome (section 5) |
-| `--default-consistency L` | `linearizable` | level for rows that name none: `linearizable`, `sequential` or `eventual` (section 7) |
+| `--default-consistency L` | unspecified — the specification's own read | level for rows that name none; the three opt-in levels are `linearizable`, `sequential` and `eventual` (section 7) |
 | `--verbose` | off | protocol logging on the replicas |
 | `--data DIR` | `data` | where the bbolt files live |
 
@@ -164,6 +164,27 @@ go vet ./...
 gofmt -l .            (must print nothing)
 go test ./...
 go test -run TestOverRealSockets ./internal/driver   (loopback TCP smoke test)
+```
+
+**The baseline test.** `internal/driver/baseline_test.go` is the guard on the
+rule that a bonus feature must not change the original output. `tests\baseline`
+holds the reports of `testcases.csv`, `demo.csv` and `testcases_new.csv` as the
+binary printed them before the consistency levels (section 7) and the blocking
+termination protocol (section 5) were added — each file both at the default
+window and with `--serial`. The test replays the same files through the driver
+and requires the report to match line for line, after normalising the four
+things two runs of the same code genuinely disagree about: wall-clock figures,
+the `note: locks still held` line, ballot numbers and the entry list a new
+leader carries forward, and whether a transfer had to be re-submitted past a
+lock. The contended set 4 is compared in the `--serial` run only, where the
+order is the file's own and no race decides the outcome.
+
+By default the test drives the in-process deployment. Point it at a built
+binary to compare the real nine-process one the same way:
+
+```
+go build -o bin\shardbank.exe ./cmd/bank
+SHARDBANK_BASELINE_EXE=$PWD/bin/shardbank.exe go test -run Baseline ./internal/driver
 ```
 
 The suite is **race-clean**: `CGO_ENABLED=1 go test -race -count=3 ./...`
@@ -539,28 +560,47 @@ timeout still aborts, leaving no lock behind.
 
 ## 7. Multiple consistency levels (bonus 1)
 
-Every transaction carries the consistency level it wants. A row that names none
-runs at the driver's `--default-consistency`, which is `linearizable`, so the
-three supplied test files — none of which names a level anywhere — behave
-exactly as they did before this existed.
+Every transaction carries the consistency level it wants. The three levels are
+**opt-in**: a transaction gets one only by naming it, and a row that names none
+runs at the level the driver was given by `--default-consistency`, which is
+*unspecified* — the behaviour the project specification asks for and the
+behaviour of every earlier section of this document.
+
+That is a deliberate rule, not an accident of the defaults. **A bonus feature
+must not change the original output.** The three supplied test files name no
+level anywhere, so a plain `run --tests ... --auto` never touches any of the
+code paths below and prints exactly what it printed before this section
+existed — same lines, same values, same wording. `internal/driver/baseline_test.go`
+holds that in place (section 1, *Tests*).
+
+Under the unspecified level:
+
+* a **read** is answered by the leader of the record's cluster, out of its own
+  committed state, once its log has drained and the record is unlocked — no
+  consensus round and no leadership check;
+* a **write** replies once its entry has committed and executed.
 
 ### Syntax
 
 The specification's spelling: the level is the last field of the command.
 
 ```
-(1001, 3001, 1, linearizable)     transfer, the default behaviour
+(1001, 3001, 1, linearizable)     transfer
 (1001, 3001, 1, sequential)
 (1001, 3001, 1, eventual)
 (1002, linearizable)              read
 (1002, sequential)
 (1002, eventual)
 -1002, sequential                 the alternate read spelling takes one too
-(1001, 3001, 1)                   no level: --default-consistency applies
+(1001, 3001, 1)                   no level: --default-consistency applies,
+                                  and by default that is the specification's
+                                  own behaviour
 ```
 
 The level is case-insensitive, and an unknown one is a parse error rather than a
-silent fall-back to the default. Two more places name a level:
+silent fall-back to the default. Only the three named levels may be spelled: a
+row asks for the unspecified level by leaving the field out. Two more places
+name a level:
 
 ```
 shardbank.exe run --tests tests\testcases.csv --auto --default-consistency sequential
@@ -571,15 +611,18 @@ bench --n 9000 --read 30 --cross 20 --window 64 --consistency eventual
 
 | level | reads | writes |
 |---|---|---|
-| `linearizable` | the cluster leader, from committed state, after confirming it still leads | reply after the entry has committed **and executed** |
-| `sequential` | any replica of the cluster, from its own executed state | as linearizable |
+| *(none named)* | the cluster leader, from committed state | reply after the entry has committed **and executed** |
+| `linearizable` | as above, and only after the leader has confirmed it still leads | as above |
+| `sequential` | any replica of the cluster, from its own executed state | as above |
 | `eventual` | as sequential | reply `accepted` as soon as the leader has appended the entry and broadcast `ACCEPT` |
 
-**`linearizable`** is the behaviour of every earlier section, plus one thing
-that was missing: the leader now proves it is still the leader before it
+**`linearizable`** is the behaviour of every earlier section plus the one thing
+the specification leaves out: the leader proves it is still the leader before it
 answers a read. A leader that has been partitioned away still believes it
 leads, and reading out of its own database would hand the client a value a
-newer leader has already changed.
+newer leader has already changed. Asking for that guarantee costs something —
+a leader that cannot produce it answers nothing at all — which is why it is an
+opt-in level rather than the default.
 
 The proof is a lease. Every message a follower only sends while it has promised
 nothing higher — a `PROMISE`, an `ACCEPTED` for the current ballot, or the new
@@ -622,17 +665,23 @@ the transactions the client was only told `accepted` for. The set report shows
 both:
 
 ```
-  (1001, 1002, 1, eventual)  -> accepted (10ms, n1) -> success
+  (1001, 1002, 1, eventual) -> accepted (10ms, n1) -> success
   set wall time 2.318s, 0/7 committed, 5 accepted (3 success, 2 unknown)
 ```
+
+Both of those extras — the `-> outcome` on the line and the `, N accepted (...)`
+on the summary — appear only when the set actually produced an `accepted` reply,
+so a run with no `eventual` row prints neither.
 
 `unknown` is the honest answer when no replica ever recorded an outcome, which
 happens when the cluster lost its majority before the entry could commit.
 
 Because "accepted" is what the client actually waited for, `Performance` and the
 benchmark count accepted writes alongside committed ones in the throughput
-figure; at the other two levels the accepted count is zero and the figure is
-unchanged.
+figure, and say `completed txn/s` rather than `committed txn/s` to admit it.
+When no write was accepted early — which is every run at the other levels — the
+count is zero, the figure is unchanged and the line still reads
+`committed txn/s`.
 
 ### Cross-shard transfers
 
@@ -650,32 +699,45 @@ their majority mid-set (`F(n2)` leaves c1 with n1 alone, `F(n5)` leaves c2 with
 n4), and its last two rows are reads of records those crippled leaders hold.
 
 ```
+(no flag: the specification's own behaviour)
+  (1005, 1006, 1)        -> noreply (4002ms, -)
+  (3004)                 -> 10
+  (1005)                 -> 10
+  set wall time 9.958s, 3/7 committed
+
 --default-consistency linearizable
-  (1005, 1006, 1)            -> noreply (4002ms, -)
-  (3004)                     -> noreply
-  (1005)                     -> noreply
-  set wall time 16.312s, 3/7 committed
+  (1005, 1006, 1)        -> noreply (4022ms, -)
+  (3004)                 -> noreply
+  (1005)                 -> noreply
+  set wall time 16.370s, 3/7 committed
 
 --default-consistency sequential
-  (3004)                     -> 10 (n4)
-  (1005)                     -> 10 (n1)
-  set wall time 10.324s, 3/7 committed
+  (3004)                 -> 10 (n4)
+  (1005)                 -> 10 (n1)
+  set wall time 10.337s, 3/7 committed
 
 --default-consistency eventual
-  (1001, 4001, 1)            -> accepted (10ms, n1) -> success
-  (1005, 1006, 1)            -> accepted (1ms, n1) -> unknown
-  (3004)                     -> 10 (n4)
-  set wall time 2.318s, 0/7 committed, 5 accepted (3 success, 2 unknown)
+  (1001, 1002, 1)        -> accepted (40ms, n1) -> success
+  (1005, 1006, 1)        -> accepted (3ms, n1) -> unknown
+  (3004)                 -> 10 (n4)
+  set wall time 2.503s, 0/7 committed, 5 accepted (3 success, 2 unknown)
 ```
 
-Under `linearizable` n1 and n4 cannot reach a majority, so they refuse the
-reads — correctly, because with no quorum they cannot know whether someone else
-has moved the record on. Under `sequential` and `eventual` the same replicas
-answer 10 straight away, which is a true prefix of their cluster's order and is
-exactly the trade the level names. Under `eventual` the whole set finishes in
-2.3 s instead of 16.3 s, because the two transfers whose cluster lost its
-quorum are acknowledged instead of being waited on — and the end-of-set report
-is where their `unknown` fate shows up.
+With no flag the leaders answer 10 out of their own committed state, which is
+what the specification asks for and what this project printed before section 7
+existed. Under `linearizable` the same two leaders cannot reach a majority, so
+they refuse the reads — correctly, because with no quorum they cannot know
+whether someone else has moved the record on; that is the guarantee the level
+adds and the price it charges. Under `sequential` and `eventual` an arbitrary
+replica answers 10 straight away and names itself, which is a true prefix of its
+cluster's order and is exactly the trade those levels name. Under `eventual` the
+whole set finishes in 2.5 s instead of 16.4 s, because the two transfers whose
+cluster lost its quorum are acknowledged instead of being waited on — and the
+end-of-set report is where their `unknown` fate shows up.
+
+The serving replica is named on a read line only when the level makes it
+informative, that is under `sequential` and `eventual`. At the other two levels
+the leader is always the one that answers, so the line stays as it was.
 
 ### Measured
 
@@ -736,7 +798,7 @@ at every level.
   moment a transaction is first sent to the moment its final reply arrives
   (a transfer re-submitted after a lock conflict counts once, and its latency
   covers the whole sequence): number submitted, replies received, committed,
-  wall time, completed transactions per second, and mean / median / p99 / max
+  wall time, committed transactions per second, and mean / median / p99 / max
   latency. An `eventual` set adds a line naming how many writes were answered
   `accepted` and what became of each of them (section 7).
 * **PrintReshard** — runs the resharding function over the recorded transaction
@@ -765,7 +827,7 @@ and a fourth knob for this project's first bonus:
 * `--consistency LEVEL` — the level every generated transaction runs at
   (section 7). It defaults to `--default-consistency`.
 
-The benchmark flushes the system, warms the leaders up (one cheap linearizable
+The benchmark flushes the system, warms the leaders up (one cheap
 read per cluster, so the elections are not counted), then submits the workload
 with `--window` transactions in flight and reports the outcome mix, throughput
 and latency. An `eventual` run waits for the locks to clear before it asks the
@@ -821,7 +883,7 @@ c1 as a plain intra-shard transaction. The integration test
 | 2PC coordinator waiting for `PREPARED` | 2 s |
 | 2PC decision resend until `ACK` | 500 ms |
 | read-only request waiting for the log to drain | 800 ms |
-| leadership lease a linearizable read needs (= one heartbeat) | 60 ms |
+| leadership lease an explicitly `linearizable` read needs (= one heartbeat) | 60 ms |
 | termination protocol: in-doubt participant re-asking (`--decision-retry`) | 500 ms |
 | client per-attempt timeout / attempts | 1 s / 4 |
 | admin request timeout | 3 s |
@@ -829,11 +891,11 @@ c1 as a plain intra-shard transaction. The integration test
 
 Measured on this machine (Windows 11, 9 replica processes plus the client on
 loopback, `--items 9000`, `bbolt` with `NoSync`), 9000 transactions per run, at
-the default `linearizable` level. Section 7 compares the three levels; these
+the default level. Section 7 compares the three opt-in levels; these
 figures were taken on an otherwise idle machine and a busy one halves them, so
 treat them as the shape of the curve rather than a constant:
 
-| workload | window | throughput (completed txn/s) | per cluster | mean latency |
+| workload | window | throughput (committed txn/s) | per cluster | mean latency |
 |---|---|---|---|---|
 | 100 % intra-shard | 64 | 20 444 | 6 815 | 3.04 ms |
 | 100 % intra-shard | 128 | 20 590 | 6 863 | 5.93 ms |
@@ -871,7 +933,7 @@ cluster agrees on every modified item.
 | set | outcome |
 |---|---|
 | 1 | 1001=9 1002=11 on n1–n3, 3001=9 3002=11 on n4–n6, 6001=9 6002=11 on n7–n9; both reads return 11 |
-| 2 | after `F(n2)` c1 has one live replica and after `F(n5)` c2 has one, so `(1005,1006,1)` and `(3003,3004,1)` get no reply. The two reads get no reply either: a leader with no majority cannot confirm that it still leads, and a linearizable read is not served on a guess (section 7). `--default-consistency sequential` answers them from the same crippled replicas, 10 and 10 |
+| 2 | after `F(n2)` c1 has one live replica and after `F(n5)` c2 has one, so `(1005,1006,1)` and `(3003,3004,1)` get no reply. The two reads still answer 10 and 10: the leader serves them from its own committed state, which is what the specification asks for. `--default-consistency linearizable` is the level at which they get no reply either, because a leader with no majority cannot confirm that it still leads (section 7) |
 | 3 | `F(n9)`, `R(n9)` (n9 catches up and matches n8), `F(n7)` → c3 elects n8 under ballot (2,8) with a 5-entry new view; 7/7 transfers commit |
 | 4 | serial: success, success, success, failed (3001 has 9 < 10). Concurrent: `(3001,3003,10)` wins the race for 3001, so `(3001,3002,1)` is skipped, re-submitted, and then fails on the emptied balance: 3001=0 3002=10 3003=20 3004=0 3005=11 3006=19 |
 | 5 | three cross-shard transfers with two of three replicas live per cluster: 1001=9 3001=11, 3002=9 6001=11, 6002=9 1002=11; n3/n6/n9 stay at 10 |
@@ -932,18 +994,22 @@ request as required.
   section 1). Concurrency, not the retry, is what reorders a burst; the retry
   only keeps a legitimate transfer from being dropped because it lost a race.
   `--retry-locked 0` gives the plain behaviour the specification describes.
-* **Read-only requests wait for the log to drain, and for the leader to prove
-  itself.** A linearizable read is answered once the leader has executed every
-  entry it had accepted when the read arrived, the record is unlocked, and a
-  majority has recognised its ballot within the last heartbeat period (section
-  7). Without the first two a read issued concurrently with a transfer could
-  return a value the client has not been told about yet; without the third a
-  partitioned leader could serve a value a newer leader has already changed. A
-  leader that cannot confirm itself within 800 ms answers nothing rather than
-  guessing, which is what makes set 2 of `testcases.csv` end with two unanswered
-  reads. The driver additionally treats a read-only row in a set as a barrier:
-  the transfers submitted before it are allowed to finish first. `sequential`
-  and `eventual` reads skip all three conditions by design.
+* **Read-only requests wait for the log to drain.** A read is answered once the
+  leader has executed every entry it had accepted when the read arrived and the
+  record is unlocked. Without those a read issued concurrently with a transfer
+  could return a value the client has not been told about yet. The driver
+  additionally treats a read-only row in a set as a barrier: the transfers
+  submitted before it are allowed to finish first.
+* **The leader proves it still leads only when the read asks it to.** A read
+  that names `linearizable` is served only while a majority has recognised the
+  leader's ballot within the last heartbeat period, and a leader that cannot
+  confirm itself within 800 ms answers nothing rather than guessing (section 7).
+  That is the guarantee the level exists to add — without it a partitioned
+  leader could serve a value a newer leader has already changed — but it is
+  **not** what a request that names no level gets: the specification's read is
+  answered by the leader from its own state, and set 2 of `testcases.csv` must
+  therefore end with two answered reads, not two refused ones. `sequential` and
+  `eventual` reads skip every condition above by design.
 * **Execution-time balance check on the coordinator.** The leader checks
   `balance(s) >= amt` when it admits a cross-shard transaction, but its database
   may still be behind its own pipeline. Every replica therefore re-checks at
