@@ -7,11 +7,16 @@
 //
 //   paxosbank_cpp run  --tests tests/testcases.csv [--auto] [--sets 1,2,3] [--verbose]
 //
+//   paxosbank_cpp bench [--ops 1000] [--accounts 100] [--hot 10] [--skew 0.9]
+//                       [--concurrency 10]
+//
 // "node" runs one replica; "run" is the driver, which spawns five replicas,
-// hosts the ten clients and executes the CSV test sets.
+// hosts the ten clients and executes the CSV test sets; "bench" spawns the same
+// five replicas and drives the SmallBank benchmark through them.
 #include <atomic>
 #include <charconv>
 #include <condition_variable>
+#include <expected>
 #include <csignal>
 #include <cstdlib>
 #include <format>
@@ -47,7 +52,9 @@ void usage() {
                "  paxosbank_cpp node --id n1 --listen 127.0.0.1:9301 --peers n1=...,n5=... "
                "--client 127.0.0.1:9300 [--verbose]\n"
                "  paxosbank_cpp run  --tests tests/testcases.csv [--auto] [--sets 1,2,3] "
-               "[--verbose] [--checkpoint-period N]\n");
+               "[--verbose] [--checkpoint-period N]\n"
+               "  paxosbank_cpp bench [--ops 1000] [--accounts 100] [--hot 10] [--skew 0.9] "
+               "[--concurrency 10] [--initial 1000] [--seed 1] [--printdb]\n");
 }
 
 // Flags is a minimal long-option parser: "--name value" for options that take
@@ -211,6 +218,70 @@ int run_node(const std::vector<std::string>& args) {
     return 0;
 }
 
+// start_cluster spawns the five replica processes and reports where they are.
+std::expected<void, std::string> start_cluster(pb::driver::ProcCluster& cluster, int base_port,
+                                               int client_port, int period, bool verbose) {
+    pb::driver::ProcOptions popts;
+    for (std::size_t i = 0; i < kNodeIDs.size(); ++i) {
+        popts.node_addrs[kNodeIDs[i]] =
+            std::format("{}:{}", kDefaultHost, base_port + static_cast<int>(i));
+    }
+    popts.client_addr = std::format("{}:{}", kDefaultHost, client_port);
+    popts.verbose = verbose;
+    popts.checkpoint_period = period;
+    if (auto r = cluster.start(popts); !r) return std::unexpected(r.error());
+    std::println("started {} replicas on {}:{}-{}, clients on {}", kNodeIDs.size(), kDefaultHost,
+                 base_port, base_port + static_cast<int>(kNodeIDs.size()) - 1, popts.client_addr);
+    return {};
+}
+
+// ---------------------------------------------------------------- bench mode
+
+int run_bench(const std::vector<std::string>& args) {
+    const Flags fs(args, {"verbose", "printdb"});
+    pb::driver::BenchOptions bo;
+    bo.accounts = fs.number("accounts", 100);
+    bo.hot = fs.number("hot", 10);
+    bo.ops = fs.number("ops", 1000);
+    bo.concurrency = fs.number("concurrency", 10);
+    bo.initial = fs.number("initial", 1000);
+    bo.seed = static_cast<std::uint64_t>(fs.number("seed", 1));
+    {
+        const std::string sk = fs.str("skew", "0.9");
+        char* end = nullptr;
+        const double v = std::strtod(sk.c_str(), &end);
+        if (end == sk.c_str() || *end != 0) {
+            std::println(stderr, "--skew: {:?} is not a number", sk);
+            return 2;
+        }
+        bo.skew = v;
+    }
+
+    pb::driver::ProcCluster cluster;
+    if (auto r = start_cluster(cluster, fs.number("base-port", kDefaultBasePort),
+                               fs.number("client-port", kDefaultClientPort),
+                               fs.number("checkpoint-period", 0), fs.flag("verbose"));
+        !r) {
+        std::println(stderr, "start cluster: {}", r.error());
+        return 1;
+    }
+
+    pb::driver::Options opts;
+    opts.cluster = &cluster;
+    opts.clients = kClients;
+    opts.out = &std::cout;
+    opts.client_timeout = pb::Millis(fs.number("client-timeout", 1000));
+    opts.max_sends = fs.number("client-sends", 5);
+    opts.checkpoint_period = fs.number("checkpoint-period", 0);
+    {
+        pb::driver::Runner runner(std::move(opts));
+        runner.print_bench(runner.bench(bo));
+        if (fs.flag("printdb")) runner.print_db(true);
+    }
+    cluster.close();
+    return 0;
+}
+
 // --------------------------------------------------------------- driver mode
 
 int run_driver(const std::vector<std::string>& args) {
@@ -254,22 +325,11 @@ int run_driver(const std::vector<std::string>& args) {
         }
     }
 
-    pb::driver::ProcOptions popts;
-    for (std::size_t i = 0; i < kNodeIDs.size(); ++i) {
-        popts.node_addrs[kNodeIDs[i]] =
-            std::format("{}:{}", kDefaultHost, base_port + static_cast<int>(i));
-    }
-    popts.client_addr = std::format("{}:{}", kDefaultHost, client_port);
-    popts.verbose = verbose;
-    popts.checkpoint_period = checkpoint_period;
-
     pb::driver::ProcCluster cluster;
-    if (auto r = cluster.start(popts); !r) {
+    if (auto r = start_cluster(cluster, base_port, client_port, checkpoint_period, verbose); !r) {
         std::println(stderr, "start cluster: {}", r.error());
         return 1;
     }
-    std::println("started {} replicas on {}:{}-{}, clients on {}", kNodeIDs.size(), kDefaultHost,
-                 base_port, base_port + static_cast<int>(kNodeIDs.size()) - 1, popts.client_addr);
 
     pb::driver::Options opts;
     opts.cluster = &cluster;
@@ -304,6 +364,7 @@ int main(int argc, char** argv) {
     const std::vector<std::string> rest(args.begin() + 1, args.end());
     if (cmd == "node") return run_node(rest);
     if (cmd == "run") return run_driver(rest);
+    if (cmd == "bench") return run_bench(rest);
     if (cmd == "-h" || cmd == "--help" || cmd == "help") {
         usage();
         return 0;

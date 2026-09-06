@@ -43,6 +43,7 @@ struct Outcome {
     msg::Txn txn;
     std::int64_t ts = 0;
     std::string result;  // success, failed or kNoReply
+    int value = 0;       // what a SmallBank read returned
     std::chrono::microseconds latency{0};
     int sends = 0;
 };
@@ -89,7 +90,13 @@ public:
 
     // submit hands a transaction to its sender's client record. The future
     // yields the outcome once that client has a reply or has given up.
-    std::future<Outcome> submit(const msg::Txn& t);
+    std::future<Outcome> submit(const msg::Txn& t) { return submit_as(t.from, t); }
+
+    // submit_as hands a transaction to a named client record. The SmallBank
+    // benchmark needs it because its transactions name accounts rather than one
+    // of the ten clients, but they still have to be issued by a client, since
+    // the timestamps that make execution exactly-once are per client.
+    std::future<Outcome> submit_as(const std::string& id, const msg::Txn& t);
 
     // deliver routes an inbound message to the client it belongs to.
     void deliver(const msg::Envelope& e);
@@ -147,7 +154,7 @@ private:
     void transmit(State& c, bool broadcast);
     void arm_timer(State& c);
     void on_timeout(const std::string& id, EventLoop::TimerId timer);
-    void finish(State& c, const std::string& result);
+    void finish(State& c, const std::string& result, int value = 0);
     void note_leader(State& c, const msg::Ballot& b);
 
     Config cfg_;

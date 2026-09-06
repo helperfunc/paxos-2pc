@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "client/client.hpp"
+#include "driver/bench.hpp"
 #include "driver/cluster.hpp"
 #include "testcase/testcase.hpp"
 
@@ -50,7 +51,13 @@ public:
     void run(std::istream& in);
     void run_set(const testcase::Set& s);
 
-    void print_db();
+    // bench runs the SmallBank benchmark against the cluster (spec bonus 2).
+    BenchResult bench(BenchOptions o);
+    void print_bench(const BenchResult& res);
+
+    // print_db shows the ten clients A..J unless all is set, in which case it
+    // shows every key, including the SmallBank accounts the benchmark writes.
+    void print_db(bool all = false);
     void print_log(const std::string& id);
     void print_status(int seq);
     void print_status_all();
@@ -78,6 +85,8 @@ private:
     void report_set(const testcase::Set& s, double elapsed_seconds);
     void report_late();
     void print_view_record(const msg::ViewRecord& v);
+    int run_bench_ops(const std::vector<std::string>& ids, const std::vector<msg::Txn>& ops,
+                      const std::function<void(const client::Outcome&)>& each);
 
     void emit(const std::string& text);
 

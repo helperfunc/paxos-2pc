@@ -37,11 +37,18 @@ struct Ballot {
 std::string node_name(int i);
 int node_index(const std::string& id);
 
-// Txn is a transfer of amt units from client from to client to.
+// Txn is one transaction. With no op it is the transfer of amt units from
+// client from to client to that the CSV test files describe. With an op it is
+// one of SmallBank's six (spec bonus 2), in which from and to name SmallBank
+// accounts instead of clients.
 struct Txn {
     std::string from;
     std::string to;
     int amt = 0;
+    // op is empty for the CSV files' transfer; the SmallBank operations name
+    // themselves here. It has an initialiser so that the three-field aggregate
+    // initialisation used all over the transfer code stays warning-free.
+    std::string op = {};
 
     bool operator==(const Txn&) const = default;
     [[nodiscard]] std::string str() const;
@@ -49,6 +56,27 @@ struct Txn {
     void encode(Writer& w) const;
     static Txn decode(Reader& r);
 };
+
+// The transaction types. The empty op is the transfer of the CSV test files;
+// the rest are SmallBank's six.
+inline constexpr const char* kOpTransfer = "";
+inline constexpr const char* kOpAmalgamate = "amalgamate";
+inline constexpr const char* kOpBalance = "balance";
+inline constexpr const char* kOpDepositChecking = "deposit";
+inline constexpr const char* kOpSendPayment = "payment";
+inline constexpr const char* kOpTransactSavings = "savings";
+inline constexpr const char* kOpWriteCheck = "writecheck";
+
+// SmallBank keeps its state in the same datastore as the ten clients, under its
+// own keys: one checking and one savings balance per account, plus the reserve,
+// which stands for the world outside the bank so that money moving in and out of
+// an account still leaves the datastore's total alone.
+inline constexpr const char* kReserveKey = "bank:reserve";
+
+// checking_key and savings_key are the datastore keys of a SmallBank account's
+// two balances.
+std::string checking_key(const std::string& acct);
+std::string savings_key(const std::string& acct);
 
 // Request is a client request <REQUEST, t, tau, c>. noop marks the filler value
 // a new leader inserts for a gap in the sequence space.
@@ -145,6 +173,9 @@ struct Envelope {
     std::string client;
     Ballot high;
     int from_seq = 0;
+
+    // value carries the balance a SmallBank read returns with its REPLY.
+    int value = 0;
 
     // Checkpointing.
     std::string digest;                  // CHECKPOINT, STATE-RESPONSE
@@ -243,7 +274,14 @@ struct NodeStatus {
     static NodeStatus decode(Reader& r);
 };
 
-// format_db renders a balance map in A..J order with the total.
+// format_db renders a balance map in sorted key order with the total.
 std::string format_db(const std::map<std::string, int>& db);
+
+// format_db_keys renders only the given keys, in the order they are given; with
+// no keys it renders the whole map. The datastore holds the SmallBank accounts
+// as well as the ten clients, so PrintDB uses this to show A..J unless it is
+// asked for everything.
+std::string format_db_keys(const std::map<std::string, int>& db,
+                           const std::vector<std::string>& keys);
 
 }  // namespace pb::msg

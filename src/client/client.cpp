@@ -38,14 +38,16 @@ void Hub::close() {
     loop_.call([this] {
         for (auto& [id, c] : clients_) {
             if (c.busy) {
-                Outcome o{c.id, c.req.txn, c.req.ts, kNoReply, std::chrono::microseconds(0), c.sends};
+                Outcome o{c.id, c.req.txn, c.req.ts, kNoReply, 0,
+                          std::chrono::microseconds(0), c.sends};
                 c.done.set_value(o);
                 c.busy = false;
             }
             while (!c.queue.empty()) {
                 Job j = std::move(c.queue.front());
                 c.queue.pop_front();
-                j.done.set_value(Outcome{c.id, j.txn, 0, kNoReply, std::chrono::microseconds(0), 0});
+                j.done.set_value(
+                    Outcome{c.id, j.txn, 0, kNoReply, 0, std::chrono::microseconds(0), 0});
             }
         }
     });
@@ -53,16 +55,15 @@ void Hub::close() {
     loop_.join();
 }
 
-std::future<Outcome> Hub::submit(const msg::Txn& t) {
+std::future<Outcome> Hub::submit_as(const std::string& id, const msg::Txn& t) {
     std::promise<Outcome> pr;
     auto fut = pr.get_future();
-    auto it = clients_.find(t.from);
+    auto it = clients_.find(id);
     if (it == clients_.end()) {
-        pr.set_value(Outcome{t.from, t, 0, "unknown client", std::chrono::microseconds(0), 0});
+        pr.set_value(Outcome{id, t, 0, "unknown client", 0, std::chrono::microseconds(0), 0});
         return fut;
     }
     auto job = std::make_shared<Job>(Job{t, std::move(pr)});
-    const std::string id = t.from;
     loop_.post([this, id, job]() mutable {
         State& c = clients_.at(id);
         c.queue.push_back(std::move(*job));
@@ -132,10 +133,10 @@ void Hub::on_timeout(const std::string& id, EventLoop::TimerId /*timer*/) {
     arm_timer(c);
 }
 
-void Hub::finish(State& c, const std::string& result) {
+void Hub::finish(State& c, const std::string& result, int value) {
     const auto latency =
         std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - c.start);
-    Outcome o{c.id, c.req.txn, c.req.ts, result, latency, c.sends};
+    Outcome o{c.id, c.req.txn, c.req.ts, result, value, latency, c.sends};
     loop_.cancel(c.timer);
     c.busy = false;
     c.done.set_value(o);
@@ -226,7 +227,7 @@ void Hub::deliver(const msg::Envelope& e) {
         }
         note_leader(c, e.ballot);
         if (!c.busy || e.ts != c.req.ts) return;  // stale reply: ignore
-        finish(c, e.result);
+        finish(c, e.result, e.value);
     });
 }
 

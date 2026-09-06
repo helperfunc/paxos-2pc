@@ -47,12 +47,22 @@ int node_index(const std::string& id) {
     return v;
 }
 
-std::string Txn::str() const { return std::format("({}, {}, {})", from, to, amt); }
+std::string checking_key(const std::string& acct) { return acct + ":checking"; }
+std::string savings_key(const std::string& acct) { return acct + ":savings"; }
+
+std::string Txn::str() const {
+    if (op == kOpTransfer) return std::format("({}, {}, {})", from, to, amt);
+    if (op == kOpBalance) return std::format("balance({})", from);
+    if (op == kOpAmalgamate) return std::format("amalgamate({} -> {})", from, to);
+    if (op == kOpSendPayment) return std::format("payment({} -> {}, {})", from, to, amt);
+    return std::format("{}({}, {})", op, from, amt);
+}
 
 void Txn::encode(Writer& w) const {
     w.str(from);
     w.str(to);
     w.i32(amt);
+    w.str(op);
 }
 
 Txn Txn::decode(Reader& r) {
@@ -60,6 +70,7 @@ Txn Txn::decode(Reader& r) {
     t.from = r.str();
     t.to = r.str();
     t.amt = r.i32();
+    t.op = r.str();
     return t;
 }
 
@@ -208,6 +219,7 @@ void Envelope::encode(Writer& w) const {
     w.str(client);
     high.encode(w);
     w.i32(from_seq);
+    w.i32(value);
     w.str(digest);
     w.i32(chk_seq);
     w.count(balances.size());
@@ -240,6 +252,7 @@ Envelope Envelope::decode(Reader& r) {
     e.client = r.str();
     e.high = Ballot::decode(r);
     e.from_seq = r.i32();
+    e.value = r.i32();
     e.digest = r.str();
     e.chk_seq = r.i32();
     std::size_t m = r.count();
@@ -340,15 +353,26 @@ NodeStatus NodeStatus::decode(Reader& r) {
     return s;
 }
 
-std::string format_db(const std::map<std::string, int>& db) {
+std::string format_db(const std::map<std::string, int>& db) { return format_db_keys(db, {}); }
+
+std::string format_db_keys(const std::map<std::string, int>& db,
+                           const std::vector<std::string>& keys) {
     std::string out;
     int total = 0;
     bool first = true;
-    for (const auto& [k, v] : db) {  // std::map keeps A..J order
+    const auto add = [&](const std::string& k, int v) {
         if (!first) out += ' ';
         first = false;
         out += std::format("{}={}", k, v);
         total += v;
+    };
+    if (!keys.empty()) {
+        for (const auto& k : keys) {
+            const auto it = db.find(k);
+            add(k, it == db.end() ? 0 : it->second);
+        }
+    } else {
+        for (const auto& [k, v] : db) add(k, v);  // std::map is already sorted
     }
     out += std::format("  (total={})", total);
     return out;

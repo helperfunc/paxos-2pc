@@ -235,6 +235,12 @@ void Replica::on_request(const msg::Envelope& e) {
         send(msg::kClientID, last->second);
         return;
     }
+    if (req.txn.op == msg::kOpBalance) {
+        // A read: the leader answers it from its own state, without consensus
+        // and without an entry in the reply table (spec bonus 2).
+        answer_balance(req);
+        return;
+    }
     note_request(req);
     if (is_leader_) {
         if (seq_of(req.key()) == 0) propose(req);
@@ -727,7 +733,9 @@ void Replica::execute(Instance& inst) {
         return;
     }
     std::string res = msg::kResultFailed;
-    if (balances_[r.txn.from] >= r.txn.amt) {
+    if (r.txn.op != msg::kOpTransfer) {
+        res = apply_smallbank(r.txn);
+    } else if (balances_[r.txn.from] >= r.txn.amt) {
         balances_[r.txn.from] -= r.txn.amt;
         balances_[r.txn.to] += r.txn.amt;
         res = msg::kResultSuccess;

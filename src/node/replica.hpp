@@ -197,6 +197,11 @@ private:
     void send_sync();
     void maybe_sync();
 
+    // SmallBank (smallbank.cpp).
+    std::string apply_smallbank(const msg::Txn& t);
+    [[nodiscard]] int smallbank_balance(const std::string& acct) const;
+    void answer_balance(const msg::Request& req);
+
     // Checkpointing (checkpoint.cpp).
     [[nodiscard]] std::vector<msg::ReplyRecord> reply_records() const;
     void maybe_checkpoint();

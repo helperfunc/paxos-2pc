@@ -8,10 +8,10 @@ This is a **port of a verified Go implementation** of the same project (the
 sibling directory `../../project1`), not a redesign: the same protocol
 decisions, the same tuned timer values, the same CSV handling, the same Print
 functions and the same measured results. Where the C++ version deliberately
-differs — always in structure, never in protocol — it is listed in §9.
+differs — always in structure, never in protocol — it is listed in §10.
 
 The standard library plus the OS API only. The one third-party component is
-doctest, used for the tests (§11).
+doctest, used for the tests (§12).
 
 ---
 
@@ -57,6 +57,9 @@ projects. It is linked `-static`, so it runs without the MinGW runtime DLLs.
 # checkpointing is off unless a period is given (§8)
 .\build\paxosbank_cpp.exe run --tests tests\testcases.csv --auto --checkpoint-period 3
 
+# the SmallBank benchmark, against five freshly started replicas (§9)
+.\build\paxosbank_cpp.exe bench --ops 2000 --accounts 100 --hot 10 --skew 0.9
+
 # full protocol trace (every message, on the replicas' stderr)
 .\build\paxosbank_cpp.exe run --tests tests\testcases.csv --auto --verbose
 ```
@@ -69,12 +72,14 @@ including on Ctrl+C and including if the driver is killed outright (§3).
 ```
 next              run the next set of transactions
 skip              skip the next set without running it
-printdb           print the datastore of every node          (PrintDB)
+printdb [--all]   print the datastore of every node          (PrintDB)
+                  --all also shows the SmallBank keys
 printlog <node>   print a node's log, e.g. "printlog n1"     (PrintLog)
 printstatus <s>   status of sequence number s at every node  (PrintStatus)
 printstatus all   status of every sequence number
 printview         the new-view messages exchanged            (PrintView)
 printcheckpoints  the checkpoints every node holds          (PrintCheckpoints)
+bench [k=v ...]   run the SmallBank benchmark               (§9)
 state             compact per-node status table
 help              show the command list
 quit              stop the run and shut the nodes down
@@ -118,6 +123,14 @@ ever appears.
 | | `--client-timeout` | 1000 (ms) | client timer duration |
 | | `--client-sends` | 5 | transmissions before a client gives up |
 | | `--checkpoint-period` | 0 (off) | executed requests between checkpoints (§8) |
+| `bench` | `--ops` | 1000 | operations to measure |
+| | `--accounts` | 100 | SmallBank accounts |
+| | `--hot` | 10 | how many of them make up the hot set |
+| | `--skew` | 0.9 | share of account picks landing in the hot set |
+| | `--concurrency` | 10 | clients submitting in parallel (at most 10) |
+| | `--initial` | 1000 | funding per account, in checking and in savings |
+| | `--seed` | 1 | workload seed |
+| | `--printdb` | off | print the whole datastore afterwards |
 
 ### Tests
 
@@ -129,16 +142,17 @@ ctest --test-dir build --output-on-failure
 One CTest entry per doctest suite. Measured on the development machine:
 
 ```
-1/9 codec ..........  0.05 s
-2/9 testcase .......  0.05 s
-3/9 replica ........  0.05 s
-4/9 client .........  0.41 s
-5/9 integration .... 20.31 s
-6/9 abandoned ...... 10.77 s
-7/9 checkpoint ..... 17.77 s
-8/9 baseline ....... 18.59 s
-9/9 smoke ..........  3.69 s
-100% tests passed out of 9
+ 1/10 codec ..........  0.06 s
+ 2/10 testcase .......  0.10 s
+ 3/10 replica ........  0.09 s
+ 4/10 client .........  0.41 s
+ 5/10 integration .... 21.89 s
+ 6/10 abandoned ...... 10.83 s
+ 7/10 checkpoint ..... 18.61 s
+ 8/10 smallbank ......  0.93 s
+ 9/10 baseline ....... 19.37 s
+10/10 smoke ..........  2.26 s
+100% tests passed out of 10
 ```
 
 A Release build with `-Wall -Wextra -Wpedantic -Wshadow -Wconversion` on all
@@ -532,6 +546,8 @@ releases them so that the two commit in the opposite order to their timestamps.
   their count, followed by the earlier ones and the total since startup. The
   startup election counts as a new-view (with an empty AcceptLog).
 
+* **`PrintDB --all`** — the same, but every key rather than just A..J, which is
+  how the SmallBank accounts the benchmark writes are inspected (§9).
 * **`PrintCheckpoints`** — what each replica holds: the checkpoint in force
   (sequence number, abbreviated digest, the set it was taken in, and whether the
   replica made, verified, adopted or state-transferred it) and the earlier ones
@@ -760,7 +776,155 @@ supplied files through the in-process driver with every optional feature left at
 its default and compares the report's shape against `tests/baseline`, accepting
 only the two sections §5.12 appends and only where they are appended.
 
-## 9. Where the C++ version deliberately differs from the Go version
+---
+
+## 9. The SmallBank benchmark (spec bonus 2)
+
+The second bonus part is a standard benchmark to measure the system with.
+SmallBank models a bank whose customers each have a *checking* and a *savings*
+balance, and whose workload is six short transactions over a skewed set of
+accounts, so that a few hot accounts take most of the traffic.
+
+```powershell
+# five replicas, 1000 operations, 100 accounts of which 10 are hot
+.\build\paxosbank_cpp.exe bench
+
+.\build\paxosbank_cpp.exe bench --ops 2000 --accounts 200 --hot 20 --skew 0.95 `
+                                --concurrency 10 --initial 1000 --seed 7 --printdb
+```
+
+The same benchmark is available from the interactive prompt of `run`, against
+the cluster the test sets have left behind:
+
+```
+paxos> bench ops=500 accounts=50 hot=5 skew=0.9 conc=10
+```
+
+### 9.1 The workload
+
+| transaction | share | effect |
+|---|---|---|
+| `Amalgamate(a, b)` | 15 % | moves everything account `a` holds into `b`'s checking balance |
+| `Balance(a)` | 15 % | reads `a`'s checking + savings |
+| `DepositChecking(a, x)` | 15 % | pays `x` into `a`'s checking balance |
+| `TransactSavings(a, ±x)` | 15 % | pays into or withdraws from `a`'s savings; a withdrawal that would overdraw it is refused |
+| `WriteCheck(a, x)` | 15 % | pays `x` out of `a`'s checking balance, if the account as a whole covers it |
+| `SendPayment(a, b, x)` | 25 % | moves `x` from `a`'s checking balance to `b`'s, if `a` has it |
+
+Every account pick is skewed: a `--skew` share of them (0.9 by default) lands in
+the hot set, the rest are spread over the remaining accounts. The `--accounts`,
+`--hot`, `--skew`, `--ops` and `--concurrency` knobs are the benchmark's
+parameters; `--seed` makes a run repeatable.
+
+`--concurrency` is how many of the ten clients submit in parallel. It cannot
+exceed ten, because a SmallBank transaction still has to be *issued by a client*:
+the timestamps that make execution exactly-once (§5.6) are per client, and each
+client is closed-loop, so ten is the concurrency the system is specified for.
+
+### 9.2 How it fits on top of the existing system
+
+* **Same consensus path.** A SmallBank transaction is an ordinary `msg::Txn`
+  with an `op` set, carried in an ordinary `REQUEST`, given a sequence number by
+  the leader and executed from the log like a transfer. Nothing about Paxos, the
+  election rules, the reply table or checkpointing changes.
+* **Same datastore, different keys.** The state lives in the key-value store the
+  spec asks `PrintDB` to show, under `<account>:checking` and
+  `<account>:savings`. `PrintDB` therefore keeps showing the ten clients A..J and
+  nothing else, unless you ask for `printdb --all` (or `bench --printdb`). The
+  CSV transaction path is untouched: the two workloads share a log but not a key.
+* **`Balance` is a read, and the leader answers it alone.** It takes no sequence
+  number, is never proposed, never enters the reply table and never starts an
+  election timer; the leader answers from its own state and the reply carries the
+  value. That is safe here because the leader executes every committed instance
+  in order, so its own state is the most recent committed state it could serve;
+  the reply is not linearizable against a concurrent write that has committed
+  elsewhere but not yet reached it, which is the usual trade a leader read makes.
+  A backup that is handed a `Balance` relays it to the leader as it would any
+  request.
+* **Money is conserved, so the run can be checked.** SmallBank's deposits and
+  withdrawals move money in and out of the bank, which would make the total
+  meaningless. They are modelled as transfers to and from a reserve key
+  (`bank:reserve`) standing for the world outside, so that every SmallBank key
+  taken together always sums to zero — the invariant the conservation test
+  asserts after a run, exactly as the ten clients always sum to 100. `WriteCheck`
+  refuses a cheque the account cannot cover rather than charging the classic
+  overdraft penalty, for the same reason; the refusal is counted as an abort.
+* **Funding is part of the run, not of the measurement.** Before measuring, the
+  benchmark deposits `--initial` into every account's checking and savings
+  balance through consensus, so the measured operations run against a system with
+  real state. Those operations are not counted.
+
+The benchmark waits for the replicas to converge before it reports, so
+`bench --printdb` describes a settled system — and its `(total=…)` line is the
+conservation check in the open: the ten clients still hold 100 between them, and
+every SmallBank key including the reserve still sums to zero.
+
+**Concurrency without threads.** The Go version gave each concurrent submitter a
+goroutine pulling from a shared work queue. Keeping CONVENTIONS.md's
+single-threaded design, the C++ benchmark instead deals the operations round
+robin to `--concurrency` of the ten client records and submits them all: the hub
+only starts a client's next request once the previous one has been answered, so
+exactly `--concurrency` requests are in flight at any moment, which is the
+property that matters. The difference is that a slow client is not helped out by
+a fast one, so the wall clock is set by the slowest of the ten rather than by the
+last operation of a shared queue.
+
+### 9.3 Timing it
+
+Every latency here is a fraction of a millisecond, which is below the resolution
+of the clock Windows programs usually get: the system timer period is 15.6 ms by
+default, and 0.5–1 ms only while some process on the machine has raised the
+resolution, so an interval shorter than one tick measures as exactly zero.
+
+On MinGW `std::chrono::steady_clock` is backed by `QueryPerformanceCounter`,
+whose tick is well under a microsecond, so the per-request latency in the client
+hub, the benchmark's wall clock and the per-set wall clock the driver prints all
+resolve a single Paxos round without any extra machinery — this is one place
+where the C++ port needs less code than the Go original, which had to reach for
+`kernel32.dll` directly because the Go runtime reads the coarser interrupt-time
+page instead. The in-process benchmark test asserts a positive mean, median, p99
+*and* wall clock, which is exactly what a coarse clock would fail.
+
+Timers, timeouts and deadlines are a separate question and are unaffected: at
+20 ms and above the granularity of the event loop's `wait_until` is not in doubt.
+
+### 9.4 Measured
+
+Five replica processes on loopback, Windows 11 / GCC 16.2 on the development
+machine (shared with other work), 2000 operations over 100 accounts of which 10
+are hot, at skew 0.9, each account funded with 1000 in checking and 1000 in
+savings:
+
+| `--concurrency` | wall | throughput | mean | median | p99 | abort rate |
+|---|---|---|---|---|---|---|
+| 10 | 0.58 s | 2757 committed ops/s | 2.85 ms | 2.85 ms | 5.67 ms | 20.4 % |
+| 1 | 1.34 s | 1192 committed ops/s | 0.66 ms | 0.67 ms | 1.29 ms | 20.3 % |
+
+```
+-- SmallBank benchmark --
+  100 accounts (10 hot), skew 0.90, 2000 operations, 10 client threads
+  mix: amalgamate=300 balance=312 deposit=293 payment=511 savings=291 writecheck=293
+  hot-set share of operations: 89.3% (asked for 90.0%)
+  wall 0.58s, throughput 2756.7 committed ops/s
+  latency mean 2.85 ms, median 2.85 ms, p99 5.67 ms
+  committed 1591, aborted 409, no reply 0, abort rate 20.4%
+```
+
+Ten closed-loop clients get about 2.3× the throughput of one at about 4× the
+latency, which is what pipelining a single leader through one log looks like: the
+leader proposes out of order and batches nothing, so extra clients fill the round
+trip rather than shortening it. The abort rate of about 20 % is the workload's
+own: with 90 % of the picks landing on ten accounts, `SendPayment` and
+`WriteCheck` regularly find the account short. No operation went unanswered in
+any run, so the abort rate is entirely genuine aborts rather than lost requests.
+
+`test/test_smallbank.cpp` covers the state effect of every transaction type and
+the conservation invariant, the leader read that skips consensus (and the backup
+that relays it), the generator's mix and hot-set fraction at two skews, the
+argument parser, and a short benchmark through the real consensus path that
+checks money is conserved and the ten banking clients are untouched.
+
+## 10. Where the C++ version deliberately differs from the Go version
 
 Nothing in the protocol differs. The differences are structural, and each is
 either required by CONVENTIONS.md or an improvement that cannot change
@@ -796,7 +960,7 @@ behaviour:
 
 ---
 
-## 10. Known limitations
+## 11. Known limitations
 
 * **Bonus parts are not implemented**, matching the Go version: there is no
   checkpointing and no SmallBank benchmark. Without checkpointing, the
@@ -820,7 +984,7 @@ behaviour:
 
 ---
 
-## 11. Third-party code and licences
+## 12. Third-party code and licences
 
 * `third_party/doctest` — **doctest 2.4.12**, MIT licence, © Viktor Kirilov.
   Used only by the test binary; the shipped `paxosbank_cpp.exe` does not link
@@ -832,7 +996,7 @@ Boost, no gRPC, no protobuf.
 
 ---
 
-## 12. Acknowledgments
+## 13. Acknowledgments
 
 This code was written with the assistance of an AI coding tool (Claude, by
 Anthropic), used for design discussion, code generation and debugging. All

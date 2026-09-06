@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <format>
 #include <future>
 #include <istream>
@@ -24,12 +25,15 @@ constexpr const char* kHelpText =
     "commands:\n"
     "  next              run the next set of transactions\n"
     "  skip              skip the next set without running it\n"
-    "  printdb           print the datastore of every node (PrintDB)\n"
+    "  printdb [--all]   print the datastore of every node (PrintDB); --all also\n"
+    "                    shows the SmallBank keys\n"
     "  printlog <node>   print a node's log, e.g. \"printlog n1\" (PrintLog)\n"
     "  printstatus <s>   print the status of sequence number s at every node\n"
     "  printstatus all   print the status of every sequence number\n"
     "  printview         print the new-view messages exchanged (PrintView)\n"
     "  printcheckpoints  print the checkpoints every node holds (PrintCheckpoints)\n"
+    "  bench [k=v ...]   run the SmallBank benchmark; keys: ops, accounts, hot,\n"
+    "                    skew, concurrency, initial, seed\n"
     "  state             print a compact per-node status table\n"
     "  help              show this help\n"
     "  quit              stop the run and shut the nodes down";
@@ -300,7 +304,139 @@ void Runner::final_report() {
 
 // ------------------------------------------------------------ print functions
 
-void Runner::print_db() {
+// ---------------------------------------------------------------- benchmark
+
+// bench reconnects every replica, funds the accounts through consensus, and then
+// drives o.ops operations through the leader from o.concurrency closed-loop
+// clients.
+BenchResult Runner::bench(BenchOptions o) {
+    o.defaults();
+    BenchResult res;
+    res.opts = o;
+
+    for (const auto& id : cluster_->nodes()) {
+        cluster_->set_live(id, true);
+        live_[id] = true;
+    }
+    std::this_thread::sleep_for(opts_.settle_after_live);
+
+    std::vector<std::string> ids = opts_.clients;
+    if (o.concurrency < static_cast<int>(ids.size())) {
+        ids.resize(static_cast<std::size_t>(o.concurrency));
+    }
+    if (ids.empty()) return res;
+
+    // Fund the accounts. This goes through the log like everything else, so that
+    // the benchmark measures a system holding real state; it is not part of the
+    // measurement.
+    emit(std::format("\nbenchmark: funding {} accounts with {} in checking and in savings\n",
+                     o.accounts, o.initial));
+    std::vector<msg::Txn> warmup;
+    warmup.reserve(static_cast<std::size_t>(2 * o.accounts));
+    for (int i = 0; i < o.accounts; ++i) {
+        warmup.push_back(msg::Txn{acct_name(i), {}, o.initial, msg::kOpDepositChecking});
+        warmup.push_back(msg::Txn{acct_name(i), {}, o.initial, msg::kOpTransactSavings});
+    }
+    res.warmup_fail = run_bench_ops(ids, warmup, nullptr);
+
+    BenchGen gen(o);
+    std::vector<msg::Txn> ops;
+    ops.reserve(static_cast<std::size_t>(o.ops));
+    for (int i = 0; i < o.ops; ++i) {
+        auto t = gen.next();
+        ++res.by_type[t.op];
+        ops.push_back(std::move(t));
+    }
+    res.hot_fraction = gen.hot_fraction();
+    res.ops = static_cast<int>(ops.size());
+
+    std::vector<std::chrono::microseconds> lat;
+    lat.reserve(ops.size());
+    // steady_clock, which MinGW backs with QueryPerformanceCounter: in process
+    // the whole measured phase can finish inside one tick of the Windows system
+    // timer, which a coarser clock reads as zero (SS10).
+    const auto start = Clock::now();
+    run_bench_ops(ids, ops, [&](const client::Outcome& out) {
+        if (out.result == msg::kResultSuccess) {
+            ++res.committed;
+            lat.push_back(out.latency);
+        } else if (out.result == client::kNoReply) {
+            ++res.no_reply;
+        } else {
+            ++res.aborted;
+            lat.push_back(out.latency);
+        }
+    });
+    res.elapsed = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start);
+
+    // The measurement stops at the last reply; let the backups catch up before
+    // anyone prints the datastore, exactly as a test set does.
+    wait_converge(opts_.converge_timeout);
+
+    if (res.elapsed.count() > 0) {
+        res.throughput = static_cast<double>(res.committed) /
+                         (static_cast<double>(res.elapsed.count()) / 1e6);
+    }
+    std::ranges::sort(lat);
+    if (!lat.empty()) {
+        const auto sum = std::accumulate(lat.begin(), lat.end(), std::chrono::microseconds(0));
+        res.mean = sum / static_cast<long long>(lat.size());
+        res.median = lat[lat.size() / 2];
+        // floor(99n/100) is always a valid index for n >= 1.
+        res.p99 = lat[(lat.size() * 99) / 100];
+    }
+    return res;
+}
+
+// run_bench_ops submits ops from ids.size() closed-loop clients and returns how
+// many did not commit. The operations are dealt round robin, and the hub only
+// starts a client's next request once its previous one has been answered, so
+// exactly ids.size() requests are in flight at a time, which is what keeps the
+// leader busy.
+int Runner::run_bench_ops(const std::vector<std::string>& ids, const std::vector<msg::Txn>& ops,
+                          const std::function<void(const client::Outcome&)>& each) {
+    std::vector<std::future<client::Outcome>> inflight;
+    inflight.reserve(ops.size());
+    for (std::size_t i = 0; i < ops.size(); ++i) {
+        inflight.push_back(hub_->submit_as(ids[i % ids.size()], ops[i]));
+    }
+    int failed = 0;
+    for (auto& f : inflight) {
+        const client::Outcome out = f.get();
+        if (out.result != msg::kResultSuccess) ++failed;
+        if (each) each(out);
+    }
+    return failed;
+}
+
+void Runner::print_bench(const BenchResult& res) {
+    const auto& o = res.opts;
+    const auto ms = [](std::chrono::microseconds d) {
+        return static_cast<double>(d.count()) / 1000.0;
+    };
+    emit("\n-- SmallBank benchmark --\n");
+    emit(std::format("  {} accounts ({} hot), skew {:.2f}, {} operations, {} client threads\n",
+                     o.accounts, o.hot, o.skew, res.ops, o.concurrency));
+    if (res.warmup_fail > 0) {
+        emit(std::format("  WARNING: {} of the {} funding operations did not commit\n",
+                         res.warmup_fail, 2 * o.accounts));
+    }
+    emit("  mix:");
+    for (const auto& [k, v] : res.by_type) emit(std::format(" {}={}", k, v));
+    emit(std::format("\n  hot-set share of operations: {:.1f}% (asked for {:.1f}%)\n",
+                     100 * res.hot_fraction, 100 * o.skew));
+    emit(std::format("  wall {:.2f}s, throughput {:.1f} committed ops/s\n",
+                     static_cast<double>(res.elapsed.count()) / 1e6, res.throughput));
+    emit(std::format("  latency mean {:.2f} ms, median {:.2f} ms, p99 {:.2f} ms\n",
+                     ms(res.mean), ms(res.median), ms(res.p99)));
+    emit(std::format("  committed {}, aborted {}, no reply {}, abort rate {:.1f}%\n",
+                     res.committed, res.aborted, res.no_reply, 100 * res.abort_rate()));
+}
+
+// ------------------------------------------------------------ print functions
+
+void Runner::print_db(bool all) {
+    const std::vector<std::string> keys = all ? std::vector<std::string>{} : opts_.clients;
     emit("\n-- PrintDB --\n");
     for (const auto& id : cluster_->nodes()) {
         auto db = cluster_->db(id);
@@ -309,7 +445,7 @@ void Runner::print_db() {
             continue;
         }
         const char* mark = live_[id] ? " " : "*";
-        emit(std::format("  {}{} {}\n", id, mark, msg::format_db(*db)));
+        emit(std::format("  {}{} {}\n", id, mark, msg::format_db_keys(*db, keys)));
     }
     emit("  (* = disconnected)\n");
 }
@@ -494,7 +630,15 @@ void Runner::repl(std::istream& in, const std::vector<testcase::Set>& sets) {
             emit(std::format("skipping set {}\n", sets[idx].number));
             ++idx;
         } else if (cmd == "printdb" || cmd == "db") {
-            print_db();
+            const bool all = f.size() > 1 && (lower(f[1]) == "--all" || lower(f[1]) == "all");
+            print_db(all);
+        } else if (cmd == "bench") {
+            auto o = parse_bench_args(std::vector<std::string>(f.begin() + 1, f.end()));
+            if (!o) {
+                emit(std::format("bench: {}\n", o.error()));
+                continue;
+            }
+            print_bench(bench(*o));
         } else if (cmd == "printlog" || cmd == "log") {
             if (f.size() < 2) {
                 emit("usage: printlog <node>\n");
