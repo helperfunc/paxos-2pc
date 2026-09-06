@@ -31,11 +31,12 @@ const helpText = `commands:
 
 // Interactive runs the driver's prompt loop.  In auto mode it runs every
 // selected set without prompting and reports each one in full: the results,
-// PrintDB, PrintView, Performance and the invariant check.  At the prompt a set
-// reports its results only, and printall asks for the rest.
+// PrintDB, PrintView, Performance and the invariant check, or the shorter
+// report --summary asks for.  At the prompt a set reports its results only,
+// and printall asks for the rest.
 func (d *Driver) Interactive(sets []testcase.Set, auto bool, in io.Reader) error {
 	if auto {
-		d.sec = secAuto
+		d.sec = d.auto
 		for _, s := range sets {
 			if _, err := d.RunSet(s); err != nil {
 				return err

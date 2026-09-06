@@ -75,6 +75,7 @@ printf 'next\nprintall\nquit\n' | shardbank.exe run --tests tests\demo.csv
 | `--tests FILE` | `tests/testcases.csv` | test case CSV |
 | `--sets 2,3,15` | all | run only these set numbers |
 | `--auto` | off | run the selected sets without prompting; print PrintDB, PrintView, Performance and the invariant check after each |
+| `--summary` | off | with `--auto`, shorten each set's report to its results, PrintDB and the invariant line; no effect without `--auto` |
 | `--clusters K` | 3 | number of clusters |
 | `--per-cluster M` | 3 | replicas per cluster |
 | `--items N` | 9000 | size of the data set |
@@ -96,7 +97,17 @@ shardbank.exe run --tests tests\testcases_new.csv --auto --sets 15 --clusters 5 
 shardbank.exe run --tests tests\testcases.csv     --auto --serial --sets 4,9
 shardbank.exe run --tests tests\testcases.csv     --auto --sets 9 --retry-locked 0
 shardbank.exe run --tests tests\testcases.csv     --auto --sets 2 --default-consistency sequential
+shardbank.exe run --tests tests\testcases.csv     --auto --summary
 ```
+
+`--summary` reports each set as its `=== set N ===` heading with one line per
+row of the CSV, the `set wall time ..., X/Y committed` line, the PrintDB block
+and the `invariant:` line, and prints nothing else for it: no PrintView, no
+Performance. It is the same report function with two of its sections switched
+off, so what it does print is what a full run prints, character for character.
+Without `--auto` it does nothing, and a run with no `--summary` prints exactly
+what it printed before the flag existed — the baseline test in section 1 is
+what holds that.
 
 A replica can also be started by hand:
 

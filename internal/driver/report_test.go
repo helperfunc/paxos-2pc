@@ -3,6 +3,7 @@ package driver
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"shardbank/internal/testcase"
 )
@@ -57,6 +58,83 @@ func TestPrintallReprintsTheAutoReportOfTheLastSet(t *testing.T) {
 			t.Errorf("the printall report does not mention %q\n%s", want, again)
 		}
 	}
+}
+
+// --auto --summary keeps the two sections a marker reads -- what the set did to
+// the data, and whether the money still adds up -- and drops the rest.  The
+// test runs the same two sets twice, once with the flag and once without, so
+// that the sections it requires to be gone are ones the run would otherwise
+// have printed.
+func TestSummaryReportsTheResultsTheDatabaseAndTheInvariantAlone(t *testing.T) {
+	sets := func(s *system) []testcase.Set {
+		return []testcase.Set{
+			s.set(t, "../../tests/demo.csv", 1),
+			s.set(t, "../../tests/demo.csv", 2),
+		}
+	}
+	kept := []string{
+		"=== set 1 ===", "=== set 2 ===", "live nodes:", "set wall time",
+		"PrintDB:", "system total:", "invariant: total balance preserved",
+	}
+	// "PrintView:" heads both shapes of that block, the one that lists
+	// new-view messages and the one that says there were none.
+	dropped := []string{
+		"PrintView:", "NEW-VIEW", "Performance (measured at the client",
+		"throughput", "latency",
+	}
+
+	full := start(t, 3, 3, true)
+	full.out.Reset()
+	if err := full.Driver.Interactive(sets(full), true, nil); err != nil {
+		t.Fatalf("auto run: %v\n%s", err, full.out.String())
+	}
+	for _, want := range append(append([]string{}, kept...), dropped...) {
+		if !strings.Contains(full.out.String(), want) {
+			t.Fatalf("a plain --auto run does not print %q, so --summary "+
+				"dropping it would prove nothing\n%s", want, full.out.String())
+		}
+	}
+
+	s := startSummary(t)
+	s.out.Reset()
+	if err := s.Driver.Interactive(sets(s), true, nil); err != nil {
+		t.Fatalf("auto summary run: %v\n%s", err, s.out.String())
+	}
+	out := s.out.String()
+	for _, want := range kept {
+		if !strings.Contains(out, want) {
+			t.Errorf("the --summary report does not print %q\n%s", want, out)
+		}
+	}
+	for _, unwanted := range dropped {
+		if strings.Contains(out, unwanted) {
+			t.Errorf("the --summary report prints %q\n%s", unwanted, out)
+		}
+	}
+	// One PrintDB and one invariant line per set, not one for the run.
+	if got := strings.Count(out, "PrintDB:"); got != 2 {
+		t.Errorf("the --summary report has %d PrintDB blocks, want one per set\n%s", got, out)
+	}
+	if got := strings.Count(out, "invariant: total balance preserved"); got != 2 {
+		t.Errorf("the --summary report has %d invariant lines, want one per set\n%s", got, out)
+	}
+}
+
+// startSummary is start with the driver's --summary option set.
+func startSummary(t *testing.T) *system {
+	t.Helper()
+	out := &strings.Builder{}
+	p, err := NewInProc(InProcOptions{
+		Clusters: 3, PerCluster: 3, Items: 9000, Dir: t.TempDir(), Out: out,
+		Window: 16, Serial: true, Timers: fastTimers(), Retries: 4,
+		Timeout: 400 * time.Millisecond, RetryLocked: 8, AdminWait: 20 * time.Second,
+		Summary: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(p.Close)
+	return &system{InProc: p, t: t, out: out}
 }
 
 // At the prompt a set reports its results only: printall is what asks for the

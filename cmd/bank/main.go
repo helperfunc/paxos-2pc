@@ -52,9 +52,9 @@ func main() {
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   shardbank node --id nI --listen HOST:PORT --peers n1=addr,... --client addr [options]
-  shardbank run  --tests FILE [--clusters K] [--per-cluster M] [--auto] [--sets 1,2]
-                 [--window N] [--serial] [--retry-locked N] [--decision-retry D]
-                 [--default-consistency LEVEL] [--verbose]
+  shardbank run  --tests FILE [--clusters K] [--per-cluster M] [--auto] [--summary]
+                 [--sets 1,2] [--window N] [--serial] [--retry-locked N]
+                 [--decision-retry D] [--default-consistency LEVEL] [--verbose]
 `)
 }
 
@@ -120,6 +120,8 @@ func runDriver(args []string) error {
 	perCluster := fs.Int("per-cluster", 3, "nodes per cluster")
 	items := fs.Int("items", 9000, "number of data items")
 	auto := fs.Bool("auto", false, "run every selected set without prompting")
+	summary := fs.Bool("summary", false,
+		"with --auto, report each set as its results, PrintDB and the invariant line only")
 	setList := fs.String("sets", "", "comma separated list of set numbers to run")
 	window := fs.Int("window", 16, "maximum transactions in flight at the client")
 	serial := fs.Bool("serial", false, "closed-loop client: one transaction at a time")
@@ -206,7 +208,8 @@ func runDriver(args []string) error {
 	}()
 
 	d := driver.New(driver.Options{Client: cl, Out: os.Stdout, Window: *window,
-		Serial: *serial, Verbose: *verbose, Consistency: *consistency})
+		Serial: *serial, Verbose: *verbose, Consistency: *consistency,
+		Summary: *summary})
 	if err := d.WaitReady(15 * time.Second); err != nil {
 		return err
 	}

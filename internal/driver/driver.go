@@ -27,6 +27,11 @@ type Options struct {
 	Serial  bool // closed-loop client: one transaction at a time
 	Verbose bool
 
+	// Summary shortens the report --auto prints after each set to the
+	// results, PrintDB and the invariant line.  It has no effect on any other
+	// way of running a set.
+	Summary bool
+
 	// Consistency is the level given to a command whose CSV row names none.
 	// Empty means msg.Unspecified -- the specification's own behaviour, which
 	// is what every supplied test file gets.
@@ -43,6 +48,7 @@ type Driver struct {
 	cfg   msg.Config
 	epoch int64   // incremented by every flush and handed to all endpoints
 	sec   section // the sections a finished set reports
+	auto  section // the sections --auto asks for: secAuto, or secSummary
 
 	// last is whatever ran last, a benchmark included, and is what
 	// Performance reports; lastSet is the last completed test set, which the
@@ -81,9 +87,13 @@ func New(o Options) *Driver {
 	if o.Serial {
 		w = 1
 	}
+	auto := secAuto
+	if o.Summary {
+		auto = secSummary
+	}
 	return &Driver{cl: o.Client, out: o.Out, win: w, vb: o.Verbose,
 		lvl: msg.NormLevel(o.Consistency), cfg: o.Client.Config(),
-		sec: secResults}
+		sec: secResults, auto: auto}
 }
 
 // levelOf reports the consistency level a command runs at: the one the CSV row
@@ -315,8 +325,14 @@ const (
 )
 
 // secAuto is the whole report: what --auto prints after every set, and what
-// the prompt's printall reprints for the set that ran last.
-const secAuto = secResults | secDB | secView | secPerf | secInvariant
+// the prompt's printall reprints for the set that ran last.  secSummary is
+// what --auto --summary keeps of it -- what the set did to the data and
+// whether the money still adds up, and nothing about how the protocol got
+// there.
+const (
+	secAuto    = secResults | secDB | secView | secPerf | secInvariant
+	secSummary = secResults | secDB | secInvariant
+)
 
 // report prints the report of a finished set, restricted to the sections sec
 // asks for.  Everything that prints a set -- --auto, the prompt's next, the

@@ -48,6 +48,9 @@ type InProcOptions struct {
 	// Consistency is the default level for commands that name none.  Empty
 	// means msg.Unspecified: the behaviour the specification asks for.
 	Consistency string
+
+	// Summary is the driver's --summary: a shorter report in auto mode.
+	Summary bool
 }
 
 // NewInProc builds and starts a deployment.  Close must be called by the
@@ -100,7 +103,8 @@ func NewInProc(o InProcOptions) (*InProc, error) {
 	p.Client = cl
 	p.trs = append(p.trs, tr)
 	p.Driver = New(Options{Client: cl, Out: o.Out, Window: o.Window,
-		Serial: o.Serial, Verbose: o.Verbose, Consistency: o.Consistency})
+		Serial: o.Serial, Verbose: o.Verbose, Consistency: o.Consistency,
+		Summary: o.Summary})
 	return p, nil
 }
 
