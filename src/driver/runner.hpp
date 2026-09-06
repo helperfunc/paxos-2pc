@@ -26,6 +26,12 @@ struct Options {
     bool verbose = false;
     std::ostream* out = nullptr;
 
+    // checkpoint_period is what the replicas were started with. The driver only
+    // needs to know whether it is positive: checkpointing is an optional
+    // feature, so --auto dumps PrintCheckpoints only when it has been switched
+    // on. The printcheckpoints command is available either way.
+    int checkpoint_period = 0;
+
     Millis client_timeout{1000};
     int max_sends = 5;
     Millis settle_after_live{300};
@@ -49,6 +55,7 @@ public:
     void print_status(int seq);
     void print_status_all();
     void print_view();
+    void print_checkpoints();
     void print_state();
 
     // final_report closes the run: any late outcome that arrived after the last

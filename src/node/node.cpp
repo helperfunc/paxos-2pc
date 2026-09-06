@@ -38,6 +38,8 @@ void CtrlReply::encode(Writer& w) const {
     w.str(seq_status);
     w.count(views.size());
     for (const auto& v : views) v.encode(w);
+    w.count(checkpoints.size());
+    for (const auto& c : checkpoints) c.encode(w);
 }
 
 CtrlReply CtrlReply::decode(Reader& r) {
@@ -55,6 +57,10 @@ CtrlReply CtrlReply::decode(Reader& r) {
     rep.seq_status = r.str();
     n = r.count();
     for (std::size_t i = 0; i < n && r.ok(); ++i) rep.views.push_back(msg::ViewRecord::decode(r));
+    n = r.count();
+    for (std::size_t i = 0; i < n && r.ok(); ++i) {
+        rep.checkpoints.push_back(msg::CheckpointRecord::decode(r));
+    }
     return rep;
 }
 
@@ -129,6 +135,10 @@ std::vector<msg::ViewRecord> Node::views() {
     return loop_.call([this] { return replica_.views(); });
 }
 
+std::vector<msg::CheckpointRecord> Node::checkpoints() {
+    return loop_.call([this] { return replica_.checkpoints(); });
+}
+
 CtrlReply Node::handle_ctrl(const CtrlRequest& req) {
     CtrlReply rep;
     switch (req.op) {
@@ -139,6 +149,7 @@ CtrlReply Node::handle_ctrl(const CtrlRequest& req) {
         case CtrlOp::Log: rep.lines = log_lines(); break;
         case CtrlOp::SeqStatus: rep.seq_status = seq_status(req.seq); break;
         case CtrlOp::Views: rep.views = views(); break;
+        case CtrlOp::Checkpoints: rep.checkpoints = checkpoints(); break;
         case CtrlOp::Shutdown: break;  // handled by the caller, which owns the process
     }
     return rep;

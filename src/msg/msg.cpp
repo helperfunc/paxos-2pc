@@ -120,8 +120,52 @@ std::string kind_name(Kind k) {
         case Kind::Reply: return "REPLY";
         case Kind::Sync: return "SYNC";
         case Kind::SyncResp: return "SYNC-RESP";
+        case Kind::Checkpoint: return "CHECKPOINT";
+        case Kind::StateReq: return "STATE-REQUEST";
+        case Kind::StateResp: return "STATE-RESPONSE";
     }
     return "KIND?";
+}
+
+std::string short_digest(const std::string& d) {
+    if (d.size() <= 12) return d;
+    return d.substr(0, 12) + "...";
+}
+
+std::string CheckpointRecord::str() const {
+    return std::format("n={:<4} d={} ({}, set {})", seq, short_digest(digest), how, set);
+}
+
+void CheckpointRecord::encode(Writer& w) const {
+    w.i32(seq);
+    w.str(digest);
+    w.i32(set);
+    w.str(how);
+}
+
+CheckpointRecord CheckpointRecord::decode(Reader& r) {
+    CheckpointRecord c;
+    c.seq = r.i32();
+    c.digest = r.str();
+    c.set = r.i32();
+    c.how = r.str();
+    return c;
+}
+
+void ReplyRecord::encode(Writer& w) const {
+    w.str(client);
+    w.i64(ts);
+    w.str(result);
+    ballot.encode(w);
+}
+
+ReplyRecord ReplyRecord::decode(Reader& r) {
+    ReplyRecord rec;
+    rec.client = r.str();
+    rec.ts = r.i64();
+    rec.result = r.str();
+    rec.ballot = Ballot::decode(r);
+    return rec;
 }
 
 std::string Envelope::str() const {
@@ -142,6 +186,11 @@ std::string Envelope::str() const {
             return std::format("<REPLY {} ts={} {} {}>", ballot.str(), ts, client, result);
         case Kind::Sync: return std::format("<SYNC from={} fromSeq={}>", from, from_seq);
         case Kind::SyncResp: return std::format("<SYNC-RESP from={} n={}>", from, entries.size());
+        case Kind::Checkpoint:
+            return std::format("<CHECKPOINT {} {} from={}>", seq, short_digest(digest), from);
+        case Kind::StateReq: return std::format("<STATE-REQUEST {} from={}>", seq, from);
+        case Kind::StateResp:
+            return std::format("<STATE-RESPONSE {} {} from={}>", seq, short_digest(digest), from);
     }
     return "<?>";
 }
@@ -159,12 +208,21 @@ void Envelope::encode(Writer& w) const {
     w.str(client);
     high.encode(w);
     w.i32(from_seq);
+    w.str(digest);
+    w.i32(chk_seq);
+    w.count(balances.size());
+    for (const auto& [k, v] : balances) {
+        w.str(k);
+        w.i32(v);
+    }
+    w.count(replies.size());
+    for (const auto& rec : replies) rec.encode(w);
 }
 
 Envelope Envelope::decode(Reader& r) {
     Envelope e;
     const std::uint8_t k = r.u8();
-    if (k > static_cast<std::uint8_t>(Kind::SyncResp)) {
+    if (k > static_cast<std::uint8_t>(Kind::StateResp)) {
         r.fail();
         return e;
     }
@@ -182,6 +240,18 @@ Envelope Envelope::decode(Reader& r) {
     e.client = r.str();
     e.high = Ballot::decode(r);
     e.from_seq = r.i32();
+    e.digest = r.str();
+    e.chk_seq = r.i32();
+    std::size_t m = r.count();
+    for (std::size_t i = 0; i < m && r.ok(); ++i) {
+        std::string key = r.str();
+        const int v = r.i32();
+        if (r.ok()) e.balances[key] = v;
+    }
+    m = r.count();
+    if (!r.ok()) return e;
+    e.replies.reserve(m);
+    for (std::size_t i = 0; i < m && r.ok(); ++i) e.replies.push_back(ReplyRecord::decode(r));
     return e;
 }
 
@@ -191,6 +261,7 @@ void ViewRecord::encode(Writer& w) const {
     w.count(entries.size());
     for (const auto& e : entries) e.encode(w);
     w.str(origin);
+    w.i32(chk_seq);
 }
 
 ViewRecord ViewRecord::decode(Reader& r) {
@@ -202,6 +273,7 @@ ViewRecord ViewRecord::decode(Reader& r) {
     v.entries.reserve(n);
     for (std::size_t i = 0; i < n && r.ok(); ++i) v.entries.push_back(LogEntry::decode(r));
     v.origin = r.str();
+    v.chk_seq = r.i32();
     return v;
 }
 
@@ -239,6 +311,7 @@ void NodeStatus::encode(Writer& w) const {
     w.i32(last_exec);
     w.i32(max_seq);
     w.i32(pending);
+    w.i32(checkpoint);
     w.count(balances.size());
     for (const auto& [k, v] : balances) {
         w.str(k);
@@ -257,6 +330,7 @@ NodeStatus NodeStatus::decode(Reader& r) {
     s.last_exec = r.i32();
     s.max_seq = r.i32();
     s.pending = r.i32();
+    s.checkpoint = r.i32();
     const std::size_t n = r.count();
     for (std::size_t i = 0; i < n && r.ok(); ++i) {
         std::string k = r.str();

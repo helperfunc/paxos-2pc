@@ -29,6 +29,9 @@ public:
     virtual std::optional<std::vector<msg::LogLine>> log_lines(const std::string& id) = 0;
     virtual std::optional<std::string> seq_status(const std::string& id, int seq) = 0;
     virtual std::optional<std::vector<msg::ViewRecord>> views(const std::string& id) = 0;
+    // checkpoints returns the checkpoints a replica has recorded.
+    virtual std::optional<std::vector<msg::CheckpointRecord>> checkpoints(
+        const std::string& id) = 0;
     // send delivers a client message to a replica.
     virtual void send(const std::string& id, const msg::Envelope& e) = 0;
     // set_inbox installs the destination for REPLY/NACK messages. The cluster is

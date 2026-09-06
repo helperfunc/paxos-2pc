@@ -29,6 +29,7 @@ constexpr const char* kHelpText =
     "  printstatus <s>   print the status of sequence number s at every node\n"
     "  printstatus all   print the status of every sequence number\n"
     "  printview         print the new-view messages exchanged (PrintView)\n"
+    "  printcheckpoints  print the checkpoints every node holds (PrintCheckpoints)\n"
     "  state             print a compact per-node status table\n"
     "  help              show this help\n"
     "  quit              stop the run and shut the nodes down";
@@ -253,6 +254,7 @@ void Runner::report_set(const testcase::Set& /*s*/, double elapsed_seconds) {
     }
     if (opts_.automatic) {
         print_db();
+        if (opts_.checkpoint_period > 0) print_checkpoints();
         print_view();
         print_status_all();
         for (const auto& id : cluster_->nodes()) print_log(id);
@@ -322,7 +324,15 @@ void Runner::print_log(const std::string& id) {
     const msg::NodeStatus s = st.value_or(msg::NodeStatus{});
     emit(std::format("\n-- PrintLog {} -- (live={} leader={} view={} lastExec={} pending={})\n", id,
                      s.live, s.is_leader, s.ballot.str(), s.last_exec, s.pending));
+    if (s.checkpoint > 0) {
+        emit(std::format("  checkpointed through {} (every entry at or below it is discarded)\n",
+                         s.checkpoint));
+    }
     if (lines->empty()) {
+        if (s.checkpoint > 0) {
+            emit("  (nothing above the checkpoint)\n");
+            return;
+        }
         emit("  (empty)\n");
         return;
     }
@@ -398,9 +408,34 @@ void Runner::print_view() {
     emit(std::format("  total new-view messages since startup: {}\n", all.size()));
 }
 
+// print_checkpoints lists the checkpoints every replica holds. Only the last
+// one of each is protocol state - the spec has a node discard every earlier
+// checkpoint once a new one is installed - but the whole history is kept so that
+// a run can be followed.
+void Runner::print_checkpoints() {
+    emit("\n-- PrintCheckpoints --\n");
+    for (const auto& id : cluster_->nodes()) {
+        auto cps = cluster_->checkpoints(id);
+        if (!cps) {
+            emit(std::format("  {}: error: control call failed\n", id));
+            continue;
+        }
+        if (cps->empty()) {
+            emit(std::format("  {}: no checkpoint yet\n", id));
+            continue;
+        }
+        emit(std::format("  {}: in force {}\n", id, cps->back().str()));
+        for (std::size_t i = cps->size() - 1; i-- > 0;) {
+            emit(std::format("      discarded {}\n", (*cps)[i].str()));
+        }
+    }
+}
+
 void Runner::print_view_record(const msg::ViewRecord& v) {
-    emit(std::format("  <NEW-VIEW, {}, AcceptLog> (set {}, {} entries)\n", v.ballot.str(), v.set,
-                     v.entries.size()));
+    const std::string above =
+        v.chk_seq > 0 ? std::format(", above checkpoint {}", v.chk_seq) : std::string{};
+    emit(std::format("  <NEW-VIEW, {}, AcceptLog> (set {}, {} entries{})\n", v.ballot.str(),
+                     v.set, v.entries.size(), above));
     for (const auto& e : v.entries) emit(std::format("      {}\n", e.str()));
 }
 
@@ -482,6 +517,8 @@ void Runner::repl(std::istream& in, const std::vector<testcase::Set>& sets) {
             }
         } else if (cmd == "printview" || cmd == "view") {
             print_view();
+        } else if (cmd == "printcheckpoints" || cmd == "checkpoints" || cmd == "cp") {
+            print_checkpoints();
         } else if (cmd == "state") {
             print_state();
         } else if (cmd == "help" || cmd == "?" || cmd == "h") {

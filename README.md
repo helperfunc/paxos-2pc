@@ -8,10 +8,10 @@ This is a **port of a verified Go implementation** of the same project (the
 sibling directory `../../project1`), not a redesign: the same protocol
 decisions, the same tuned timer values, the same CSV handling, the same Print
 functions and the same measured results. Where the C++ version deliberately
-differs — always in structure, never in protocol — it is listed in §8.
+differs — always in structure, never in protocol — it is listed in §9.
 
 The standard library plus the OS API only. The one third-party component is
-doctest, used for the tests (§9).
+doctest, used for the tests (§11).
 
 ---
 
@@ -54,6 +54,9 @@ projects. It is linked `-static`, so it runs without the MinGW runtime DLLs.
 # only some sets
 .\build\paxosbank_cpp.exe run --tests tests\testcases.csv --auto --sets 1,2,3
 
+# checkpointing is off unless a period is given (§8)
+.\build\paxosbank_cpp.exe run --tests tests\testcases.csv --auto --checkpoint-period 3
+
 # full protocol trace (every message, on the replicas' stderr)
 .\build\paxosbank_cpp.exe run --tests tests\testcases.csv --auto --verbose
 ```
@@ -71,6 +74,7 @@ printlog <node>   print a node's log, e.g. "printlog n1"     (PrintLog)
 printstatus <s>   status of sequence number s at every node  (PrintStatus)
 printstatus all   status of every sequence number
 printview         the new-view messages exchanged            (PrintView)
+printcheckpoints  the checkpoints every node holds          (PrintCheckpoints)
 state             compact per-node status table
 help              show the command list
 quit              stop the run and shut the nodes down
@@ -104,6 +108,7 @@ ever appears.
 | | `--peers` | — | comma separated `id=host:port` for every replica |
 | | `--client` | `127.0.0.1:9300` | address of the client process |
 | | `--verbose` | off | log every protocol message |
+| | `--checkpoint-period` | 0 (off) | executed requests between checkpoints |
 | `run` | `--tests` | `tests/testcases.csv` | CSV test input file |
 | | `--auto` | off | run every selected set without prompting |
 | | `--sets` | all | comma separated set numbers to run |
@@ -112,6 +117,7 @@ ever appears.
 | | `--client-port` | 9300 | TCP port the clients listen on |
 | | `--client-timeout` | 1000 (ms) | client timer duration |
 | | `--client-sends` | 5 | transmissions before a client gives up |
+| | `--checkpoint-period` | 0 (off) | executed requests between checkpoints (§8) |
 
 ### Tests
 
@@ -123,15 +129,16 @@ ctest --test-dir build --output-on-failure
 One CTest entry per doctest suite. Measured on the development machine:
 
 ```
-1/8 codec ..........  0.04 s
-2/8 testcase .......  0.04 s
-3/8 replica ........  0.04 s
-4/8 client .........  0.37 s
-5/8 integration .... 20.60 s
-6/8 abandoned ...... 10.70 s
-7/8 baseline ....... 18.63 s
-8/8 smoke ..........  6.99 s
-100% tests passed out of 8
+1/9 codec ..........  0.05 s
+2/9 testcase .......  0.05 s
+3/9 replica ........  0.05 s
+4/9 client .........  0.41 s
+5/9 integration .... 20.31 s
+6/9 abandoned ...... 10.77 s
+7/9 checkpoint ..... 17.77 s
+8/9 baseline ....... 18.59 s
+9/9 smoke ..........  3.69 s
+100% tests passed out of 9
 ```
 
 A Release build with `-Wall -Wextra -Wpedantic -Wshadow -Wconversion` on all
@@ -253,8 +260,8 @@ populated.
 |---|---|---|
 | `REQUEST` | from, req{client, ts, txn} | client request `<REQUEST, t, τ, c>`; also used when a backup relays to the leader |
 | `PREPARE` | from, ballot | `<PREPARE, b>` |
-| `ACK` | from, ballot, entries | promise `<ACK, b, AcceptLog>`; entries are `(AcceptNum, AcceptSeq, AcceptVal)` triples |
-| `NEW-VIEW` | from, ballot, entries | `<NEW-VIEW, b, AcceptLog>`, one entry per sequence number 1..max |
+| `ACK` | from, ballot, entries, chk_seq | promise `<ACK, b, AcceptLog>`; entries are `(AcceptNum, AcceptSeq, AcceptVal)` triples, and `chk_seq` is the sender's latest checkpoint (§8.4) |
+| `NEW-VIEW` | from, ballot, entries, chk_seq | `<NEW-VIEW, b, AcceptLog>`, one entry per sequence number above `chk_seq` |
 | `ACCEPT` | from, ballot, seq, req | `<ACCEPT, b, s, m>` |
 | `ACCEPTED` | from, ballot, seq, req | `<ACCEPTED, b, s, m, n>` |
 | `COMMIT` | from, ballot, seq, req | `<COMMIT, b, s, m>` |
@@ -262,9 +269,13 @@ populated.
 | `NACK` | from, ballot, high | rejection carrying the higher ballot the sender has promised. Also sent to a *client* (populating `client` instead of `ballot`) by a backup the client addressed directly: `high` is that backup's current view, so the message reads "I am not the leader; the leader of view `high` is". See §5.11 |
 | `SYNC` | from, from_seq | catch-up request: "send me committed instances from from_seq" |
 | `SYNC-RESP` | from, ballot, entries | the committed instances the peer has, plus its current view |
+| `CHECKPOINT` | from, seq, digest | `<CHECKPOINT, n, d>`: the state up to `n` hashes to `d` (§8.1) |
+| `STATE-REQUEST` | from, seq | "send me your state; I am behind sequence number `n`" (§8.3) |
+| `STATE-RESPONSE` | from, ballot, seq, digest, balances, replies | the whole datastore and last-reply table as of the sender's execution point |
 
 `NACK` and `SYNC`/`SYNC-RESP` are additions to the spec's message set; the
-reasons are in §5.3 and §5.5.
+reasons are in §5.3 and §5.5. The three checkpointing messages are the spec's
+first bonus part and are never sent unless it is switched on (§8).
 
 ---
 
@@ -521,9 +532,17 @@ releases them so that the two commit in the opposite order to their timestamps.
   their count, followed by the earlier ones and the total since startup. The
   startup election counts as a new-view (with an empty AcceptLog).
 
+* **`PrintCheckpoints`** — what each replica holds: the checkpoint in force
+  (sequence number, abbreviated digest, the set it was taken in, and whether the
+  replica made, verified, adopted or state-transferred it) and the earlier ones
+  it has since discarded. See §8.
+
 After each set, `--auto` dumps PrintDB, PrintView, PrintStatus-all and PrintLog
 for all five nodes, in that order, preceded by the per-transaction results with
-latency and send count and by the reply-count/throughput line.
+latency and send count and by the reply-count/throughput line, and followed by
+the late outcomes if there are any (§5.12). `PrintCheckpoints` joins that dump,
+after PrintDB, only when `--checkpoint-period` was given; the command itself is
+always available at the prompt.
 
 ---
 
@@ -584,7 +603,164 @@ and the run time is dominated by timeouts, not by execution speed.
 
 ---
 
-## 8. Where the C++ version deliberately differs from the Go version
+---
+
+## 8. Checkpointing (spec bonus 1)
+
+Without checkpointing a promise carries a replica's whole accepted log and a
+new-view carries one entry per sequence number from 1, so both grow with the
+number of instances, and a replica that falls behind has to be handed every
+instance it missed. The spec's first bonus part fixes both, and it is
+implemented here.
+
+### 8.1 Taking a checkpoint
+
+Checkpointing is an optional feature, so it is **off unless it is asked for**:
+`--checkpoint-period` defaults to 0, and zero or less disables it altogether
+(§8.6). Given a positive period, after every `--checkpoint-period` executed
+requests (the spec's number is 100; the tests use 2 and 3) the **leader** takes
+the sequence number `n` of the last request whose execution is reflected in its
+state, hashes that state into a digest `d`, and sends `<CHECKPOINT, n, d>` to
+every replica. Precisely: the leader checkpoints as soon as its execution point
+has advanced a whole period past its last checkpoint, which is the same thing as
+"after every 100 committed requests" except that it also copes with several
+instances becoming executable at once.
+
+The digest is the SHA-256 of a canonical encoding of the *whole* replicated
+state, not just the balances:
+
+```
+bal <key>=<amount>            one line per datastore key, in key order
+rep <client>=<ts>:<result>    one line per client in the last-reply table
+```
+
+Both halves matter. The datastore is the state the spec names, and the
+per-client last-reply table is what makes execution exactly-once (§5.6): two
+replicas whose reply tables disagree would answer a retransmitted request
+differently, so a checkpoint that did not cover it would certify a state that is
+not really the same. Both maps are `std::map`, so iterating them already
+produces the sorted order the encoding needs.
+
+SHA-256 is written out in `src/common/sha256.cpp` (about a hundred lines of
+FIPS 180-4 arithmetic) rather than pulled in as a dependency: the only thing the
+project hashes is this state, and the digest only has to be identical on every
+replica. It is checked against the published test vectors in the test suite. It
+is not a security boundary — the digests are compared between cooperating
+replicas to detect divergence, not to resist an adversary — so no constant-time
+property is claimed.
+
+### 8.2 Receiving one
+
+A replica that receives `<CHECKPOINT, n, d>` does one of three things.
+
+| its execution point | what it does |
+|---|---|
+| exactly `n` | recomputes its own digest and compares. Equal: install the checkpoint (`verified`). Different: log the mismatch and ask for a state transfer, because one of the two states is wrong and the leader's is the one the quorum agreed on |
+| beyond `n` | installs the checkpoint without verifying (`adopted`): the state as it was at `n` cannot be recomputed any more, and every instance the checkpoint covers is executed here as well |
+| before `n` | it fell behind, or was disconnected: it fetches the state instead of the log (§8.3) |
+
+Because the leader sends the `COMMIT` for an instance before the `CHECKPOINT`
+that covers it, and the transport delivers in order, the ordinary case is the
+first one: every connected backup verifies the digest against a state it
+computed itself.
+
+**Installing** a checkpoint at `n` is what makes it worth having: the replica
+discards every log entry at or below `n`, with the accepted/committed/executed
+bookkeeping that goes with it, trims the recorded new-view messages and the
+promise material it is holding to the entries above `n`, and drops the
+checkpoint it held before. Nothing at or below `n` can be resurrected
+afterwards: `ACCEPT`, `COMMIT`, `SYNC-RESP` and new-view entries for those
+sequence numbers are ignored, since the state already contains them. What
+survives is a compact record — sequence number, digest, the set it was taken in
+and how it was obtained — so that `PrintLog` can still say
+`checkpointed through n`, `PrintStatus` can still report those sequence numbers
+as executed, and `PrintCheckpoints` can show the history.
+
+### 8.3 State transfer
+
+A replica that is behind a checkpoint sends `<STATE-REQUEST, n>` to whoever told
+it about the checkpoint, and re-broadcasts it on its catch-up tick until it is
+answered, so that a state transfer still completes if that node dies. Any
+replica whose execution point is at least `n` answers with
+`<STATE-RESPONSE, seq, d, balances, replies>` carrying its *whole* state — every
+datastore key and the last-reply table — as of its own execution point. The
+requester installs it, sets its execution point to `seq`, drops anything it was
+waiting on that the transferred reply table already answers, records the
+checkpoint, and carries on from `seq + 1`. Sending the state rather than only the
+digest is what the spec suggests for a system this size.
+
+The catch-up path of §5.5 feeds into this: a replica that asks for committed
+instances from a sequence number a checkpoint has covered is answered with the
+checkpoint instead of a `SYNC-RESP`, because those instances no longer exist
+anywhere. That is the "passively wait for a checkpoint message" alternative the
+spec mentions, reached from the active-pull mechanism that was already there.
+
+### 8.4 Elections above the checkpoint
+
+A promise now carries the sender's latest checkpoint sequence number next to its
+`AcceptLog` — which, having been trimmed, holds nothing at or below it. A new
+leader takes the **highest** checkpoint in its promise quorum, builds the
+new-view for the sequence numbers above that one only, and puts the same number
+in the `NEW-VIEW` message. If the leader itself is behind that checkpoint it
+fetches the state before it can execute anything; so does a backup that receives
+a new-view built above a checkpoint it does not have. This is exactly the spec's
+rule, and it is what stops a new leader from having to re-propose the whole
+history.
+
+### 8.5 What it costs, and what it does not change
+
+With checkpointing off — the default — not a single `CHECKPOINT`,
+`STATE-REQUEST` or `STATE-RESPONSE` message is sent, `PrintLog` prints no
+`checkpointed through` line, `--auto` prints no `PrintCheckpoints` section, and
+every result in §7 is produced by exactly the code paths that produced it before
+this feature existed. A promise carries the replica's whole accepted log and a
+new-view still starts at sequence number 1.
+
+Measured on the same file with
+`paxosbank_cpp run --tests tests\testcases.csv --auto --checkpoint-period 3`,
+all five replicas being real processes:
+
+| | default (off) | `--checkpoint-period 3` |
+|---|---|---|
+| checkpoints taken, per replica | 0 | 26, the last at `n=78` |
+| largest `AcceptLog` in a `NEW-VIEW` | 28 entries | 1 entry |
+| instances in `PrintLog n1` at the end | 79 | 1, plus `checkpointed through 78` |
+| final balances | `A=10 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=9` | the same |
+
+The new-views are that much smaller because the highest checkpoint in the
+promise quorum is never more than a period behind the execution point, so a new
+leader only ever has to re-propose the handful of instances above it instead of
+the whole history — which is the point of the exercise. The price is the
+checkpoint traffic itself (one broadcast per period) and a state transfer,
+rather than a log replay, for a replica that comes back after missing more than
+a period.
+
+`test/test_checkpoint.cpp` covers both halves: the replica's own rules (the
+digest, the leader's discarding, the mismatch path, the state transfer, the
+serving side, and a new-view built above the quorum's highest checkpoint) driven
+directly against a `Replica`, and the cluster's behaviour driven through the real
+driver — checkpoints agreeing across all five replicas, a disconnected replica
+catching up by state transfer rather than by log entries, a new view after a
+checkpoint starting above it, and the whole of `testcases.csv` with a period of
+3 producing the same final balances.
+
+### 8.6 Off by default, and how that is kept true
+
+An optional feature must not change what the required run prints, so the default
+run of either CSV file prints exactly the sections it printed before any of this
+was written. `--checkpoint-period 0` (the default) and any negative value turn
+checkpointing off in `run` and `node` alike; the driver passes the flag on to the
+replicas only when it was given. `--auto` prints the `PrintCheckpoints` section
+only when a period was actually asked for, while the `printcheckpoints` command
+stays available at the prompt either way, since it is a print function rather
+than a feature.
+
+That property is enforced by the baseline test described under §1: it runs both
+supplied files through the in-process driver with every optional feature left at
+its default and compares the report's shape against `tests/baseline`, accepting
+only the two sections §5.12 appends and only where they are appended.
+
+## 9. Where the C++ version deliberately differs from the Go version
 
 Nothing in the protocol differs. The differences are structural, and each is
 either required by CONVENTIONS.md or an improvement that cannot change
@@ -620,7 +796,7 @@ behaviour:
 
 ---
 
-## 9. Known limitations
+## 10. Known limitations
 
 * **Bonus parts are not implemented**, matching the Go version: there is no
   checkpointing and no SmallBank benchmark. Without checkpointing, the
@@ -644,7 +820,7 @@ behaviour:
 
 ---
 
-## 10. Third-party code and licences
+## 11. Third-party code and licences
 
 * `third_party/doctest` — **doctest 2.4.12**, MIT licence, © Viktor Kirilov.
   Used only by the test binary; the shipped `paxosbank_cpp.exe` does not link
@@ -656,7 +832,7 @@ Boost, no gRPC, no protobuf.
 
 ---
 
-## 11. Acknowledgments
+## 12. Acknowledgments
 
 This code was written with the assistance of an AI coding tool (Claude, by
 Anthropic), used for design discussion, code generation and debugging. All

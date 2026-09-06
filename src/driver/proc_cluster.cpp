@@ -49,6 +49,10 @@ std::expected<void, std::string> ProcCluster::start(ProcOptions opts) {
                                       "--peers",  peers,
                                       "--client", opts_.client_addr};
         if (opts_.verbose) args.emplace_back("--verbose");
+        if (opts_.checkpoint_period != 0) {
+            args.emplace_back("--checkpoint-period");
+            args.push_back(std::to_string(opts_.checkpoint_period));
+        }
         if (auto r = procs_.spawn(opts_.exe, args); !r) {
             close();
             return std::unexpected(std::format("start {}: {}", id, r.error()));
@@ -134,6 +138,15 @@ std::optional<std::vector<msg::ViewRecord>> ProcCluster::views(const std::string
     auto rep = call(id, req);
     if (!rep) return std::nullopt;
     return rep->views;
+}
+
+std::optional<std::vector<msg::CheckpointRecord>> ProcCluster::checkpoints(
+    const std::string& id) {
+    node::CtrlRequest req;
+    req.op = node::CtrlOp::Checkpoints;
+    auto rep = call(id, req);
+    if (!rep) return std::nullopt;
+    return rep->checkpoints;
 }
 
 void ProcCluster::send(const std::string& id, const msg::Envelope& e) {

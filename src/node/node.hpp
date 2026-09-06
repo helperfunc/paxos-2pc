@@ -41,6 +41,7 @@ public:
     [[nodiscard]] std::vector<msg::LogLine> log_lines();
     [[nodiscard]] std::string seq_status(int seq);
     [[nodiscard]] std::vector<msg::ViewRecord> views();
+    [[nodiscard]] std::vector<msg::CheckpointRecord> checkpoints();
 
     // handle_ctrl answers one encoded control request; used by the TCP server.
     CtrlReply handle_ctrl(const CtrlRequest& req);

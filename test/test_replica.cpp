@@ -78,7 +78,8 @@ TEST_CASE("a new leader fills sequence gaps with no-ops") {
         {old, 1, req("A", 1, "A", "B", 10)},
         {old, 3, req("D", 2, "D", "B", 4)},
     };
-    rig.replica.set_election(msg::Ballot{2, 3}, {{"n1", promise}, {"n2", promise}, {"n3", promise}});
+    rig.replica.set_election(msg::Ballot{2, 3},
+                             {{"n1", {promise}}, {"n2", {promise}}, {"n3", {promise}}});
     rig.replica.become_leader();
 
     const auto& views = rig.replica.recorded_views();
@@ -103,8 +104,8 @@ TEST_CASE("a new-view takes the value accepted under the highest ballot") {
     const msg::Ballot lo{1, 2};
     const msg::Ballot hi{3, 4};
     rig.replica.set_election(msg::Ballot{4, 5},
-                             {{"n1", {{lo, 1, req("A", 1, "A", "B", 1)}}},
-                              {"n2", {{hi, 1, req("C", 2, "C", "D", 7)}}},
+                             {{"n1", {{{lo, 1, req("A", 1, "A", "B", 1)}}}},
+                              {"n2", {{{hi, 1, req("C", 2, "C", "D", 7)}}}},
                               {"n5", {}}});
     rig.replica.become_leader();
     const auto got = rig.replica.recorded_views()[0].entries[0].req;

@@ -22,6 +22,7 @@ enum class CtrlOp : std::uint8_t {
     Log,
     SeqStatus,
     Views,
+    Checkpoints,
     Shutdown,
 };
 
@@ -42,6 +43,7 @@ struct CtrlReply {
     std::vector<msg::LogLine> lines;
     std::string seq_status;
     std::vector<msg::ViewRecord> views;
+    std::vector<msg::CheckpointRecord> checkpoints;
 
     void encode(Writer& w) const;
     static CtrlReply decode(Reader& r);

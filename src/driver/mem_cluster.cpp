@@ -67,6 +67,13 @@ std::optional<std::vector<msg::ViewRecord>> MemCluster::views(const std::string&
     return n->views();
 }
 
+std::optional<std::vector<msg::CheckpointRecord>> MemCluster::checkpoints(
+    const std::string& id) {
+    auto* n = get(id);
+    if (n == nullptr) return std::nullopt;
+    return n->checkpoints();
+}
+
 void MemCluster::send(const std::string& id, const msg::Envelope& e) { net_.send(id, e); }
 
 void MemCluster::close() {

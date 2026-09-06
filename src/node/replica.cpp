@@ -147,6 +147,7 @@ msg::NodeStatus Replica::status() const {
     s.last_exec = last_exec_;
     s.max_seq = max_seq_;
     s.pending = static_cast<int>(pending_.size());
+    s.checkpoint = chk_seq_;
     s.balances = balances_;
     return s;
 }
@@ -160,7 +161,11 @@ std::vector<msg::LogLine> Replica::log_lines() const {
     return out;
 }
 
+// seq_status returns the A/C/E/X label for one sequence number. A sequence
+// number a checkpoint has covered reports E: the instance itself has been
+// discarded, but its execution is reflected in the checkpointed state.
 std::string Replica::seq_status(int seq) const {
+    if (seq <= chk_seq_) return msg::kStatusExecuted;
     auto it = log_.find(seq);
     if (it == log_.end()) return msg::kStatusNone;
     return it->second.status();
@@ -183,6 +188,9 @@ void Replica::deliver(const msg::Envelope& e, TimePoint now) {
         case msg::Kind::Commit: on_commit(e); break;
         case msg::Kind::Sync: on_sync(e); break;
         case msg::Kind::SyncResp: on_sync_resp(e); break;
+        case msg::Kind::Checkpoint: on_checkpoint(e); break;
+        case msg::Kind::StateReq: on_state_req(e); break;
+        case msg::Kind::StateResp: on_state_resp(e); break;
         case msg::Kind::Reply: break;  // replicas never receive replies
     }
 }
@@ -208,6 +216,9 @@ void Replica::tick(TimePoint now) {
         last_sync_ = now;
         send_sync();
         relay_pending();
+        // Re-ask for an outstanding state transfer: the node we asked may have
+        // died, and any node that has the state can answer.
+        if (want_state_ > 0) retry_state();
     }
 }
 
@@ -352,7 +363,7 @@ void Replica::start_election() {
     is_leader_ = false;
     if (leader_ == id_) leader_.clear();
     acks_.clear();
-    acks_[id_] = accept_log();
+    acks_[id_] = AckInfo{accept_log(), chk_seq_};
     if (cfg_.verbose) vlog(std::format("PREPARE {}", b.str()));
     msg::Envelope e;
     e.kind = msg::Kind::Prepare;
@@ -409,12 +420,13 @@ void Replica::promise_to(const msg::Ballot& b, const std::string& to) {
     e.kind = msg::Kind::Ack;
     e.ballot = b;
     e.entries = accept_log();
+    e.chk_seq = chk_seq_;
     send(to, e);
 }
 
 void Replica::on_ack(const msg::Envelope& e) {
     if (!electing_ || e.ballot.cmp(elect_b_) != 0) return;
-    acks_[e.from] = e.entries;
+    acks_[e.from] = AckInfo{e.entries, e.chk_seq};
     if (acks_.size() < quorum_) return;
     if (acks_.size() == all_.size()) {
         become_leader();
@@ -437,41 +449,61 @@ void Replica::become_leader() {
     attempts_ = 0;
     stalled_ = false;
 
+    // The new view starts above the highest checkpoint in the promise quorum:
+    // everything at or below it is already reflected in the state, and no node
+    // still keeps accept entries for it (spec bonus 1).
+    int chk_high = chk_seq_;
+    std::string chk_from;
+    for (const auto& [from, a] : acks_) {
+        if (a.chk > chk_high) {
+            chk_high = a.chk;
+            chk_from = from;
+        }
+    }
     std::map<int, msg::LogEntry> best;
-    int max_s = last_exec_;
-    for (const auto& [from, entries] : acks_) {
-        for (const auto& en : entries) {
+    int max_s = std::max(last_exec_, chk_high);
+    for (const auto& [from, a] : acks_) {
+        for (const auto& en : a.entries) {
+            if (en.seq <= chk_high) continue;
             auto it = best.find(en.seq);
             if (it == best.end() || en.ballot.cmp(it->second.ballot) > 0) best[en.seq] = en;
             if (en.seq > max_s) max_s = en.seq;
         }
     }
     std::vector<msg::LogEntry> entries;
-    entries.reserve(static_cast<std::size_t>(std::max(max_s, 0)));
-    for (int s = 1; s <= max_s; ++s) {
+    entries.reserve(static_cast<std::size_t>(std::max(max_s - chk_high, 0)));
+    for (int s = chk_high + 1; s <= max_s; ++s) {
         msg::Request req;
         req.noop = true;
         auto it = best.find(s);
         if (it != best.end()) req = it->second.req;
         entries.push_back(msg::LogEntry{view_, s, req});
     }
-    views_.push_back(msg::ViewRecord{cur_set_, view_, entries, "sent"});
+    views_.push_back(msg::ViewRecord{cur_set_, view_, entries, "sent", chk_high});
     if (cfg_.verbose) {
-        vlog(std::format("NEW-VIEW {} with {} entries", view_.str(), entries.size()));
+        vlog(std::format("NEW-VIEW {} with {} entries above checkpoint {}", view_.str(),
+                         entries.size(), chk_high));
     }
     msg::Envelope nv;
     nv.kind = msg::Kind::NewView;
     nv.ballot = view_;
     nv.entries = entries;
+    nv.chk_seq = chk_high;
     broadcast(nv);
 
     for (const auto& en : entries) {
-        Instance& inst = adopt(view_, en.seq, en.req);
-        inst.votes.clear();
-        inst.votes.insert(id_);
+        if (Instance* inst = adopt_or_null(view_, en.seq, en.req)) {
+            inst->votes.clear();
+            inst->votes.insert(id_);
+        }
         note_request(en.req);
     }
     next_seq_ = max_s + 1;
+    if (chk_high > last_exec_) {
+        // We are behind the checkpoint the quorum agreed on and cannot execute
+        // up to it from our own log; fetch the state.
+        request_state(chk_high, chk_from);
+    }
     try_execute();
     propose_pending();
     last_retx_.reset();
@@ -487,10 +519,17 @@ void Replica::on_new_view(const msg::Envelope& e) {
     elect_deadline_.reset();
     attempts_ = 0;
     stalled_ = false;
-    views_.push_back(msg::ViewRecord{cur_set_, e.ballot, e.entries, "received"});
+    views_.push_back(msg::ViewRecord{cur_set_, e.ballot, e.entries, "received", e.chk_seq});
+    if (e.chk_seq > last_exec_) {
+        // The new view starts above a checkpoint we do not have: the spec's "it
+        // may be missing some request message or a checkpoint" case. Fetch the
+        // state from the new leader.
+        request_state(e.chk_seq, e.from);
+    }
     // Send an accepted message for every entry, even entries we had already
     // accepted in an earlier view.
     for (const auto& en : e.entries) {
+        if (en.seq <= chk_seq_) continue;  // our own checkpoint already covers it
         adopt(e.ballot, en.seq, en.req);
         note_request(en.req);
         msg::Envelope acc;
@@ -518,6 +557,7 @@ void Replica::on_accept(const msg::Envelope& e) {
         return;
     }
     adopt_view(e.ballot);
+    if (e.seq <= chk_seq_) return;  // a checkpoint already covers this sequence number
     adopt(e.ballot, e.seq, e.req);
     note_request(e.req);
     msg::Envelope acc;
@@ -602,20 +642,28 @@ void Replica::adopt_view(const msg::Ballot& b) {
 // adopt records an accepted value at seq. A committed value is never
 // overwritten.
 Instance& Replica::adopt(const msg::Ballot& b, int seq, const msg::Request& req) {
+    return *adopt_or_null(b, seq, req);
+}
+
+// adopt_or_null is adopt, except that it returns nullptr for a sequence number a
+// checkpoint has discarded: those are never resurrected.
+Instance* Replica::adopt_or_null(const msg::Ballot& b, int seq, const msg::Request& req) {
+    if (seq <= chk_seq_) return nullptr;
     Instance& inst = log_[seq];
     inst.seq = seq;
     if (seq > max_seq_) max_seq_ = seq;
-    if (inst.committed) return inst;
+    if (inst.committed) return &inst;
     if (!inst.accepted || b.cmp(inst.accept_b) >= 0) {
         if (inst.accepted && b.cmp(inst.accept_b) > 0) inst.votes.clear();
         inst.accept_b = b;
         inst.req = req;
         inst.accepted = true;
     }
-    return inst;
+    return &inst;
 }
 
 void Replica::commit_value(const msg::Ballot& b, int seq, const msg::Request& req) {
+    if (seq <= chk_seq_) return;  // discarded by a checkpoint; it is already in the state
     Instance& inst = log_[seq];
     inst.seq = seq;
     if (seq > max_seq_) max_seq_ = seq;
@@ -635,6 +683,7 @@ void Replica::try_execute() {
         if (!it->second.executed) execute(it->second);
         ++last_exec_;
     }
+    maybe_checkpoint();
     update_timer();
 }
 
@@ -739,6 +788,17 @@ void Replica::on_sync(const msg::Envelope& e) {
     int from = e.from_seq;
     if (from < 1) from = 1;
     if (from > last_exec_) return;
+    if (from <= chk_seq_) {
+        // What it is asking for has been checkpointed away. Offer it the
+        // checkpoint instead, so that it fetches the state rather than the log
+        // (spec bonus 1).
+        msg::Envelope cp;
+        cp.kind = msg::Kind::Checkpoint;
+        cp.seq = chk_seq_;
+        cp.digest = chk_digest_;
+        send(e.from, cp);
+        return;
+    }
     std::vector<msg::LogEntry> entries;
     for (int s = from; s <= last_exec_ && static_cast<int>(entries.size()) < kSyncBatch; ++s) {
         auto it = log_.find(s);
@@ -762,7 +822,7 @@ void Replica::on_sync_resp(const msg::Envelope& e) {
     try_execute();
 }
 
-void Replica::set_election(msg::Ballot b, std::map<std::string, std::vector<msg::LogEntry>> acks) {
+void Replica::set_election(msg::Ballot b, std::map<std::string, AckInfo> acks) {
     electing_ = true;
     elect_b_ = b;
     acks_ = std::move(acks);

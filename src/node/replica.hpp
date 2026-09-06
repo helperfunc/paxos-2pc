@@ -60,6 +60,13 @@ struct Config {
     Millis retransmit{200};        // leader re-sends ACCEPT/COMMIT this often
     Millis sync_every{500};        // catch-up probe interval
 
+    // checkpoint_period is how many executed requests separate two checkpoints
+    // (spec bonus 1). Checkpointing is a bonus feature and is off unless it is
+    // asked for, so the zero value - like any negative value - disables it: a
+    // replica configured that way never sends a CHECKPOINT, and so never sends
+    // or receives a state transfer either.
+    int checkpoint_period = 0;
+
     void defaults();
 };
 
@@ -97,6 +104,11 @@ public:
     [[nodiscard]] std::vector<msg::LogLine> log_lines() const;
     [[nodiscard]] std::string seq_status(int seq) const;
     [[nodiscard]] std::vector<msg::ViewRecord> views() const { return views_; }
+    // checkpoints returns the checkpoints this replica has recorded, oldest
+    // first. Only the last one is protocol state - the spec has a node discard
+    // every earlier checkpoint - but the whole list is kept, compactly, so that
+    // PrintCheckpoints can show how the run progressed.
+    [[nodiscard]] std::vector<msg::CheckpointRecord> checkpoints() const { return chk_history_; }
 
     // ---------------------------------------------- protocol steps (also tests)
     void on_request(const msg::Envelope& e);
@@ -109,6 +121,9 @@ public:
     void on_commit(const msg::Envelope& e);
     void on_sync(const msg::Envelope& e);
     void on_sync_resp(const msg::Envelope& e);
+    void on_checkpoint(const msg::Envelope& e);
+    void on_state_req(const msg::Envelope& e);
+    void on_state_resp(const msg::Envelope& e);
 
     void on_timer_expired();
     void start_election();
@@ -126,13 +141,27 @@ public:
     [[nodiscard]] const std::vector<msg::ViewRecord>& recorded_views() const { return views_; }
     [[nodiscard]] msg::Ballot promised() const { return promised_; }
     [[nodiscard]] TimePoint deadline() const { return deadline_; }
+    [[nodiscard]] int checkpoint_seq() const { return chk_seq_; }
+    [[nodiscard]] const std::string& checkpoint_digest() const { return chk_digest_; }
+    // state_digest is the SHA-256 of a canonical encoding of the replicated
+    // state; two replicas that executed the same prefix of the log produce the
+    // same digest.
+    [[nodiscard]] std::string state_digest() const;
 
     void set_now(TimePoint now) { now_ = now; }
     void set_promised(msg::Ballot b) { promised_ = b; }
     void set_view(msg::Ballot b) { view_ = b; }
     void set_leader(std::string id) { leader_ = std::move(id); }
     void set_is_leader(bool v) { is_leader_ = v; }
-    void set_election(msg::Ballot b, std::map<std::string, std::vector<msg::LogEntry>> acks);
+    // AckInfo is what one promise contributed to an election: the sender's
+    // AcceptLog - which holds nothing at or below its own checkpoint - and the
+    // sequence number of that checkpoint.
+    struct AckInfo {
+        std::vector<msg::LogEntry> entries;
+        int chk = 0;
+    };
+
+    void set_election(msg::Ballot b, std::map<std::string, AckInfo> acks);
 
 private:
     struct PendingReq {
@@ -162,10 +191,18 @@ private:
     void check_commit(Instance& inst);
     void adopt_view(const msg::Ballot& b);
     Instance& adopt(const msg::Ballot& b, int seq, const msg::Request& req);
+    Instance* adopt_or_null(const msg::Ballot& b, int seq, const msg::Request& req);
     void execute(Instance& inst);
     void retransmit();
     void send_sync();
     void maybe_sync();
+
+    // Checkpointing (checkpoint.cpp).
+    [[nodiscard]] std::vector<msg::ReplyRecord> reply_records() const;
+    void maybe_checkpoint();
+    void install_checkpoint(int seq, const std::string& digest, const std::string& how);
+    void request_state(int seq, const std::string& from);
+    void retry_state();
 
     Config cfg_;
     std::string id_;
@@ -191,7 +228,7 @@ private:
     // Election state.
     bool electing_ = false;
     msg::Ballot elect_b_;
-    std::map<std::string, std::vector<msg::LogEntry>> acks_;
+    std::map<std::string, AckInfo> acks_;
     std::optional<TimePoint> elect_deadline_;
     std::optional<TimePoint> last_prepare_;
     std::vector<msg::Envelope> buf_prepare_;
@@ -204,6 +241,15 @@ private:
 
     // Application state.
     std::map<std::string, int> balances_;
+
+    // Checkpointing (spec bonus 1). Only the latest checkpoint is protocol
+    // state; chk_history_ is a compact record of the earlier ones so that
+    // PrintCheckpoints can show how the run progressed.
+    int chk_seq_ = 0;
+    std::string chk_digest_;
+    std::vector<msg::CheckpointRecord> chk_history_;
+    int want_state_ = 0;         // a state transfer up to this sequence number is outstanding
+    bool state_repair_ = false;  // it is repairing state that failed a digest check
 
     // Timers.
     bool timer_running_ = false;

@@ -93,6 +93,9 @@ enum class Kind : std::uint8_t {
     Reply,
     Sync,
     SyncResp,
+    Checkpoint,
+    StateReq,
+    StateResp,
 };
 
 std::string kind_name(Kind k);
@@ -100,8 +103,36 @@ std::string kind_name(Kind k);
 // client_id is the transport address of the process hosting all ten clients.
 inline constexpr const char* kClientID = "client";
 
+// ReplyRecord is one entry of a replica's per-client last-reply table, as
+// carried by a state transfer.
+struct ReplyRecord {
+    std::string client;
+    std::int64_t ts = 0;
+    std::string result;
+    Ballot ballot;
+
+    bool operator==(const ReplyRecord&) const = default;
+    void encode(Writer& w) const;
+    static ReplyRecord decode(Reader& r);
+};
+
 // Envelope carries every protocol message; only the fields relevant to the
 // kind are populated.
+//
+//   REQUEST        from, req
+//   PREPARE        from, ballot
+//   ACK            from, ballot, entries (AcceptLog), chk_seq
+//   NEW-VIEW       from, ballot, entries, chk_seq
+//   ACCEPT         from, ballot, seq, req
+//   ACCEPTED       from, ballot, seq, req
+//   NACK           from, ballot, high
+//   COMMIT         from, ballot, seq, req
+//   REPLY          from, ballot, ts, client, result
+//   SYNC           from, from_seq
+//   SYNC-RESP      from, ballot, entries
+//   CHECKPOINT     from, seq, digest
+//   STATE-REQUEST  from, seq
+//   STATE-RESPONSE from, ballot, seq, digest, balances, replies
 struct Envelope {
     Kind kind = Kind::Request;
     std::string from;
@@ -114,6 +145,12 @@ struct Envelope {
     std::string client;
     Ballot high;
     int from_seq = 0;
+
+    // Checkpointing.
+    std::string digest;                  // CHECKPOINT, STATE-RESPONSE
+    int chk_seq = 0;                     // ACK, NEW-VIEW: the sender's checkpoint
+    std::map<std::string, int> balances;  // STATE-RESPONSE: the datastore
+    std::vector<ReplyRecord> replies;    // STATE-RESPONSE: the last-reply table
 
     bool operator==(const Envelope&) const = default;
     [[nodiscard]] std::string str() const;
@@ -139,6 +176,26 @@ inline constexpr const char* kStatusCommitted = "C";
 inline constexpr const char* kStatusExecuted = "E";
 inline constexpr const char* kStatusNone = "X";
 
+// CheckpointRecord is one checkpoint a replica has taken part in. how says
+// where it came from: "made" (the leader took it), "verified" (the digest
+// matched the state this replica had executed), "adopted" (this replica was
+// already past it, so the digest could not be recomputed) or "state transfer"
+// (the replica was behind and fetched the state).
+struct CheckpointRecord {
+    int seq = 0;
+    std::string digest;
+    int set = 0;
+    std::string how;
+
+    bool operator==(const CheckpointRecord&) const = default;
+    [[nodiscard]] std::string str() const;
+    void encode(Writer& w) const;
+    static CheckpointRecord decode(Reader& r);
+};
+
+// short_digest abbreviates a hex digest for printing.
+std::string short_digest(const std::string& d);
+
 // ViewRecord is one new-view message observed by a node, tagged with the test
 // set during which it was exchanged.
 struct ViewRecord {
@@ -146,6 +203,7 @@ struct ViewRecord {
     Ballot ballot;
     std::vector<LogEntry> entries;
     std::string origin;  // "sent" or "received"
+    int chk_seq = 0;     // the checkpoint the new view was built above, 0 if none
 
     bool operator==(const ViewRecord&) const = default;
     void encode(Writer& w) const;
@@ -177,6 +235,7 @@ struct NodeStatus {
     int last_exec = 0;
     int max_seq = 0;
     int pending = 0;
+    int checkpoint = 0;  // sequence number of the latest checkpoint held, 0 if none
     std::map<std::string, int> balances;
 
     bool operator==(const NodeStatus&) const = default;

@@ -18,10 +18,12 @@ add_library(paxoscore STATIC
   src/common/eventloop.cpp
   src/common/net.cpp
   src/common/proc.cpp
+  src/common/sha256.cpp
   src/msg/msg.cpp
   src/transport/mem.cpp
   src/transport/tcp.cpp
   src/node/replica.cpp
+  src/node/checkpoint.cpp
   src/node/node.cpp
   src/client/client.cpp
   src/testcase/testcase.cpp
@@ -65,6 +67,7 @@ add_executable(paxos_tests
   test/test_client.cpp
   test/test_integration.cpp
   test/test_abandoned.cpp
+  test/test_checkpoint.cpp
   test/test_baseline.cpp
   test/test_smoke.cpp
 )
@@ -81,7 +84,7 @@ target_compile_definitions(paxos_tests PRIVATE
 
 # Register the doctest cases as separate CTest entries, grouped by suite so a
 # failure names the area rather than the whole binary.
-foreach(suite codec testcase replica client integration abandoned baseline smoke)
+foreach(suite codec testcase replica client integration abandoned checkpoint baseline smoke)
   add_test(NAME ${suite} COMMAND paxos_tests --test-suite=${suite} --no-skipped-summary)
   set_tests_properties(${suite} PROPERTIES TIMEOUT 300)
 endforeach()

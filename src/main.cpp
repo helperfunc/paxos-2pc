@@ -47,7 +47,7 @@ void usage() {
                "  paxosbank_cpp node --id n1 --listen 127.0.0.1:9301 --peers n1=...,n5=... "
                "--client 127.0.0.1:9300 [--verbose]\n"
                "  paxosbank_cpp run  --tests tests/testcases.csv [--auto] [--sets 1,2,3] "
-               "[--verbose]\n");
+               "[--verbose] [--checkpoint-period N]\n");
 }
 
 // Flags is a minimal long-option parser: "--name value" for options that take
@@ -164,6 +164,8 @@ int run_node(const std::vector<std::string>& args) {
     cfg.clients = kClients;
     cfg.verbose = fs.flag("verbose");
     cfg.initial_balance = 10;
+    // Checkpointing is an optional feature: 0 (the default) or less disables it.
+    cfg.checkpoint_period = fs.number("checkpoint-period", 0);
     pb::node::Node node(cfg);
 
     std::map<std::string, std::string> send_addrs = addrs;
@@ -220,6 +222,9 @@ int run_driver(const std::vector<std::string>& args) {
     const int client_port = fs.number("client-port", kDefaultClientPort);
     const int timeout_ms = fs.number("client-timeout", 1000);
     const int max_sends = fs.number("client-sends", 5);
+    // Checkpointing is an optional feature: 0 (the default) or less disables it,
+    // and the driver passes the flag on to the replicas only when it was given.
+    const int checkpoint_period = fs.number("checkpoint-period", 0);
 
     auto sets = pb::testcase::parse_file(tests);
     if (!sets) {
@@ -256,6 +261,7 @@ int run_driver(const std::vector<std::string>& args) {
     }
     popts.client_addr = std::format("{}:{}", kDefaultHost, client_port);
     popts.verbose = verbose;
+    popts.checkpoint_period = checkpoint_period;
 
     pb::driver::ProcCluster cluster;
     if (auto r = cluster.start(popts); !r) {
@@ -275,6 +281,7 @@ int run_driver(const std::vector<std::string>& args) {
     opts.out = &std::cout;
     opts.client_timeout = pb::Millis(timeout_ms);
     opts.max_sends = max_sends;
+    opts.checkpoint_period = checkpoint_period;
 
     {
         pb::driver::Runner runner(std::move(opts));

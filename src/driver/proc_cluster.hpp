@@ -18,6 +18,9 @@ struct ProcOptions {
     std::map<std::string, std::string> node_addrs;  // node id -> "127.0.0.1:930x"
     std::string client_addr;                       // where replies are delivered
     bool verbose = false;
+    // checkpoint_period, when non-zero, is passed to every replica as
+    // --checkpoint-period.
+    int checkpoint_period = 0;
 };
 
 // ProcCluster runs each replica as its own OS process, which is how the system
@@ -38,6 +41,7 @@ public:
     std::optional<std::vector<msg::LogLine>> log_lines(const std::string& id) override;
     std::optional<std::string> seq_status(const std::string& id, int seq) override;
     std::optional<std::vector<msg::ViewRecord>> views(const std::string& id) override;
+    std::optional<std::vector<msg::CheckpointRecord>> checkpoints(const std::string& id) override;
     void send(const std::string& id, const msg::Envelope& e) override;
     void set_inbox(std::shared_ptr<Inbox> in) override { inbox_->set(std::move(in)); }
     void close() override;
