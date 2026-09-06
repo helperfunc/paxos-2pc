@@ -6,6 +6,8 @@
 #include <fstream>
 #include <sstream>
 
+#include "msg/msg.hpp"
+
 namespace testcase {
 namespace {
 
@@ -75,12 +77,13 @@ std::vector<std::string> parse_live(const std::string& field)
 
 std::string Cmd::text() const
 {
+    const std::string suffix = level.empty() ? "" : ", " + level;
     switch (op) {
     case Op::Transfer:
         return "(" + std::to_string(sender) + ", " + std::to_string(receiver) + ", "
-               + std::to_string(amount) + ")";
+               + std::to_string(amount) + suffix + ")";
     case Op::Read:
-        return "(" + std::to_string(sender) + ")";
+        return "(" + std::to_string(sender) + suffix + ")";
     case Op::Fail:
         return "F(" + node + ")";
     case Op::Recover:
@@ -196,16 +199,6 @@ std::expected<Cmd, std::string> parse_cmd(const std::string& s)
         }
         return c;
     }
-    // The alternate read-only spelling: a bare negative item id.
-    if (raw.front() == '-') {
-        std::int64_t v = 0;
-        if (!parse_int(raw.substr(1), v)) {
-            return std::unexpected("bad read command \"" + raw + "\"");
-        }
-        c.op = Op::Read;
-        c.sender = static_cast<int>(v);
-        return c;
-    }
     std::string body = raw;
     if (!body.empty() && body.front() == '(') {
         body.erase(body.begin());
@@ -213,11 +206,41 @@ std::expected<Cmd, std::string> parse_cmd(const std::string& s)
     if (!body.empty() && body.back() == ')') {
         body.pop_back();
     }
+    std::vector<std::string> fields;
+    {
+        std::stringstream ss(body);
+        std::string part;
+        while (std::getline(ss, part, ',')) {
+            fields.push_back(trim(part));
+        }
+    }
+    // A trailing non-numeric field names the consistency level.  Taking it off
+    // before the numbers are parsed keeps the error message for a genuinely
+    // malformed number intact.
+    if (fields.size() > 1) {
+        const std::string last = lower(fields.back());
+        std::int64_t ignored = 0;
+        if (!last.empty() && !parse_int(last, ignored)) {
+            if (!msg::is_level(last)) {
+                return std::unexpected("unknown consistency level \"" + last + "\" in \"" + raw + "\"");
+            }
+            c.level = last;
+            fields.pop_back();
+        }
+    }
+    // The alternate read-only spelling: a bare negative item id, optionally
+    // with a level after it.
+    if (fields.size() == 1 && !fields.front().empty() && fields.front().front() == '-') {
+        std::int64_t v = 0;
+        if (!parse_int(fields.front().substr(1), v)) {
+            return std::unexpected("bad read command \"" + raw + "\"");
+        }
+        c.op = Op::Read;
+        c.sender = static_cast<int>(v);
+        return c;
+    }
     std::vector<std::int64_t> nums;
-    std::stringstream ss(body);
-    std::string part;
-    while (std::getline(ss, part, ',')) {
-        part = trim(part);
+    for (const auto& part : fields) {
         if (part.empty()) {
             continue;
         }

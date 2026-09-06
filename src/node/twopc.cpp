@@ -86,6 +86,10 @@ void Node::start_cross(const msg::Txn& t, int rc)
     prep.kind = msg::Kind::TPCPrepare;
     prep.txn = t;
     broadcast_cluster(rc, prep);
+    // An eventual-consistency transfer is answered here, once the coordinator's
+    // prepare entry has been accepted; the two-phase commit runs behind the
+    // reply exactly as the intra-shard consensus does.
+    reply_accepted(t);
 }
 
 // on_two_pc handles every cross-cluster message.  Cross-cluster traffic is

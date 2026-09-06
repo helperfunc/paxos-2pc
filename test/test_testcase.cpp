@@ -3,6 +3,10 @@
 #include "helpers.hpp"
 #include "testcase/testcase.hpp"
 
+#include <cstdint>
+#include <string>
+#include <vector>
+
 namespace {
 
 const char* kSample =
@@ -20,6 +24,82 @@ const char* kSample =
 
 TEST_SUITE("unit")
 {
+
+    // The syntax the specification's bonus 1 gives for the consistency level,
+    // in every shape a command can take.
+    TEST_CASE("testcase: a command may name its consistency level")
+    {
+        struct Case {
+            const char* in;
+            testcase::Op op;
+            int sender;
+            int receiver;
+            std::int64_t amount;
+            const char* level;
+        };
+        const std::vector<Case> cases{
+            {"(1, 3001, 5, linearizable)", testcase::Op::Transfer, 1, 3001, 5, "linearizable"},
+            {"(1, 3001, 5, sequential)", testcase::Op::Transfer, 1, 3001, 5, "sequential"},
+            {"(1, 3001, 5, eventual)", testcase::Op::Transfer, 1, 3001, 5, "eventual"},
+            {"(1002, linearizable)", testcase::Op::Read, 1002, 0, 0, "linearizable"},
+            {"(1002, sequential)", testcase::Op::Read, 1002, 0, 0, "sequential"},
+            {"(1002,eventual)", testcase::Op::Read, 1002, 0, 0, "eventual"},
+            {"  ( 1002 ,  EVENTUAL )  ", testcase::Op::Read, 1002, 0, 0, "eventual"},
+            {"-1002, sequential", testcase::Op::Read, 1002, 0, 0, "sequential"},
+            // No level named: the driver's default applies, so the field stays
+            // empty.
+            {"(1, 3001, 5)", testcase::Op::Transfer, 1, 3001, 5, ""},
+            {"(1002)", testcase::Op::Read, 1002, 0, 0, ""},
+            {"-1002", testcase::Op::Read, 1002, 0, 0, ""},
+        };
+        for (const auto& c : cases) {
+            CAPTURE(c.in);
+            auto got = testcase::parse_cmd(c.in);
+            REQUIRE(got.has_value());
+            CHECK(got->op == c.op);
+            CHECK(got->sender == c.sender);
+            CHECK(got->receiver == c.receiver);
+            CHECK(got->amount == c.amount);
+            CHECK(got->level == c.level);
+        }
+
+        // The rendered form round-trips, which is what the set report prints.
+        for (const char* in : {"(1, 3001, 5, eventual)", "(1002, sequential)", "(1, 3001, 5)"}) {
+            CAPTURE(in);
+            auto c = testcase::parse_cmd(in);
+            REQUIRE(c.has_value());
+            CHECK(c->text() == in);
+            auto again = testcase::parse_cmd(c->text());
+            REQUIRE(again.has_value());
+            CHECK(again->op == c->op);
+            CHECK(again->sender == c->sender);
+            CHECK(again->receiver == c->receiver);
+            CHECK(again->amount == c->amount);
+            CHECK(again->level == c->level);
+        }
+
+        CHECK_FALSE(testcase::parse_cmd("(1, 3001, 5, causal)").has_value());
+        CHECK_FALSE(testcase::parse_cmd("(1002, causal)").has_value());
+    }
+
+    // What makes the supplied test files behave exactly as they did before the
+    // levels existed: they name none, so every command in them runs at the
+    // default, which is the specification's own behaviour.
+    TEST_CASE("testcase: the supplied files name no consistency level")
+    {
+        for (const char* f : {"testcases.csv", "testcases_new.csv", "demo.csv"}) {
+            auto sets = testcase::load(test::data_file(f));
+            REQUIRE_MESSAGE(sets.has_value(), f);
+            for (const auto& s : *sets) {
+                for (const auto& c : s.cmds) {
+                    CHECK_MESSAGE(c.level.empty(),
+                                  f << " set " << s.number << ": " << c.raw << " names the level "
+                                    << c.level);
+                }
+            }
+        }
+    }
+
     TEST_CASE("testcase: every command form parses")
     {
         auto t = testcase::parse_cmd("(1001, 1002, 1)");

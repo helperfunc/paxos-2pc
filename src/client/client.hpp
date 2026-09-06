@@ -48,6 +48,11 @@ struct Result {
 
     bool committed() const { return status == msg::kStatusSuccess; }
 
+    // accepted reports whether this is an eventual-consistency write the
+    // leader acknowledged before running consensus.  Its real outcome is
+    // observed later, by a read or by the driver's end-of-set report.
+    bool accepted() const { return status == msg::kStatusAccepted; }
+
     // locked_out reports whether the transaction was refused only because one
     // of its records was locked by another in-flight transaction: the leader
     // skipped it, or a two-phase commit aborted on the participant's lock.
@@ -73,6 +78,11 @@ struct Stats {
     int total = 0;
     int replied = 0;
     int commits = 0;
+    // accepted counts eventual-consistency writes the leader acknowledged
+    // before running consensus.  throughput counts them alongside commits,
+    // because "accepted" is what the client waited for; under the other levels
+    // it is zero and the figure is unchanged.
+    int accepted = 0;
     Duration mean{};
     Duration median{};
     Duration p99{};
@@ -100,7 +110,13 @@ public:
     int cluster_of(int id) const;
     std::vector<std::string> all_nodes() const;
 
+    // next_txn builds a transaction with a fresh client timestamp, at the
+    // default (unspecified) level: the behaviour the specification asks for.
     msg::Txn next_txn(int sender, int receiver, std::int64_t amount, bool read_only);
+    // next_txn_at is next_txn with an explicit consistency level; an empty
+    // level means msg::kUnspecified.
+    msg::Txn next_txn_at(int sender, int receiver, std::int64_t amount, bool read_only,
+                         const std::string& level);
 
     // do_txn submits one transaction and blocks until a reply arrives or the
     // retry budget is exhausted.
@@ -113,6 +129,11 @@ public:
     // not answer it from the previous reply.  The reported latency covers the
     // whole sequence, from the first send to the final reply.
     Result submit(int sender, int receiver, std::int64_t amount, bool read_only);
+
+    // submit_at is submit at an explicit consistency level; an empty level
+    // means msg::kUnspecified.
+    Result submit_at(int sender, int receiver, std::int64_t amount, bool read_only,
+                     const std::string& level);
 
     void reset_stats();
     Stats snapshot(Duration wall) const;
@@ -168,6 +189,7 @@ private:
     mutable std::mutex stat_mu_;
     std::vector<Duration> latencies_;
     int commits_ = 0;
+    int accepted_ = 0;
     int total_ = 0;
     std::vector<msg::Txn> history_;
 };

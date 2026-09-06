@@ -19,6 +19,7 @@ constexpr const char* kHelp =
     "  performance                throughput and latency of the last run\n"
     "  printreshard [n]           reshard using the last n transactions (default: all)\n"
     "  bench [--n N] [--read P] [--cross P] [--skew S] [--window W] [--seed X]\n"
+    "        [--consistency linearizable|sequential|eventual]\n"
     "                             run the benchmark on a freshly flushed system\n"
     "  status                     per-node leader/ballot/lock summary\n"
     "  verify                     check the global balance invariant\n"
@@ -40,6 +41,17 @@ std::string lower(std::string s)
 {
     for (auto& c : s) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    return s;
+}
+
+std::string trim_spaces(std::string s)
+{
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) {
+        s.erase(s.begin());
+    }
+    while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) {
+        s.pop_back();
     }
     return s;
 }
@@ -92,6 +104,12 @@ std::expected<BenchParams, std::string> parse_bench(const std::vector<std::strin
             } catch (...) {
                 ok = false;
             }
+        } else if (a == "consistency" || a == "level") {
+            const std::string v = lower(trim_spaces(val));
+            if (!msg::is_level(v)) {
+                return std::unexpected(std::format("bench: unknown consistency level \"{}\"", val));
+            }
+            p.level = v;
         } else {
             return std::unexpected(std::format("bench: unknown option \"{}\"", a));
         }

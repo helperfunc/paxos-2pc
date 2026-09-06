@@ -12,6 +12,7 @@ void encode_txn(common::Writer& w, const Txn& t)
     w.boolean(t.read_only);
     w.str(t.client);
     w.i64(t.ts);
+    w.str(t.level);
 }
 
 Txn decode_txn(common::Reader& r)
@@ -24,6 +25,7 @@ Txn decode_txn(common::Reader& r)
     t.read_only = r.boolean();
     t.client = r.str();
     t.ts = r.i64();
+    t.level = r.str();
     return t;
 }
 
@@ -175,6 +177,7 @@ std::string kind_name(Kind k)
     case Kind::Sync: return "SYNC";
     case Kind::SyncRep: return "SYNC-REPLY";
     case Kind::Heartbeat: return "HEARTBEAT";
+    case Kind::HeartbeatAck: return "HEARTBEAT-ACK";
     case Kind::Request: return "REQUEST";
     case Kind::Reply: return "REPLY";
     case Kind::TPCPrepare: return "2PC-PREPARE";
@@ -311,6 +314,33 @@ void Message::encode(common::Writer& w) const
     }
     w.boolean(ok);
     w.str(outcome);
+    w.u32(static_cast<std::uint32_t>(txn_ids.size()));
+    for (const auto& id : txn_ids) {
+        w.str(id);
+    }
+    w.u32(static_cast<std::uint32_t>(statuses.size()));
+    for (const auto& st : statuses) {
+        w.str(st);
+    }
+}
+
+std::string norm_level(const std::string& s)
+{
+    if (s == kLinearizable) {
+        return kLinearizable;
+    }
+    if (s == kSequential) {
+        return kSequential;
+    }
+    if (s == kEventual) {
+        return kEventual;
+    }
+    return kUnspecified;
+}
+
+bool is_level(const std::string& s)
+{
+    return s == kLinearizable || s == kSequential || s == kEventual;
 }
 
 std::expected<Message, std::string> Message::decode(std::span<const std::byte> data)
@@ -353,6 +383,14 @@ std::expected<Message, std::string> Message::decode(std::span<const std::byte> d
     }
     m.ok = r.boolean();
     m.outcome = r.str();
+    n = r.count();
+    for (std::uint32_t i = 0; i < n && r.ok(); ++i) {
+        m.txn_ids.push_back(r.str());
+    }
+    n = r.count();
+    for (std::uint32_t i = 0; i < n && r.ok(); ++i) {
+        m.statuses.push_back(r.str());
+    }
     if (!r.ok()) {
         return std::unexpected("msg: truncated or malformed frame");
     }

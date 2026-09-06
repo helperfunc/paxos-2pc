@@ -31,6 +31,10 @@ enum class Kind : std::uint8_t {
     Sync,
     SyncRep,
     Heartbeat,
+    // HeartbeatAck is a follower's answer to a heartbeat.  It is what lets a
+    // leader prove, before it answers a linearizable read, that a majority of
+    // its cluster still recognises its ballot.
+    HeartbeatAck,
 
     // --- client protocol ---
     Request,
@@ -62,6 +66,7 @@ enum class Kind : std::uint8_t {
     AdminImport,
     AdminDelete,
     AdminSetMapping,
+    AdminOutcome, // final status of writes the client only saw "accepted" for
     AdminShutdown,
     AdminReply,
 };
@@ -100,6 +105,44 @@ enum class Phase : std::uint8_t {
 std::string phase_name(Phase p);
 bool phase_sequenced(Phase p);
 
+// The three consistency levels a client may ask for, one per transaction, and
+// the unnamed level a transaction that asks for nothing runs at.  Section 7 of
+// the README spells out what each of them promises.
+
+// kUnspecified is what a transaction that named no level gets: the behaviour
+// the project specification asks for and the only one the supplied test files
+// ever exercise.  A read is answered by the leader of the cluster out of its
+// own committed state, with no consensus round and no leadership check; a
+// write replies once it has committed and executed.  It is never spelled in a
+// test file -- leaving the field out is how a row asks for it -- and it is the
+// default of --default-consistency, so the bonus levels below cannot change
+// what a plain run prints.
+inline constexpr const char* kUnspecified = "unspecified";
+// kLinearizable is kUnspecified plus the part the specification leaves out: the
+// leader confirms that it still leads before it answers a read, and a leader
+// that cannot confirm it answers nothing at all.
+inline constexpr const char* kLinearizable = "linearizable";
+// kSequential lets any replica serve a read out of its own executed state.
+// That state is always a prefix of the one total order the cluster agrees on,
+// so the answer may be stale but never inconsistent.  Writes are as under
+// kLinearizable.
+inline constexpr const char* kSequential = "sequential";
+// kEventual is kSequential plus asynchronous writes: the leader answers
+// "accepted" as soon as it has appended the entry and broadcast ACCEPT, and
+// consensus and execution run behind the reply.
+inline constexpr const char* kEventual = "eventual";
+
+// norm_level maps a level name -- possibly empty, possibly unknown -- onto one
+// of the four.  Anything that is not one of the three opt-in levels, the empty
+// string included, is kUnspecified, which is why every test file that names no
+// level at all is processed exactly as it was before the levels existed.
+std::string norm_level(const std::string& s);
+
+// is_level reports whether s names one of the three opt-in consistency levels.
+// kUnspecified is deliberately not one of them: a command asks for it by naming
+// no level, never by spelling it.
+bool is_level(const std::string& s);
+
 // Txn is a client transaction.  Read-only transactions carry only sender.
 struct Txn {
     std::string id; // "client:<ts>", stable across the attempts of one request
@@ -109,6 +152,24 @@ struct Txn {
     bool read_only = false;
     std::string client;
     std::int64_t ts = 0;
+
+    // level is the consistency level the client asked for.  Empty means
+    // kUnspecified; always read it through norm_level.
+    std::string level;
+
+    // stale reports whether this transaction may be served by a replica that
+    // is not the leader, out of whatever it has executed so far.
+    bool stale() const
+    {
+        const std::string l = norm_level(level);
+        return read_only && (l == kSequential || l == kEventual);
+    }
+
+    // leased reports whether this read may only be answered while the leader
+    // can still prove it leads.  Only the explicit kLinearizable level asks for
+    // that; a read that named no level gets the specification's leader-local
+    // answer.
+    bool leased() const { return read_only && norm_level(level) == kLinearizable; }
 };
 
 // Key identifies a log entry.  second distinguishes the two consensus rounds
@@ -171,6 +232,11 @@ inline constexpr const char* kStatusAborted = "aborted";     // 2PC abort / lock
 inline constexpr const char* kStatusNotLeader = "notleader"; // hint only, the client retargets
 inline constexpr const char* kStatusReadOK = "read";
 inline constexpr const char* kStatusNoReply = "noreply";
+// kStatusAccepted answers an eventual-consistency write: the leader has
+// appended the entry and broadcast ACCEPT, and the transfer will go on to
+// succeed or fail behind the reply.  A later read observes the outcome, and
+// the driver reports it at the end of the set.
+inline constexpr const char* kStatusAccepted = "accepted";
 
 // A reason refines an aborted Reply: it tells the client whether the outcome
 // is permanent or only reflects a lock another in-flight transaction happened
@@ -241,6 +307,11 @@ struct Message {
     std::vector<NewViewRecord> views;
     bool ok = false;
     std::string outcome;
+
+    // AdminOutcome names transactions in txn_ids and is answered with the
+    // final status the replica recorded for each of them in statuses.
+    std::vector<std::string> txn_ids;
+    std::vector<std::string> statuses;
 
     void encode(common::Writer& w) const;
     static std::expected<Message, std::string> decode(std::span<const std::byte> data);

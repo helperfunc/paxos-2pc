@@ -7,6 +7,17 @@
 //     (sender)                     a read-only balance request
 //     -sender                      a read-only balance request (alternate form)
 //     F(ni) / R(ni)                fail or recover a node
+//
+// A transfer or a read may name the consistency level it wants as a final
+// field, as the specification's bonus 1 spells it:
+//
+//     (sender, receiver, amount, linearizable)
+//     (sender, sequential)
+//
+// Only those three may be named.  When the level is left out the driver's
+// default applies, and that default is msg::kUnspecified -- the behaviour the
+// project specification asks for -- so a file that names no level anywhere
+// runs exactly as it did before the levels existed.
 #pragma once
 
 #include <cstdint>
@@ -27,6 +38,10 @@ struct Cmd {
     std::int64_t amount = 0;
     std::string node;
     std::string raw;
+
+    // level is the consistency level the row asked for, or "" when the row
+    // named none and the driver's default applies.
+    std::string level;
 
     // text renders the command the way the input file spells it.
     std::string text() const;

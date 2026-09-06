@@ -36,7 +36,7 @@ void usage()
                "  shardbank_cpp node --id nI --listen HOST:PORT --peers n1=addr,... --client addr [options]\n"
                "  shardbank_cpp run  --tests FILE [--clusters K] [--per-cluster M] [--auto] [--sets 1,2]\n"
                "                     [--window N] [--serial] [--retry-locked N] [--decision-retry MS]\n"
-               "                     [--verbose]\n");
+               "                     [--default-consistency LEVEL] [--verbose]\n");
 }
 
 // Flags is a minimal command-line parser: "--name value", "--name=value" and
@@ -209,6 +209,14 @@ int run_driver(const std::vector<std::string>& args)
         "decision-retry",
         static_cast<int>(std::chrono::duration_cast<std::chrono::milliseconds>(node::Timers{}.decision)
                              .count()));
+    // The level a CSV row that names none runs at.  The default is the
+    // specification's own read; linearizable, sequential and eventual are the
+    // opt-in levels.
+    const std::string consistency = f.str("default-consistency", msg::kUnspecified);
+    if (consistency != msg::kUnspecified && !msg::is_level(consistency)) {
+        std::print(std::cerr, "shardbank: run: unknown consistency level \"{}\"\n", consistency);
+        return 1;
+    }
 
     auto sets = testcase::load(tests);
     if (!sets) {
@@ -310,6 +318,7 @@ int run_driver(const std::vector<std::string>& args)
     dopts.window = window;
     dopts.serial = serial;
     dopts.verbose = verbose;
+    dopts.consistency = consistency;
     driver::Driver d(dopts);
     int rc = 0;
     if (auto ok = d.wait_ready(std::chrono::seconds(15)); !ok) {

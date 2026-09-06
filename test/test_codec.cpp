@@ -61,7 +61,7 @@ TEST_SUITE("unit")
         m.seq = 9;
         m.phase = msg::Phase::Prep;
         m.second = true;
-        m.txn = msg::Txn{"client:12", 3001, 1002, 5, false, "client", 12};
+        m.txn = msg::Txn{"client:12", 3001, 1002, 5, false, "client", 12, msg::kSequential};
         m.commit_upto = 8;
         m.status = msg::kStatusAborted;
         m.reason = msg::kReasonLocked;
@@ -81,6 +81,8 @@ TEST_SUITE("unit")
         m.text = "status text";
         m.ok = true;
         m.outcome = "C";
+        m.txn_ids = {"client:12", "client:13"};
+        m.statuses = {msg::kStatusSuccess, "pending"};
 
         msg::Entry e;
         e.seq = 9;
@@ -125,6 +127,7 @@ TEST_SUITE("unit")
         CHECK(back->txn.read_only == m.txn.read_only);
         CHECK(back->txn.client == m.txn.client);
         CHECK(back->txn.ts == m.txn.ts);
+        CHECK(back->txn.level == m.txn.level);
         CHECK(back->commit_upto == m.commit_upto);
         CHECK(back->status == m.status);
         CHECK(back->reason == m.reason);
@@ -141,6 +144,8 @@ TEST_SUITE("unit")
         CHECK(back->text == m.text);
         CHECK(back->ok == m.ok);
         CHECK(back->outcome == m.outcome);
+        CHECK(back->txn_ids == m.txn_ids);
+        CHECK(back->statuses == m.statuses);
         REQUIRE(back->entries.size() == 1);
         CHECK(back->entries[0].seq == 9);
         CHECK(back->entries[0].phase == msg::Phase::Prep);

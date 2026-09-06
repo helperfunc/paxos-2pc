@@ -37,6 +37,11 @@ struct Options {
     int window = 16; // maximum number of transactions in flight
     bool serial = false;
     bool verbose = false;
+
+    // consistency is the level given to a command whose CSV row names none.
+    // Empty means msg::kUnspecified -- the specification's own behaviour,
+    // which is what every supplied test file gets.
+    std::string consistency;
 };
 
 // SetResult records what happened while a test set ran.
@@ -46,6 +51,11 @@ struct SetResult {
     std::vector<std::string> events; // one report line per F/R command, in CSV order
     client::Duration wall{};
     client::Stats stats;
+
+    // final holds, per transaction id, the outcome the leader ended up
+    // recording for an eventual-consistency write the client only saw
+    // "accepted" for.
+    std::map<std::string, std::string> final;
 };
 
 struct BenchParams {
@@ -55,6 +65,10 @@ struct BenchParams {
     double skew = 0;
     int window = 64;
     std::int64_t seed = 0;
+
+    // level is the consistency level every generated transaction runs at.
+    // Empty falls back to the driver's default.
+    std::string level;
 };
 
 class Driver {
@@ -86,6 +100,10 @@ public:
     // interactive runs the prompt loop, or every selected set in auto mode.
     void interactive(const std::vector<testcase::Set>& sets, bool auto_mode, std::istream& in);
 
+    // level_of reports the consistency level a command runs at: the one the
+    // CSV row named, or the driver's default.
+    std::string level_of(const testcase::Cmd& c) const;
+
     void set_output(std::ostream* out) { out_ = out; }
     std::ostream& out() { return *out_; }
 
@@ -95,6 +113,7 @@ private:
     std::vector<client::Result> run_segment(const std::vector<testcase::Cmd>& cmds);
     std::string apply_control(const testcase::Cmd& c);
     void report_set(const SetResult& r);
+    std::map<std::string, std::string> final_outcomes(const std::vector<client::Result>& res);
     void settle(client::Duration timeout);
     std::pair<std::int64_t, std::map<int, std::int64_t>> cluster_totals();
     void warm_leaders();
@@ -103,6 +122,7 @@ private:
     std::ostream* out_ = nullptr;
     int win_ = 16;
     bool verbose_ = false;
+    std::string lvl_; // default consistency level for rows that name none
     msg::Config cfg_;
     int epoch_ = 0;
     std::unique_ptr<SetResult> last_;

@@ -78,13 +78,20 @@ void Client::handle(const msg::Message& m)
         std::shared_ptr<Pend> p;
         {
             std::lock_guard<std::mutex> lock(mu_);
-            if (!m.leader.empty()) {
-                if (const int cl = msg::cluster_of_node(msg::node_index(m.leader), cfg_.per_cluster); cl > 0) {
-                    leaders_[cl] = m.leader;
-                }
-            } else if (!m.from.empty() && m.status != msg::kStatusNotLeader) {
-                if (const int cl = msg::cluster_of_node(msg::node_index(m.from), cfg_.per_cluster); cl > 0) {
-                    leaders_[cl] = m.from;
+            // A sequential or eventual read is answered by whichever replica
+            // was asked, so its sender says nothing about who leads.  Learning
+            // a leader from it would point every later write at a follower.
+            if (!m.txn.stale()) {
+                if (!m.leader.empty()) {
+                    if (const int cl = msg::cluster_of_node(msg::node_index(m.leader), cfg_.per_cluster);
+                        cl > 0) {
+                        leaders_[cl] = m.leader;
+                    }
+                } else if (!m.from.empty() && m.status != msg::kStatusNotLeader) {
+                    if (const int cl = msg::cluster_of_node(msg::node_index(m.from), cfg_.per_cluster);
+                        cl > 0) {
+                        leaders_[cl] = m.from;
+                    }
                 }
             }
             if (auto it = pends_.find(m.txn.id); it != pends_.end()) {
@@ -219,12 +226,19 @@ void Client::reset_stats()
         std::lock_guard<std::mutex> lock(stat_mu_);
         latencies_.clear();
         commits_ = 0;
+        accepted_ = 0;
         total_ = 0;
     }
     reset_leaders();
 }
 
 msg::Txn Client::next_txn(int sender, int receiver, std::int64_t amount, bool read_only)
+{
+    return next_txn_at(sender, receiver, amount, read_only, "");
+}
+
+msg::Txn Client::next_txn_at(int sender, int receiver, std::int64_t amount, bool read_only,
+                             const std::string& level)
 {
     const std::int64_t ts = ++seq_;
     msg::Txn t;
@@ -235,6 +249,7 @@ msg::Txn Client::next_txn(int sender, int receiver, std::int64_t amount, bool re
     t.read_only = read_only;
     t.client = kEndpoint;
     t.ts = ts;
+    t.level = msg::norm_level(level);
     return t;
 }
 
@@ -247,12 +262,18 @@ Result Client::do_txn(const msg::Txn& t)
 
 Result Client::submit(int sender, int receiver, std::int64_t amount, bool read_only)
 {
+    return submit_at(sender, receiver, amount, read_only, "");
+}
+
+Result Client::submit_at(int sender, int receiver, std::int64_t amount, bool read_only,
+                         const std::string& level)
+{
     const TimePoint start = Clock::now();
-    Result r = attempt(next_txn(sender, receiver, amount, read_only));
+    Result r = attempt(next_txn_at(sender, receiver, amount, read_only, level));
     while (r.retries < opts_.retry_locked && r.locked_out()) {
         const int tries = r.retries + 1;
         std::this_thread::sleep_for(backoff(tries));
-        r = attempt(next_txn(sender, receiver, amount, read_only));
+        r = attempt(next_txn_at(sender, receiver, amount, read_only, level));
         r.retries = tries;
     }
     r.sent = start;
@@ -275,6 +296,14 @@ Result Client::attempt(const msg::Txn& t)
         cl = cfg_.cluster_of(t.sender);
         first = msg::node_id((cl - 1) * cfg_.per_cluster + 1);
         target = leaders_.contains(cl) ? leaders_[cl] : first;
+        if (t.stale()) {
+            // A sequential or eventual read goes to any replica of the
+            // cluster, picked round robin so the load spreads and so that
+            // consecutive reads of a set genuinely visit different replicas.
+            rr_[cl]++;
+            const auto nodes = candidates(cl);
+            target = nodes[static_cast<std::size_t>(rr_[cl]) % nodes.size()];
+        }
     }
     struct Cleanup {
         Client* c;
@@ -348,7 +377,11 @@ Result Client::attempt(const msg::Txn& t)
             rr_[cl]++;
             const auto nodes = candidates(cl);
             target = nodes[static_cast<std::size_t>(rr_[cl]) % nodes.size()];
-            leaders_[cl] = target;
+            if (!t.stale()) {
+                // A stale read is meant to visit an arbitrary replica, so the
+                // one it moves on to must not be recorded as the leader.
+                leaders_[cl] = target;
+            }
         }
     }
     res.done = Clock::now();
@@ -365,6 +398,9 @@ void Client::record(const Result& r)
     }
     if (r.committed()) {
         commits_++;
+    }
+    if (r.accepted()) {
+        accepted_++;
     }
     history_.push_back(r.txn);
 }
@@ -390,6 +426,7 @@ Stats Client::snapshot(Duration wall) const
         lat = latencies_;
         s.total = total_;
         s.commits = commits_;
+        s.accepted = accepted_;
     }
     s.replied = static_cast<int>(lat.size());
     s.wall = wall;
@@ -406,7 +443,7 @@ Stats Client::snapshot(Duration wall) const
     s.p99 = lat[(lat.size() * 99) / 100];
     s.max = lat.back();
     if (wall.count() > 0) {
-        s.throughput = static_cast<double>(s.commits)
+        s.throughput = static_cast<double>(s.commits + s.accepted)
                        / std::chrono::duration_cast<std::chrono::duration<double>>(wall).count();
     }
     return s;

@@ -66,6 +66,14 @@ void Node::on_request(const msg::Message& m)
         reply(t, it->second.status, it->second.reason, it->second.balance);
         return;
     }
+    // A sequential or eventual read is answered by whichever replica the client
+    // happened to pick, out of that replica's own executed state.  It never
+    // goes to the leader, never waits for the log to drain and never waits for
+    // a lock, which is precisely what makes it cheap -- and possibly stale.
+    if (t.stale()) {
+        replica_read(t);
+        return;
+    }
     if (!is_leader_) {
         if (!leader_.empty() && leader_ != id_ && elapsed(Clock::now(), last_leader_) <= tm_.election) {
             send(leader_, m);
@@ -118,31 +126,112 @@ void Node::start_intra(const msg::Txn& t)
     e.phase = msg::Phase::Intra;
     e.txn = t;
     propose(e);
+    reply_accepted(t);
+}
+
+// reply_accepted answers an eventual-consistency write the moment its entry has
+// been appended and its ACCEPT broadcast.  Consensus and execution carry on
+// behind the reply; the real outcome lands in the reply cache, where a later
+// read -- or the driver's end-of-set report -- picks it up.  Nothing is written
+// to that cache here, so the final status still overwrites this one.
+void Node::reply_accepted(const msg::Txn& t)
+{
+    if (msg::norm_level(t.level) != msg::kEventual) {
+        return;
+    }
+    vlog(std::format("accepted {} without waiting for consensus", t.id));
+    reply(t, msg::kStatusAccepted, "", 0);
 }
 
 // --------------------------------------------------------------- read-only --
 
+// replica_read answers a sequential or eventual read from this replica's own
+// state.  Whatever it has executed is a prefix of the cluster's single total
+// order, so the answer can be behind the leader's but never disagrees with it
+// about the order things happened in.
+//
+// A locked record is read as it stands.  The lock means a prepare entry has
+// committed and executed here and its decision has not, so the value on show is
+// the prepared one -- already part of the agreed prefix, not a half-written
+// state.
+void Node::replica_read(const msg::Txn& t)
+{
+    const auto v = db_->get(t.sender);
+    const std::string st = v ? msg::kStatusReadOK : msg::kStatusNotLeader;
+    done_[t.id] = Outcome{st, "", v.value_or(0)};
+    reply(t, st, "", v.value_or(0));
+}
+
 void Node::start_read(const msg::Txn& t)
 {
-    reads_.push_back(PendingRead{t, next_seq_ - 1, Clock::now() + tm_.read_wait});
+    reads_.push_back(PendingRead{t, next_seq_ - 1, Clock::now() + tm_.read_wait, false});
     tick_reads(Clock::now());
 }
 
-// tick_reads answers read-only requests once the log has drained past every
-// transaction accepted before the read arrived and the record is unlocked, so
-// a read never observes a half-finished transfer.
+// tick_reads answers the read-only requests the leader serves itself.  Two
+// things have to be true of every one of them first:
+//
+//   - the log has drained past every transaction accepted before the read
+//     arrived, so the read cannot miss a transfer the client was already told
+//     about;
+//   - and the record is unlocked, so the read does not observe a half-finished
+//     two-phase commit.
+//
+// That is the whole of the specification's read, and it is what a request that
+// named no consistency level gets: the leader answers from its own committed
+// state, without consensus.
+//
+// A request that explicitly asks for linearizable adds the part the
+// specification leaves out, and it is not free.  A leader that has been
+// partitioned away still believes it leads, and answering out of its own
+// database would let a client read a value a newer leader has already changed.
+// So such a read is served only while the lease holds: a majority of the
+// cluster has recognised this ballot within the last *heartbeat* period,
+// through a PROMISE, an ACCEPTED or a HEARTBEAT-ACK.  One heartbeat is a safe
+// window because an election only starts after a full election timeout of
+// silence from the leader (300 ms against 60 ms), so no rival can have been
+// elected inside it.  If the window has lapsed the read sends one heartbeat
+// round of its own and waits for the answers: the quick round trip, well under
+// a millisecond on loopback.
+//
+// A leader that still cannot confirm itself by the deadline answers nothing.
+// Guessing would break the very promise the level makes, and staying silent is
+// what a partitioned leader looks like from outside anyway: the client's
+// timeout moves it on to another replica, and the reply is not cached, so the
+// leader can serve the same read the moment it recovers its majority.
 void Node::tick_reads(TimePoint now)
 {
     if (reads_.empty()) {
         return;
     }
+    bool lease = false;
+    bool lease_known = false;
+    bool probe = false;
     std::vector<PendingRead> keep;
     keep.reserve(reads_.size());
     std::vector<PendingRead> ready;
-    for (const auto& r : reads_) {
-        const bool is_ready = last_exec_ >= r.wait_seq && !locked(r.txn.sender);
-        if (!is_ready && now < r.deadline) {
+    for (auto& r : reads_) {
+        // Only an explicitly linearizable read pays for the lease check, so
+        // the lease itself is not even computed until one asks for it.
+        bool held = true;
+        if (r.txn.leased()) {
+            if (!lease_known) {
+                lease = lease_ok(now);
+                lease_known = true;
+            }
+            held = lease;
+            if (!held && !r.probed) {
+                r.probed = true;
+                probe = true;
+            }
+        }
+        const bool drained = last_exec_ >= r.wait_seq && !locked(r.txn.sender);
+        if ((!drained || !held) && now < r.deadline) {
             keep.push_back(r);
+            continue;
+        }
+        if (!held) {
+            vlog(std::format("read of {} dropped: cannot confirm leadership", r.txn.sender));
             continue;
         }
         ready.push_back(r);
@@ -153,6 +242,9 @@ void Node::tick_reads(TimePoint now)
         const std::string st = v ? msg::kStatusReadOK : msg::kStatusNotLeader;
         done_[r.txn.id] = Outcome{st, "", v.value_or(0)};
         reply(r.txn, st, "", v.value_or(0));
+    }
+    if (probe) {
+        probe_lease(now);
     }
 }
 

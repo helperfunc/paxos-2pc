@@ -90,6 +90,7 @@ void Node::reset(const msg::Config& cfg)
     candidate_ = false;
     promises_.clear();
     elect_at_ = {};
+    acks_.clear();
     seq_log_.clear();
     ca_log_.clear();
     votes_.clear();
@@ -192,6 +193,7 @@ void Node::handle(msg::Message& m)
     case msg::Kind::Sync: on_sync(m); break;
     case msg::Kind::SyncRep: on_sync_reply(m); break;
     case msg::Kind::Heartbeat: on_heartbeat(m); break;
+    case msg::Kind::HeartbeatAck: on_heartbeat_ack(m); break;
     case msg::Kind::Request: on_request(m); break;
     case msg::Kind::TPCPrepare:
     case msg::Kind::TPCPrepared:
@@ -355,6 +357,17 @@ void Node::handle_admin(const msg::Message& m)
                                failed_, is_leader_, ballot_.round, ballot_.node, last_exec_, max_seq_, locks);
         break;
     }
+    case msg::Kind::AdminOutcome:
+        // What became of transactions the client was only told "accepted" for.
+        // The answer is the reply this replica would give a duplicate request:
+        // the entry in the exactly-once cache, or "pending" while the
+        // transaction is still working its way through consensus.
+        rep.txn_ids = m.txn_ids;
+        for (const auto& id : m.txn_ids) {
+            auto it = done_.find(id);
+            rep.statuses.push_back(it == done_.end() ? "pending" : it->second.status);
+        }
+        break;
     case msg::Kind::AdminExport:
         for (int id : m.items) {
             if (auto v = db_->get(id)) {

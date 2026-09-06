@@ -75,6 +75,7 @@ void Node::on_promise(const msg::Message& m)
         return;
     }
     promises_[m.from] = m.entries;
+    note_ack(m.from);
     check_promises(m.ballot);
 }
 
@@ -248,7 +249,67 @@ void Node::on_heartbeat(const msg::Message& m)
     candidate_ = false;
     is_leader_ = m.from == id_;
     last_leader_ = Clock::now();
+    // Answering says "I have promised nothing above your ballot", which is the
+    // half of the leader's lease it cannot see for itself.
+    msg::Message ack;
+    ack.kind = msg::Kind::HeartbeatAck;
+    ack.ballot = m.ballot;
+    send(m.from, std::move(ack));
     maybe_sync(m.commit_upto);
+}
+
+// on_heartbeat_ack refreshes the lease entry for one peer.
+void Node::on_heartbeat_ack(const msg::Message& m)
+{
+    if (!is_leader_ || !(m.ballot == ballot_)) {
+        return;
+    }
+    note_ack(m.from);
+}
+
+// note_ack records that a peer has just recognised our ballot.
+void Node::note_ack(const std::string& from)
+{
+    if (from.empty() || from == id_) {
+        return;
+    }
+    acks_[from] = Clock::now();
+}
+
+// lease_ok reports whether a majority of this cluster has recognised our
+// ballot within the last heartbeat period, counting ourselves.  Any message a
+// follower only sends while it has promised nothing higher counts: a PROMISE,
+// an ACCEPTED for the current ballot, or a HEARTBEAT-ACK.  Under load the
+// pipeline keeps the entries fresh on its own and the check is free; when a
+// cluster is idle it is the heartbeat that refreshes them.
+bool Node::lease_ok(TimePoint now) const
+{
+    if (!is_leader_) {
+        return false;
+    }
+    int live = 1; // ourselves
+    for (const auto& p : peers_) {
+        if (p == id_) {
+            continue;
+        }
+        if (auto it = acks_.find(p); it != acks_.end() && now - it->second <= tm_.heartbeat) {
+            ++live;
+        }
+    }
+    return live >= quorum_;
+}
+
+// probe_lease sends an out-of-turn heartbeat round so that a leader which has
+// not heard from a majority recently can confirm its leadership now instead of
+// waiting for the next scheduled beat.
+void Node::probe_lease(TimePoint now)
+{
+    last_beat_ = now;
+    msg::Message hb;
+    hb.kind = msg::Kind::Heartbeat;
+    hb.ballot = ballot_;
+    hb.commit_upto = last_exec_;
+    broadcast(hb);
 }
 
 // ------------------------------------------------------------ replication --
@@ -328,6 +389,7 @@ void Node::on_accepted(const msg::Message& m)
     if (!is_leader_ || !(m.ballot == ballot_)) {
         return;
     }
+    note_ack(m.from);
     const msg::Key k{m.seq, m.phase, m.second};
     auto it = votes_.find(k);
     if (it == votes_.end()) {

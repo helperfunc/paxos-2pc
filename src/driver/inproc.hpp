@@ -32,6 +32,9 @@ struct InProcOptions {
     int retries = 4;
     client::Duration timeout = std::chrono::seconds(1);
     int retry_locked = 0;
+    // consistency is the default level for commands that name none.  Empty
+    // means msg::kUnspecified: the behaviour the specification asks for.
+    std::string consistency;
 
     // admin_wait bounds an administrative round trip.  It is worth raising
     // well above the client's default in tests: a flush recreates every

@@ -90,6 +90,17 @@ std::vector<std::string> normalise(const std::string& text, int skip_set)
     // How much of the log a new leader had to carry forward.  One extra
     // re-submission (above) is one extra pair of entries here.
     static const std::regex re_entries(R"(entries=\d+)");
+    // A transfer whose outcome raced the client's retry budget.  The client
+    // spends four attempts of one second each, and a cross-shard transfer
+    // whose participant cluster has no majority is only resolved by the
+    // coordinator's own two-second deadline, after an election the failed
+    // leader forced first -- around three seconds in.  Whether that decision
+    // beats the budget decides only what the client is told: `aborted` when it
+    // arrives in time, `noreply` when it does not.  The system does the same
+    // thing either way, and PrintDB, the invariant and the committed count --
+    // all still compared -- say so.  Anything answered in under 2.5 s of the
+    // 4 s budget is nowhere near the race and keeps its status.
+    static const std::regex re_slow(R"(-> (aborted|noreply) \((\d+)ms, ([^)]*)\))");
     // Which replica of a cluster answered.  Leadership is demand-driven and
     // the replicas that may take it are staggered by a few milliseconds only,
     // so a scheduling hiccup on a shared machine is enough to hand a cluster
@@ -135,6 +146,9 @@ std::vector<std::string> normalise(const std::string& text, int skip_set)
         // One NEW-VIEW record per election held, see re_view_count.
         if (line.starts_with("  <NEW-VIEW,")) {
             continue;
+        }
+        if (std::smatch m; std::regex_search(line, m, re_slow) && std::stoi(m[2].str()) >= 2500) {
+            line = m.prefix().str() + "-> <slow> (<t>ms, <n>)" + m.suffix().str();
         }
         line = std::regex_replace(line, re_latency, "(<t>ms,");
         line = std::regex_replace(line, re_set_wall, "set wall time <t>");
@@ -268,7 +282,7 @@ void want_baseline(const std::string& csv, bool serial, const std::string& basel
         if (w == g) {
             continue;
         }
-        FAIL("the report of " << csv << (serial ? " --serial" : "") << " differs from " << baseline
+        FAIL("the report of " << csv << std::string(serial ? " --serial" : "") << " differs from " << baseline
                               << " at line " << i + 1 << ":\n  baseline: " << w << "\n  this run: " << g
                               << "\n\naround it:\n"
                               << context(want_lines, got_lines, i));

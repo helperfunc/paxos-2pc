@@ -82,6 +82,7 @@ add_executable(shardbank_tests
   test/test_recovery.cpp
   test/test_catchup.cpp
   test/test_indoubt.cpp
+  test/test_consistency.cpp
   test/test_baseline.cpp
   test/test_process.cpp)
 target_compile_options(shardbank_tests PRIVATE ${PROJECT_WARNINGS})

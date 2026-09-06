@@ -70,6 +70,7 @@ std::expected<std::unique_ptr<InProc>, std::string> InProc::create(const InProcO
     dopts.window = o.window;
     dopts.serial = o.serial;
     dopts.verbose = o.verbose;
+    dopts.consistency = o.consistency;
     p->driver = std::make_unique<Driver>(dopts);
     return p;
 }

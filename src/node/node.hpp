@@ -69,6 +69,7 @@ struct PendingRead {
     msg::Txn txn;
     int wait_seq = 0;
     TimePoint deadline;
+    bool probed = false; // a heartbeat round has been sent to confirm leadership
 };
 
 // CoordState is the coordinator cluster's view of one cross-shard transaction.
@@ -162,6 +163,13 @@ public:
     std::map<std::string, std::vector<msg::Entry>> promises_;
     TimePoint elect_at_; // default-constructed when no election is scheduled
 
+    // acks_ records, per peer, when it last confirmed this replica's current
+    // ballot -- through a PROMISE, an ACCEPTED or a HEARTBEAT-ACK.  A peer only
+    // sends any of those while it has promised nothing higher, so a majority of
+    // recent entries is proof that no other replica can have been elected in
+    // the meantime.  It is the lease a linearizable read needs.
+    std::map<std::string, TimePoint> acks_;
+
     std::map<int, msg::Entry> seq_log_; // Noop / Intra / Prep / standalone abort vote
     std::map<int, msg::Entry> ca_log_;  // second-round Cmt / Abrt of a cross-shard txn
     std::map<msg::Key, std::set<std::string>> votes_;
@@ -223,6 +231,10 @@ public:
                      const std::vector<msg::Entry>& entries, const std::vector<int>& noops);
     void on_new_view(const msg::Message& m);
     void on_heartbeat(const msg::Message& m);
+    void on_heartbeat_ack(const msg::Message& m);
+    void note_ack(const std::string& from);
+    bool lease_ok(TimePoint now) const;
+    void probe_lease(TimePoint now);
     void store_entry(const msg::Entry& e);
     void propose(msg::Entry e);
     void on_accept(const msg::Message& m);
@@ -252,6 +264,8 @@ public:
     void finish(const msg::Txn& t, const std::string& status, const std::string& reason, std::int64_t bal);
     void on_request(const msg::Message& m);
     void start_intra(const msg::Txn& t);
+    void reply_accepted(const msg::Txn& t);
+    void replica_read(const msg::Txn& t);
     void start_read(const msg::Txn& t);
     void tick_reads(TimePoint now);
     void exec_seq(const msg::Entry& e);

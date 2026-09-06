@@ -24,6 +24,43 @@ double seconds(client::Duration d)
 
 std::string or_dash(const std::string& s) { return s.empty() ? "-" : s; }
 
+// tally_final summarises the eventual writes of a set by their final outcome.
+std::string tally_final(const std::map<std::string, std::string>& final)
+{
+    if (final.empty()) {
+        return "no outcome recorded";
+    }
+    std::map<std::string, int> counts;
+    for (const auto& [id, st] : final) {
+        (void)id;
+        counts[st]++;
+    }
+    std::string out;
+    for (const auto& [st, n] : counts) {
+        if (!out.empty()) {
+            out += ", ";
+        }
+        out += std::to_string(n) + " " + st;
+    }
+    return out;
+}
+
+// final_text names, next to an "accepted" reply, the outcome the leader ended
+// up recording for it -- the answer a later read would give.
+std::string final_text(const std::map<std::string, std::string>& final, const client::Result& res)
+{
+    if (!res.accepted()) {
+        return "";
+    }
+    auto it = final.find(res.txn.id);
+    return it == final.end() ? "" : " -> " + it->second;
+}
+
+// counted_as names what the throughput figure counts.  Only an eventual write
+// is ever counted before it commits, so a run without one says "committed"
+// exactly as it did before the levels existed.
+const char* counted_as(const client::Stats& s) { return s.accepted > 0 ? "completed" : "committed"; }
+
 // retry_text names the re-submissions a transfer needed to get past a lock.
 std::string retry_text(int n)
 {
@@ -91,7 +128,13 @@ Driver::Driver(Options o) : cl_(o.cl), out_(o.out), verbose_(o.verbose)
     if (o.serial || win_ <= 0) {
         win_ = 1;
     }
+    lvl_ = msg::norm_level(o.consistency);
     cfg_ = cl_->config();
+}
+
+std::string Driver::level_of(const testcase::Cmd& c) const
+{
+    return c.level.empty() ? lvl_ : c.level;
 }
 
 void Driver::print(const std::string& s)
@@ -174,6 +217,7 @@ std::expected<SetResult, std::string> Driver::run_set(const testcase::Set& s)
     res.wall = client::Clock::now() - start;
     res.stats = cl_->snapshot(res.wall);
     settle(std::chrono::seconds(4));
+    res.final = final_outcomes(res.results);
     last_ = std::make_unique<SetResult>(res);
     report_set(res);
     return res;
@@ -216,6 +260,46 @@ void Driver::settle(client::Duration timeout)
     }
 }
 
+// final_outcomes asks the replicas what became of the writes the client was
+// only told "accepted" for.  It runs after settle, so every transaction of the
+// set has reached a decision by the time the question is asked.  Any replica of
+// the sender's cluster can answer -- the outcome is in the exactly-once reply
+// cache every replica keeps -- so the first definite answer wins.
+std::map<std::string, std::string> Driver::final_outcomes(const std::vector<client::Result>& res)
+{
+    std::vector<std::string> ids;
+    for (const auto& r : res) {
+        if (r.accepted()) {
+            ids.push_back(r.txn.id);
+        }
+    }
+    if (ids.empty()) {
+        return {};
+    }
+    auto reps = cl_->admin_all(nodes(), [&ids](const std::string&) {
+        msg::Message m;
+        m.kind = msg::Kind::AdminOutcome;
+        m.txn_ids = ids;
+        return m;
+    });
+    std::map<std::string, std::string> out;
+    for (const auto& id : ids) {
+        out[id] = "unknown";
+    }
+    for (const auto& [who, r] : reps) {
+        (void)who;
+        for (std::size_t i = 0; i < r.txn_ids.size() && i < r.statuses.size(); ++i) {
+            if (r.statuses[i] == "pending") {
+                continue;
+            }
+            if (auto it = out.find(r.txn_ids[i]); it != out.end() && it->second == "unknown") {
+                it->second = r.statuses[i];
+            }
+        }
+    }
+    return out;
+}
+
 // run_segment submits a batch of transactions with at most win_ in flight.  A
 // read-only request acts as a barrier: everything submitted before it is
 // allowed to finish first, so a balance query never observes a transfer the
@@ -233,7 +317,8 @@ std::vector<client::Result> Driver::run_segment(const std::vector<testcase::Cmd>
             pool.wait();
         }
         pool.submit([this, &out, i, c] {
-            out[i] = cl_->submit(c.sender, c.receiver, c.amount, c.op == testcase::Op::Read);
+            out[i] = cl_->submit_at(c.sender, c.receiver, c.amount, c.op == testcase::Op::Read,
+                                    level_of(c));
         });
     }
     pool.wait();
@@ -277,18 +362,29 @@ void Driver::report_set(const SetResult& r)
         const client::Result& res = r.results[idx];
         ++idx;
         if (c.op == testcase::Op::Read) {
-            if (res.status == msg::kStatusReadOK) {
-                print(std::format("  {:<22} -> {}\n", c.text(), res.balance));
-            } else {
+            if (res.status != msg::kStatusReadOK) {
                 print(std::format("  {:<22} -> {}\n", c.text(), res.status));
+            } else if (res.txn.stale()) {
+                // A sequential or eventual read is answered by whichever
+                // replica the client happened to pick, so naming it is part of
+                // the answer.  Under the specification's own level the leader
+                // always answers, and the line stays as it was.
+                print(std::format("  {:<22} -> {} ({})\n", c.text(), res.balance, or_dash(res.from)));
+            } else {
+                print(std::format("  {:<22} -> {}\n", c.text(), res.balance));
             }
             continue;
         }
-        print(std::format("  {:<22} -> {} ({:.0f}ms, {}{})\n", c.text(), res.status, ms(res.latency),
-                          or_dash(res.from), retry_text(res.retries)));
+        print(std::format("  {:<22} -> {} ({:.0f}ms, {}{}){}\n", c.text(), res.status,
+                          ms(res.latency), or_dash(res.from), retry_text(res.retries),
+                          final_text(r.final, res)));
     }
-    print(std::format("  set wall time {:.3f}s, {}/{} committed\n", seconds(r.wall), r.stats.commits,
+    print(std::format("  set wall time {:.3f}s, {}/{} committed", seconds(r.wall), r.stats.commits,
                       r.stats.total));
+    if (r.stats.accepted > 0) {
+        print(std::format(", {} accepted ({})", r.stats.accepted, tally_final(r.final)));
+    }
+    print("\n");
 }
 
 // --------------------------------------------------------- print functions
@@ -500,8 +596,12 @@ void Driver::performance()
     print(std::format("  transactions submitted : {}\n", s.total));
     print(std::format("  replies received       : {}\n", s.replied));
     print(std::format("  committed              : {}\n", s.commits));
+    if (s.accepted > 0) {
+        print(std::format("  accepted (eventual)    : {} ({})\n", s.accepted,
+                          tally_final(last_->final)));
+    }
     print(std::format("  wall time              : {:.3f} s\n", seconds(s.wall)));
-    print(std::format("  throughput             : {:.1f} committed txn/s\n", s.throughput));
+    print(std::format("  throughput             : {:.1f} {} txn/s\n", s.throughput, counted_as(s)));
     print(std::format("  latency  mean/median   : {:.2f} ms / {:.2f} ms\n", ms(s.mean), ms(s.median)));
     print(std::format("  latency  p99/max       : {:.2f} ms / {:.2f} ms\n", ms(s.p99), ms(s.max)));
 }
@@ -669,11 +769,15 @@ void Driver::benchmark(BenchParams p)
     bp.clusters = cfg.clusters;
     bp.amount = 1;
     bp.seed = p.seed;
+    if (p.level.empty()) {
+        p.level = lvl_;
+    }
+    p.level = msg::norm_level(p.level);
     bench::Generator g(bp);
     const auto ops = g.all();
     const auto mix = bench::describe(ops, cfg);
-    print(std::format("Benchmark: n={} read={}% cross={}% skew={:.2f} window={}\n", p.n, p.read_pct,
-                      p.cross_pct, p.skew, p.window));
+    print(std::format("Benchmark: n={} read={}% cross={}% skew={:.2f} window={} consistency={}\n",
+                      p.n, p.read_pct, p.cross_pct, p.skew, p.window, p.level));
     print(std::format("  generated mix: {} read-only, {} intra-shard, {} cross-shard\n", mix.reads,
                       mix.intra, mix.cross));
 
@@ -695,8 +799,9 @@ void Driver::benchmark(BenchParams p)
         const auto start = client::Clock::now();
         for (std::size_t i = 0; i < ops.size(); ++i) {
             const bench::Op o = ops[i];
-            pool.submit([this, &res, i, o] {
-                res[i] = cl_->do_txn(cl_->next_txn(o.sender, o.receiver, o.amount, o.read_only));
+            pool.submit([this, &res, i, o, &p] {
+                res[i] = cl_->do_txn(
+                    cl_->next_txn_at(o.sender, o.receiver, o.amount, o.read_only, p.level));
             });
         }
         pool.wait();
@@ -706,6 +811,13 @@ void Driver::benchmark(BenchParams p)
         last_->wall = wall;
         last_->stats = stats;
         last_->results = res;
+        // An eventual run is only finished once the writes it answered early
+        // have worked their way through consensus, so wait for the locks to go
+        // before asking what became of them.
+        if (stats.accepted > 0) {
+            settle(std::chrono::seconds(10));
+        }
+        last_->final = final_outcomes(res);
 
         int aborted = 0;
         int failed = 0;
@@ -721,9 +833,14 @@ void Driver::benchmark(BenchParams p)
         }
         print(std::format("  outcomes: {} committed, {} read, {} aborted, {} insufficient funds, {} no reply\n",
                           stats.commits, mix.reads, aborted, failed, noreply));
+        if (stats.accepted > 0) {
+            print(std::format("  accepted before consensus: {}, final outcome {}\n", stats.accepted,
+                              tally_final(last_->final)));
+        }
         print(std::format("  wall time {:.3f} s\n", seconds(wall)));
-        print(std::format("  throughput {:.1f} committed txn/s ({:.1f} replies/s, {:.1f} per cluster)\n",
-                          stats.throughput, static_cast<double>(stats.replied) / seconds(wall),
+        print(std::format("  throughput {:.1f} {} txn/s ({:.1f} replies/s, {:.1f} per cluster)\n",
+                          stats.throughput, counted_as(stats),
+                          static_cast<double>(stats.replied) / seconds(wall),
                           stats.throughput / cfg.clusters));
         print(std::format("  latency mean {:.2f} ms, median {:.2f} ms, p99 {:.2f} ms, max {:.2f} ms\n",
                           ms(stats.mean), ms(stats.median), ms(stats.p99), ms(stats.max)));
