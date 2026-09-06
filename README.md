@@ -142,8 +142,13 @@ has to be on `PATH` for `CGO_ENABLED=1` to find it:
 ```powershell
 $env:PATH = "C:\Users\huixu3\tools\mingw64\bin;" + $env:PATH
 $env:CGO_ENABLED = "1"
-C:\Users\huixu3\tools\go\bin\go.exe test -race -count=3 ./...
+C:\Users\huixu3\tools\go\bin\go.exe test -race -count=3 -timeout 60m ./...
 ```
+
+The timeout is not decoration. `internal/driver` drives whole test sets against
+real timers, so one race pass over the package takes about 8.5 minutes -- 24 s
+of it is set 7 of the baseline test waiting out the retry rule -- and three
+passes go well past the ten-minute default.
 
 The integration tests stretch every protocol timer by a constant factor when
 they are built with the detector (`internal/driver/timescale_race_test.go`).
