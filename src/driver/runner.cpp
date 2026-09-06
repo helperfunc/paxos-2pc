@@ -238,10 +238,12 @@ std::pair<std::string, bool> Runner::snapshot_live() {
 }
 
 // report_sections is what a set's report shows once the set has run: everything
-// --auto dumps, and nothing at the interactive prompt, where the results are the
-// answer to "next" and printall is how the rest is asked for.
+// --auto dumps, the datastore alone under --auto --summary, and nothing at the
+// interactive prompt, where the results are the answer to "next" and printall is
+// how the rest is asked for.
 Sections Runner::report_sections() const {
-    return opts_.automatic ? Sections::full() : Sections{};
+    if (!opts_.automatic) return Sections{};
+    return opts_.summary ? Sections::summary() : Sections::full();
 }
 
 // report_set prints a set's report: the transaction results, then the sections

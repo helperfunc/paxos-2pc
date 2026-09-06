@@ -1,9 +1,10 @@
 // What a set's report is made of.
 //
-// The report of a set is printed in one place, so that the automatic run and
-// the prompt cannot come to print different things. These tests hold that
-// down from the outside: printall has to reproduce, exactly, the block --auto
-// prints for the set it replays.
+// The report of a set is printed in one place, so that the automatic run, its
+// --summary form and the prompt cannot come to print different things. These
+// tests hold that down from the outside: printall has to reproduce, exactly,
+// the block --auto prints for the set it replays, and --summary has to be that
+// same block with sections taken out of it - never with anything else changed.
 #include <memory>
 #include <sstream>
 #include <string>
@@ -43,7 +44,8 @@ testcase::Set build_set(int number, const std::vector<msg::Txn>& txns) {
 // the in-process CSV runs use.
 class Harness {
 public:
-    Harness(bool automatic, int checkpoint_period, std::vector<testcase::Set> sets = {}) {
+    Harness(bool automatic, bool summary, int checkpoint_period,
+            std::vector<testcase::Set> sets = {}) {
         node::Config cfg;
         cfg.clients = kClients;
         cfg.initial_balance = 10;
@@ -60,6 +62,7 @@ public:
         opts.clients = kClients;
         opts.sets = std::move(sets);
         opts.automatic = automatic;
+        opts.summary = summary;
         opts.out = &buf_;
         opts.checkpoint_period = checkpoint_period;
         opts.client_timeout = Millis(500);
@@ -134,7 +137,7 @@ TEST_SUITE("report") {
 // stands for election), so the two blocks are comparable character for
 // character.
 TEST_CASE("printall reprints the block --auto printed for the set") {
-    Harness h(/*automatic=*/true, /*checkpoint_period=*/3);
+    Harness h(/*automatic=*/true, /*summary=*/false, /*checkpoint_period=*/3);
     h.runner().run_set(
         build_set(1, {txn("A", "B", 1), txn("C", "D", 1), txn("E", "F", 1), txn("G", "H", 1)}));
     const std::string automatic = report_of(h.since(0));
@@ -154,7 +157,7 @@ TEST_CASE("printall reprints the block --auto printed for the set") {
 // run, and at the prompt - where "next" reports only the results - it is what
 // prints the rest.
 TEST_CASE("the printall command replays the last completed set at the prompt") {
-    Harness h(/*automatic=*/false, /*checkpoint_period=*/0,
+    Harness h(/*automatic=*/false, /*summary=*/false, /*checkpoint_period=*/0,
               {build_set(1, {txn("A", "B", 1), txn("C", "D", 1)})});
     // Exactly what a piped stdin delivers.
     std::istringstream in("printall\nnext\nprintall\nquit\n");
@@ -174,6 +177,44 @@ TEST_CASE("the printall command replays the last completed set at the prompt") {
     CHECK(count(out, "\n-- PrintLog n") == 5);
     // ... all of it inside the replay, which is the second report.
     CHECK(out.rfind("\n-- transactions --\n") < out.find("\n-- PrintDB --\n"));
+}
+
+// --auto --summary is the same report with the sections that follow the
+// datastore switched off. The full run of the same set is the control: every
+// section the summary drops is one that would otherwise have been there.
+TEST_CASE("--auto --summary prints the results and the datastore, and nothing else") {
+    const std::vector<msg::Txn> txns = {txn("A", "B", 1), txn("C", "D", 1), txn("E", "F", 1),
+                                        txn("G", "H", 1)};
+    std::string full;
+    {
+        Harness h(/*automatic=*/true, /*summary=*/false, /*checkpoint_period=*/3);
+        h.runner().run_set(build_set(1, txns));
+        full = report_of(h.since(0));
+    }
+
+    Harness h(/*automatic=*/true, /*summary=*/true, /*checkpoint_period=*/3);
+    h.runner().run_set(build_set(1, txns));
+    const std::string whole = h.since(0);
+    const std::string brief = report_of(whole);
+
+    // The set still announces itself, and still says what happened in it.
+    CHECK(contains(whole, "\n================ SET 1 ================\n"));
+    CHECK(contains(brief, "\n-- transactions --\n"));
+    CHECK(contains(brief, " replied, avg latency "));
+    CHECK(contains(brief, "\n-- PrintDB --\n"));
+    // Every other section is gone - and was there without the flag.
+    for (const auto& section : kAutoSections) {
+        CHECK_MESSAGE(contains(full, section), "--auto printed no ", section);
+        if (section == "\n-- transactions --\n" || section == "\n-- PrintDB --\n") continue;
+        CHECK_MESSAGE(!contains(brief, section), "--summary printed ", section);
+    }
+    // Nothing else at all: the two sections are the whole report.
+    CHECK_MESSAGE(count(brief, "\n-- ") == 2, "the summary of the set is:\n", brief);
+
+    // The final report is not a per-set section, and stays.
+    const auto mark = h.mark();
+    h.runner().final_report();
+    CHECK(contains(h.since(mark), "\n================ FINAL REPORT ================\n"));
 }
 
 }  // TEST_SUITE

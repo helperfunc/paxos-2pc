@@ -24,6 +24,10 @@ struct Options {
     std::vector<testcase::Set> sets;
     std::set<int> only;  // if non-empty, only these set numbers are run
     bool automatic = false;
+    // summary cuts an automatic run's report down to the transaction results
+    // and PrintDB. It means nothing on its own: at the prompt a section is
+    // printed because it was asked for.
+    bool summary = false;
     bool verbose = false;
     std::ostream* out = nullptr;
 
@@ -55,6 +59,10 @@ struct Sections {
     [[nodiscard]] static Sections full() {
         return {.db = true, .checkpoints = true, .view = true, .status = true, .logs = true};
     }
+
+    // summary is what --auto --summary leaves of it: the datastore, which is
+    // the one section that says what the set did.
+    [[nodiscard]] static Sections summary() { return {.db = true}; }
 };
 
 class Runner {

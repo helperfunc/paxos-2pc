@@ -5,7 +5,8 @@
 //                      --peers n1=127.0.0.1:9301,...,n5=127.0.0.1:9305
 //                      --client 127.0.0.1:9300 [--verbose]
 //
-//   paxosbank_cpp run  --tests tests/testcases.csv [--auto] [--sets 1,2,3] [--verbose]
+//   paxosbank_cpp run  --tests tests/testcases.csv [--auto [--summary]] [--sets 1,2,3]
+//                      [--verbose]
 //
 //   paxosbank_cpp bench [--ops 1000] [--accounts 100] [--hot 10] [--skew 0.9]
 //                       [--concurrency 10]
@@ -51,8 +52,8 @@ void usage() {
                "usage:\n"
                "  paxosbank_cpp node --id n1 --listen 127.0.0.1:9301 --peers n1=...,n5=... "
                "--client 127.0.0.1:9300 [--verbose]\n"
-               "  paxosbank_cpp run  --tests tests/testcases.csv [--auto] [--sets 1,2,3] "
-               "[--verbose] [--checkpoint-period N]\n"
+               "  paxosbank_cpp run  --tests tests/testcases.csv [--auto [--summary]] "
+               "[--sets 1,2,3] [--verbose] [--checkpoint-period N]\n"
                "  paxosbank_cpp bench [--ops 1000] [--accounts 100] [--hot 10] [--skew 0.9] "
                "[--concurrency 10] [--initial 1000] [--seed 1] [--printdb]\n");
 }
@@ -285,9 +286,13 @@ int run_bench(const std::vector<std::string>& args) {
 // --------------------------------------------------------------- driver mode
 
 int run_driver(const std::vector<std::string>& args) {
-    const Flags fs(args, {"auto", "verbose"});
+    const Flags fs(args, {"auto", "summary", "verbose"});
     const std::string tests = fs.str("tests", "tests/testcases.csv");
     const bool automatic = fs.flag("auto");
+    // --summary shortens what an automatic run prints after each set. It has
+    // nothing to shorten at the prompt, where a section is printed because it
+    // was asked for.
+    const bool summary = fs.flag("summary");
     const bool verbose = fs.flag("verbose");
     const int base_port = fs.number("base-port", kDefaultBasePort);
     const int client_port = fs.number("client-port", kDefaultClientPort);
@@ -337,6 +342,7 @@ int run_driver(const std::vector<std::string>& args) {
     opts.sets = *sets;
     opts.only = only;
     opts.automatic = automatic;
+    opts.summary = summary;
     opts.verbose = verbose;
     opts.out = &std::cout;
     opts.client_timeout = pb::Millis(timeout_ms);

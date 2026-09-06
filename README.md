@@ -51,6 +51,9 @@ projects. It is linked `-static`, so it runs without the MinGW runtime DLLs.
 .\build\paxosbank_cpp.exe run --tests tests\testcases.csv --auto
 .\build\paxosbank_cpp.exe run --tests tests\demo.csv      --auto
 
+# the same run, cut down to the results and the datastore of each set
+.\build\paxosbank_cpp.exe run --tests tests\testcases.csv --auto --summary
+
 # only some sets
 .\build\paxosbank_cpp.exe run --tests tests\testcases.csv --auto --sets 1,2,3
 
@@ -117,6 +120,7 @@ ever appears.
 | | `--checkpoint-period` | 0 (off) | executed requests between checkpoints |
 | `run` | `--tests` | `tests/testcases.csv` | CSV test input file |
 | | `--auto` | off | run every selected set without prompting |
+| | `--summary` | off | with `--auto`: per set, print only the results and PrintDB (§6) |
 | | `--sets` | all | comma separated set numbers to run |
 | | `--verbose` | off | protocol trace on the replicas |
 | | `--base-port` | 9301 | TCP port of n1; n2..n5 follow |
@@ -153,7 +157,7 @@ One CTest entry per doctest suite. Measured on the development machine:
  8/12 checkpoint ..... 18.46 s
  9/12 smallbank ......  1.08 s
 10/12 baseline ....... 19.13 s
-11/12 report .........  2.15 s
+11/12 report .........  4.28 s
 12/12 smoke ..........  2.92 s
 100% tests passed out of 12
 ```
@@ -569,6 +573,15 @@ appended. It is not a second copy of the formatting — it calls the one functio
 that prints a set's report, asking for every section — so the prompt and `--auto`
 cannot come to print different things. Before any set has completed it says so
 in one line.
+
+**`--auto --summary`** is the other end of the same choice: each set prints its
+header, the transaction results with the reply-count line, and PrintDB, and
+nothing else — no PrintStatus, PrintView, PrintLog or PrintCheckpoints. The late
+outcomes are still appended where they belong (§5.12), and the final report
+still closes the run. It is a filter on the sections, not a second report
+format, which is why the results and the datastore come out identical to the
+full run's. Without `--auto` the flag does nothing: at the prompt a section is
+printed because it was asked for.
 
 ---
 
