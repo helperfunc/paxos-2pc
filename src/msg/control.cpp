@@ -62,6 +62,7 @@ void encode(common::Writer& w, const ControlReq& m) {
   w.i32(m.cfg.stall_cycles);
   w.i32(m.cfg.checkpoint_period);
   w.i32(m.cfg.fast_path_wait_ms);
+  w.boolean(m.cfg.threshold_signatures);
   w.boolean(m.cfg.verbose);
   w.i32(m.seq);
 }
@@ -85,6 +86,7 @@ common::Result<ControlReq> decode_control_req(common::Reader& r) {
   m.cfg.stall_cycles = r.i32();
   m.cfg.checkpoint_period = r.i32();
   m.cfg.fast_path_wait_ms = r.i32();
+  m.cfg.threshold_signatures = r.boolean();
   m.cfg.verbose = r.boolean();
   m.seq = r.i32();
   return common::finish(r, "CONTROL-REQ", std::move(m));
@@ -143,6 +145,10 @@ void encode(common::Writer& w, const ControlResp& m) {
   w.i32(m.stats.fast_path_commits);
   w.i32(m.stats.slow_path_commits);
   w.i32(m.stats.fast_path_fallback);
+  w.i32(m.stats.bad_shares);
+  w.i32(m.stats.thresh_certs);
+  w.i32(m.stats.cert_bytes_sum);
+  w.i32(m.stats.cert_count);
   w.i32(m.checkpoints.period);
   w.i32(m.checkpoints.last_exec);
   w.i32(m.checkpoints.stable_seq);
@@ -225,6 +231,10 @@ common::Result<ControlResp> decode_control_resp(common::Reader& r) {
   m.stats.fast_path_commits = r.i32();
   m.stats.slow_path_commits = r.i32();
   m.stats.fast_path_fallback = r.i32();
+  m.stats.bad_shares = r.i32();
+  m.stats.thresh_certs = r.i32();
+  m.stats.cert_bytes_sum = r.i32();
+  m.stats.cert_count = r.i32();
   m.checkpoints.period = r.i32();
   m.checkpoints.last_exec = r.i32();
   m.checkpoints.stable_seq = r.i32();

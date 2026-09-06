@@ -57,6 +57,10 @@ struct SetConfig {
   // before falling back to the commit phase. Zero or less turns the optimistic
   // fast path off.
   int fast_path_wait_ms = 0;
+  // threshold_signatures makes PREPARE and COMMIT carry Shoup threshold
+  // signature shares instead of ed25519 signatures, and certificates carry one
+  // combined signature instead of 2f+1 votes.
+  bool threshold_signatures = false;
   bool verbose = false;
 };
 
@@ -158,6 +162,11 @@ struct NodeStats {
   int fast_path_commits = 0;   // instances it committed without a commit phase
   int slow_path_commits = 0;   // instances it committed through the commit phase
   int fast_path_fallback = 0;  // times the collector's wait expired short of 3f+1
+  // Threshold signature counters.
+  int bad_shares = 0;     // signature shares dropped because their proof failed
+  int thresh_certs = 0;   // certificates issued carrying a combined signature
+  int cert_bytes_sum = 0; // total encoded size of the certificates this replica issued
+  int cert_count = 0;     // how many certificates that sum covers
 };
 
 struct ControlResp {

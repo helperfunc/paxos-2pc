@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "common/codec.hpp"
+#include "tsig/tsig.hpp"
 
 namespace msg {
 
@@ -23,6 +24,40 @@ inline constexpr int kQuorum = 2 * kF + 1;     // 5 matching messages
 inline constexpr int kWeakQuorum = kF + 1;     // 3 matching replies
 inline constexpr int kNumClients = 10;
 inline constexpr int kStartingBalance = 10;
+
+// The threshold-signature access structure has to be the one this protocol
+// runs: 2f+1 of 3f+1. src/tsig declares the two numbers itself, because it is
+// the lower layer and the wire messages below carry its Share type; these two
+// lines fail to compile if they ever drift apart.
+static_assert(tsig::kParties == kN, "the threshold key must be dealt to every replica");
+static_assert(tsig::kThreshold == kQuorum, "the threshold must be the protocol's quorum");
+
+// party_index is the 1-based threshold-signature party number of a replica: n1
+// is party 1. It returns 0 for anything that is not a replica.
+int party_index(const std::string& id);
+
+// prepared_statement is what a PREPARE asserts, as a digest for the threshold
+// signature to sign: this replica is prepared for (seq, digest) in (epoch,
+// view). It deliberately does not name the signer -- every replica signs the
+// identical statement, which is what lets 2f+1 shares of it combine into one
+// signature.
+std::vector<std::uint8_t> prepared_statement(int epoch, int view, int seq, const std::string& digest);
+
+// all_prepared_statement is the statement the *n-of-n* key signs, and it is
+// deliberately a different statement from prepared_statement.
+//
+// This is the one place the port does not follow the Go original. Both keys are
+// dealt over the same modulus, and an RSA signature is the unique e'th root of
+// the message in Q_N, so a 2f+1 signature over prepared_statement is bit for
+// bit the n-of-n signature over the same statement: a faulty collector holding
+// a plain quorum of shares could present it as a full certificate and every
+// replica would skip the commit phase on the strength of five votes. Signing a
+// distinct statement under the full key closes that, and costs nothing: the two
+// keys never have to agree on anything.
+std::vector<std::uint8_t> all_prepared_statement(int epoch, int view, int seq, const std::string& digest);
+
+// committed_statement is the same for a COMMIT.
+std::vector<std::uint8_t> committed_statement(int epoch, int view, int seq, const std::string& digest);
 
 // node_ids returns n1..n7 in order.
 const std::vector<std::string>& node_ids();
@@ -105,6 +140,15 @@ struct Prepare {
   std::string digest;
   std::string from;
   Sig sig;
+  // With threshold signatures on, the vote is carried by these two shares
+  // instead of by sig: q_share of the 2f+1 key over prepared_statement, which
+  // the collector combines into a PREPARE-CERTIFICATE, and f_share of the
+  // n-of-n key over all_prepared_statement, which it can only combine if every
+  // replica voted and which is therefore what a FULL-PREPARE-CERTIFICATE is
+  // made of. sig is empty then; the share's own correctness proof is what binds
+  // it to from.
+  tsig::SharePtr q_share;
+  tsig::SharePtr f_share;
 
   std::vector<std::uint8_t> sign_bytes() const;
   const std::string& signer() const { return from; }
@@ -120,7 +164,12 @@ struct PrepareCert {
   int seq = 0;
   std::string digest;
   PrePreparePtr pre_prep;
+  // Exactly one of these carries the proof. With threshold signatures off,
+  // prepares holds the 2f+1 individual votes and the certificate is O(n) bytes;
+  // with them on, thresh_sig is one combined RSA signature over
+  // prepared_statement and the certificate is constant size.
   std::vector<PreparePtr> prepares;
+  Sig thresh_sig;
   std::string from;
   Sig sig;
 
@@ -141,7 +190,12 @@ struct FullPrepareCert {
   int seq = 0;
   std::string digest;
   PrePreparePtr pre_prep;
+  // The individual prepares of all 3f+1 replicas, or one signature under the
+  // n-of-n threshold key over all_prepared_statement -- which cannot be
+  // produced at all unless every replica contributed a share, and so proves the
+  // same thing in 256 bytes.
   std::vector<PreparePtr> prepares;
+  Sig thresh_sig;
   std::string from;
   Sig sig;
 
@@ -157,6 +211,8 @@ struct Commit {
   std::string digest;
   std::string from;
   Sig sig;
+  // q_share carries the vote when threshold signatures are on; see Prepare.
+  tsig::SharePtr q_share;
 
   std::vector<std::uint8_t> sign_bytes() const;
   const std::string& signer() const { return from; }
@@ -168,7 +224,10 @@ struct CommitCert {
   int view = 0;
   int seq = 0;
   std::string digest;
+  // As in PrepareCert: the individual commits, or one combined signature over
+  // committed_statement.
   std::vector<CommitPtr> commits;
+  Sig thresh_sig;
   std::string from;
   Sig sig;
 
@@ -283,6 +342,9 @@ struct Prepared {
   std::string digest;
   PrePreparePtr pre_prep;
   std::vector<PreparePtr> prepares;
+  // thresh_sig is the combined signature that made this replica prepared when
+  // threshold signatures are on, and stands in for prepares.
+  Sig thresh_sig;
 };
 
 // ViewChange asks to move to new_view. min_s is the sequence number of the

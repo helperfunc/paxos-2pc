@@ -63,6 +63,7 @@ void Node::reset() {
   // never configured produces nothing.
   chk_ = CheckpointState{};
   fast_wait_ = std::chrono::milliseconds{0};
+  threshold_ = false;
   pending_.clear();
   pending_order_.clear();
   view_changing_ = false;
@@ -107,6 +108,7 @@ msg::ControlResp Node::control(const msg::ControlReq& req) {
       stall_after_ = req.cfg.stall_after_sends;
       chk_.period = req.cfg.checkpoint_period;
       if (req.cfg.fast_path_wait_ms > 0) fast_wait_ = std::chrono::milliseconds(req.cfg.fast_path_wait_ms);
+      threshold_ = req.cfg.threshold_signatures;
       stall_left_ = req.cfg.stall_cycles;
       if (stall_left_ <= 0) stall_left_ = -1;  // keep cycling for the rest of the set
       verbose_ = req.cfg.verbose;
@@ -485,7 +487,15 @@ void Node::adopt_own_pre_prepare(const msg::PrePreparePtr& pp) {
   pr->seq = pp->seq;
   pr->digest = pp->digest;
   pr->from = id_;
-  pr->sig = sign_msg_bytes(pr->sign_bytes());
+  if (threshold_) {
+    auto [q, f] = prepare_shares(pp->view, pp->seq, pp->digest);
+    pr->q_share = std::move(q);
+    pr->f_share = std::move(f);
+  } else {
+    // The leader's own vote is always well formed locally; the sign attack
+    // corrupts it on the way out like any other.
+    pr->sig = sign_msg_bytes(pr->sign_bytes());
+  }
   inst->prepares[id_] = pr;
   inst->sent_prepare = true;
   check_prepare_cert(*inst);
@@ -523,6 +533,7 @@ Instance* Node::instance_for(const msg::PrePreparePtr& pp) {
     inst.sent_commit = false;
     inst.cert_sent = false;
     inst.ccert_sent = false;
+    inst.proof_sig.clear();
     inst.fast_armed = false;
     inst.fast_path = false;
     if (inst.status != Status::kE) inst.status = Status::kPP;
@@ -595,7 +606,13 @@ void Node::send_prepare(Instance& inst) {
   pr->seq = inst.seq;
   pr->digest = inst.digest;
   pr->from = id_;
-  sign_into(*pr);
+  if (threshold_) {
+    auto [q, f] = prepare_shares(inst.view, inst.seq, inst.digest);
+    pr->q_share = std::move(q);
+    pr->f_share = std::move(f);
+  } else {
+    sign_into(*pr);
+  }
   inst.sent_prepare = true;
   auto env = std::make_shared<msg::Envelope>();
   env->kind = msg::Kind::kPrepare;
@@ -610,10 +627,7 @@ void Node::send_prepare(Instance& inst) {
 
 void Node::handle_prepare(const msg::PreparePtr& pr) {
   if (!pr) return;
-  if (!keys::check(*pr)) {
-    bad_sig("PREPARE");
-    return;
-  }
+  if (!valid_prepare_vote(*pr)) return;
   if (view_changing_ || pr->view != view_ || !is_leader()) return;
   auto it = log_.find(pr->seq);
   if (it == log_.end() || it->second.view != pr->view || it->second.digest != pr->digest) {
@@ -677,25 +691,40 @@ void Node::send_prepare_cert(Instance& inst) {
   cert->seq = inst.seq;
   cert->digest = inst.digest;
   cert->pre_prep = inst.pre_prep;
-  cert->prepares = prepares;
   cert->from = id_;
+  if (threshold_) {
+    // One combined signature stands in for the 2f+1 votes. A sign attacker
+    // among them is dropped share by share, so the certificate can still be
+    // built out of the shares that verify -- which is why the collector hands
+    // every share it holds to the combiner, not just a quorum's worth.
+    cert->thresh_sig = combine_prepared(inst.view, inst.seq, inst.digest, all_prepares_of(inst.prepares));
+    if (cert->thresh_sig.empty()) return;
+    ++stats_.thresh_certs;
+  } else {
+    cert->prepares = prepares;
+  }
   sign_into(*cert);
   inst.cert_sent = true;
+  measure_cert(*cert);
   auto env = std::make_shared<msg::Envelope>();
   env->kind = msg::Kind::kPrepareCert;
   env->from = id_;
   env->prepare_cert = cert;
   broadcast(env);
-  apply_prepared(inst, std::move(prepares));
+  apply_prepared(inst, std::move(prepares), cert->thresh_sig);
 }
 
-// apply_prepared moves the instance to prepared and votes commit.
-void Node::apply_prepared(Instance& inst, std::vector<msg::PreparePtr> proof) {
+// apply_prepared moves the instance to prepared and votes commit. Exactly one
+// of proof and sig is the evidence, depending on whether threshold signatures
+// are on; whichever it is has to be kept, because it is what the P set of every
+// later VIEW-CHANGE carries.
+void Node::apply_prepared(Instance& inst, std::vector<msg::PreparePtr> proof, msg::Sig sig) {
   if (byz_.crash) {
     event(std::format("crash attack: did not become prepared for seq={}", inst.seq));
     return;
   }
   inst.proof = std::move(proof);
+  inst.proof_sig = std::move(sig);
   if (inst.status < Status::kP) inst.status = Status::kP;
   // Remember what was prepared, and in which view, independently of the live
   // status: a later new view re-proposes this slot and puts the status back to
@@ -707,6 +736,7 @@ void Node::apply_prepared(Instance& inst, std::vector<msg::PreparePtr> proof) {
     inst.prepared_digest = inst.digest;
     inst.prepared_pre_prep = inst.pre_prep;
     inst.prepared_proof = inst.proof;
+    inst.prepared_sig = inst.proof_sig;
   }
   if (inst.sent_commit) return;
   auto cm = std::make_shared<msg::Commit>();
@@ -715,7 +745,11 @@ void Node::apply_prepared(Instance& inst, std::vector<msg::PreparePtr> proof) {
   cm->seq = inst.seq;
   cm->digest = inst.digest;
   cm->from = id_;
-  sign_into(*cm);
+  if (threshold_) {
+    cm->q_share = commit_share(inst.view, inst.seq, inst.digest);
+  } else {
+    sign_into(*cm);
+  }
   inst.sent_commit = true;
   auto env = std::make_shared<msg::Envelope>();
   env->kind = msg::Kind::kCommit;
@@ -740,7 +774,7 @@ void Node::handle_prepare_cert(const msg::PrepareCertPtr& cert) {
     return;
   }
   if (view_changing_ || cert->view != view_) return;
-  if (!valid_prepare_proof(cert->view, cert->seq, cert->digest, cert->prepares)) return;
+  if (!valid_prepare_proof(cert->view, cert->seq, cert->digest, cert->prepares, cert->thresh_sig)) return;
 
   auto it = log_.find(cert->seq);
   Instance* inst = nullptr;
@@ -758,12 +792,24 @@ void Node::handle_prepare_cert(const msg::PrepareCertPtr& cert) {
     event(std::format("adopted PRE-PREPARE seq={} from certificate", cert->seq));
     send_prepare(*inst);
   }
-  apply_prepared(*inst, cert->prepares);
+  apply_prepared(*inst, cert->prepares, cert->thresh_sig);
 }
 
-// valid_prepare_proof checks that the prepares form a genuine quorum.
+// valid_prepare_proof checks the evidence that a quorum prepared: either one
+// combined threshold signature over the prepare statement, or the 2f+1
+// individual votes. A replica accepts whichever it is sent, so a set can be run
+// either way and a certificate built under one rule is still readable under the
+// other.
 bool Node::valid_prepare_proof(int view, int seq, const std::string& digest,
-                               const std::vector<msg::PreparePtr>& prepares) {
+                               const std::vector<msg::PreparePtr>& prepares, const msg::Sig& sig) {
+  if (!sig.empty()) {
+    if (!verify_prepared_sig(view, seq, digest, sig)) {
+      ++stats_.invalid_sigs;
+      event(std::format("rejected certificate seq={}: the threshold signature does not verify", seq));
+      return false;
+    }
+    return true;
+  }
   if (static_cast<int>(prepares.size()) < msg::kQuorum) {
     ++stats_.rejected;
     event(std::format("rejected certificate seq={}: only {} prepares", seq, prepares.size()));
@@ -794,10 +840,7 @@ bool Node::valid_prepare_proof(int view, int seq, const std::string& digest,
 
 void Node::handle_commit(const msg::CommitPtr& cm) {
   if (!cm) return;
-  if (!keys::check(*cm)) {
-    bad_sig("COMMIT");
-    return;
-  }
+  if (!valid_commit_vote(*cm)) return;
   if (view_changing_ || cm->view != view_ || !is_leader()) return;
   auto it = log_.find(cm->seq);
   if (it == log_.end() || it->second.view != cm->view || it->second.digest != cm->digest) {
@@ -816,10 +859,20 @@ void Node::check_commit_cert(Instance& inst) {
   cert->view = inst.view;
   cert->seq = inst.seq;
   cert->digest = inst.digest;
-  cert->commits = first_quorum(inst.commits);
   cert->from = id_;
+  if (threshold_) {
+    std::vector<msg::CommitPtr> all;
+    all.reserve(inst.commits.size());
+    for (const auto& [who, cm] : inst.commits) all.push_back(cm);
+    cert->thresh_sig = combine_committed(inst.view, inst.seq, inst.digest, all);
+    if (cert->thresh_sig.empty()) return;
+    ++stats_.thresh_certs;
+  } else {
+    cert->commits = first_quorum(inst.commits);
+  }
   sign_into(*cert);
   inst.ccert_sent = true;
+  measure_cert(*cert);
   auto env = std::make_shared<msg::Envelope>();
   env->kind = msg::Kind::kCommitCert;
   env->from = id_;
@@ -839,6 +892,20 @@ void Node::handle_commit_cert(const msg::CommitCertPtr& cert) {
     return;
   }
   if (view_changing_ || cert->view != view_) return;
+  if (!cert->thresh_sig.empty()) {
+    if (!verify_committed_sig(cert->view, cert->seq, cert->digest, cert->thresh_sig)) {
+      ++stats_.invalid_sigs;
+      event(std::format("rejected COMMIT-CERT seq={}: the threshold signature does not verify", cert->seq));
+      return;
+    }
+    auto found = log_.find(cert->seq);
+    if (found == log_.end() || found->second.view != cert->view || found->second.digest != cert->digest) {
+      ++stats_.rejected;
+      return;
+    }
+    apply_committed(found->second);
+    return;
+  }
   if (static_cast<int>(cert->commits.size()) < msg::kQuorum) {
     ++stats_.rejected;
     return;
@@ -998,13 +1065,15 @@ std::vector<msg::Prepared> Node::prepared_set(int min_s) const {
     if (s <= min_s) continue;
     // The entry comes from what was prepared, not from the live status: see the
     // comment on Instance::prepared_view.
-    if (static_cast<int>(inst.prepared_proof.size()) < msg::kQuorum || !inst.prepared_pre_prep) continue;
+    if (!inst.prepared_pre_prep) continue;
+    if (static_cast<int>(inst.prepared_proof.size()) < msg::kQuorum && inst.prepared_sig.empty()) continue;
     msg::Prepared p;
     p.seq = inst.seq;
     p.view = inst.prepared_view;
     p.digest = inst.prepared_digest;
     p.pre_prep = inst.prepared_pre_prep;
     p.prepares = inst.prepared_proof;
+    p.thresh_sig = inst.prepared_sig;
     out.push_back(std::move(p));
   }
   return out;
@@ -1077,7 +1146,7 @@ bool Node::valid_view_change(const msg::ViewChange& vc) {
       return false;
     }
     if (!valid_pre_prepare(*p.pre_prep)) return false;
-    if (!valid_prepare_proof(p.view, p.seq, p.digest, p.prepares)) return false;
+    if (!valid_prepare_proof(p.view, p.seq, p.digest, p.prepares, p.thresh_sig)) return false;
   }
   return true;
 }

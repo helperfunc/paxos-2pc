@@ -26,6 +26,40 @@ const std::vector<std::string>& client_ids() {
   return ids;
 }
 
+int party_index(const std::string& id) {
+  const auto& ids = node_ids();
+  for (std::size_t i = 0; i < ids.size(); ++i)
+    if (ids[i] == id) return static_cast<int>(i) + 1;
+  return 0;
+}
+
+namespace {
+
+std::vector<std::uint8_t> statement(const char* kind, int epoch, int view, int seq, const std::string& digest) {
+  common::SignEnc e;
+  e.s(kind);
+  e.i(epoch);
+  e.i(view);
+  e.i(seq);
+  e.s(digest);
+  const auto h = common::hash32(e.data());
+  return std::vector<std::uint8_t>(h.begin(), h.end());
+}
+
+}  // namespace
+
+std::vector<std::uint8_t> prepared_statement(int epoch, int view, int seq, const std::string& digest) {
+  return statement("PREPARED", epoch, view, seq, digest);
+}
+
+std::vector<std::uint8_t> all_prepared_statement(int epoch, int view, int seq, const std::string& digest) {
+  return statement("ALL-PREPARED", epoch, view, seq, digest);
+}
+
+std::vector<std::uint8_t> committed_statement(int epoch, int view, int seq, const std::string& digest) {
+  return statement("COMMITTED", epoch, view, seq, digest);
+}
+
 std::string leader_of(int view) {
   if (view < 1) view = 1;
   return std::format("n{}", (view - 1) % kN + 1);
@@ -309,6 +343,35 @@ std::vector<std::shared_ptr<const T>> decode_vec(common::Reader& r, F dec) {
 
 }  // namespace
 
+namespace {
+
+// A threshold signature share on the wire: the three big integers as unsigned
+// big-endian byte strings, behind a presence flag.
+void encode_share(common::Writer& w, const tsig::SharePtr& sh) {
+  if (!sh) {
+    w.boolean(false);
+    return;
+  }
+  w.boolean(true);
+  w.i32(sh->index);
+  w.bytes(sh->xi.bytes());
+  w.bytes(sh->z.bytes());
+  w.bytes(sh->c.bytes());
+}
+
+tsig::SharePtr decode_share(common::Reader& r) {
+  if (!r.boolean()) return nullptr;
+  auto sh = std::make_shared<tsig::Share>();
+  sh->index = r.i32();
+  sh->xi = tsig::Int::from_bytes(r.bytes());
+  sh->z = tsig::Int::from_bytes(r.bytes());
+  sh->c = tsig::Int::from_bytes(r.bytes());
+  if (!r.ok()) return nullptr;
+  return sh;
+}
+
+}  // namespace
+
 void encode(common::Writer& w, const Request& m) {
   w.i32(m.epoch);
   w.str(m.client);
@@ -363,6 +426,8 @@ void encode(common::Writer& w, const Prepare& m) {
   w.str(m.digest);
   w.str(m.from);
   w.bytes(m.sig);
+  encode_share(w, m.q_share);
+  encode_share(w, m.f_share);
 }
 
 common::Result<Prepare> decode_prepare(common::Reader& r) {
@@ -373,6 +438,8 @@ common::Result<Prepare> decode_prepare(common::Reader& r) {
   m.digest = r.str();
   m.from = r.str();
   m.sig = r.bytes();
+  m.q_share = decode_share(r);
+  m.f_share = decode_share(r);
   return common::finish(r, "PREPARE", std::move(m));
 }
 
@@ -384,6 +451,7 @@ void encode(common::Writer& w, const PrepareCert& m) {
   encode_ptr<PrePrepare>(w, m.pre_prep, &encode);
   w.count(m.prepares.size());
   for (const auto& p : m.prepares) encode(w, *p);
+  w.bytes(m.thresh_sig);
   w.str(m.from);
   w.bytes(m.sig);
 }
@@ -396,6 +464,7 @@ common::Result<PrepareCert> decode_prepare_cert(common::Reader& r) {
   m.digest = r.str();
   m.pre_prep = decode_ptr<PrePrepare>(r, &decode_pre_prepare);
   m.prepares = decode_vec<Prepare>(r, &decode_prepare);
+  m.thresh_sig = r.bytes();
   m.from = r.str();
   m.sig = r.bytes();
   return common::finish(r, "PREPARE-CERT", std::move(m));
@@ -409,6 +478,7 @@ void encode(common::Writer& w, const FullPrepareCert& m) {
   encode_ptr<PrePrepare>(w, m.pre_prep, &encode);
   w.count(m.prepares.size());
   for (const auto& p : m.prepares) encode(w, *p);
+  w.bytes(m.thresh_sig);
   w.str(m.from);
   w.bytes(m.sig);
 }
@@ -421,6 +491,7 @@ common::Result<FullPrepareCert> decode_full_prepare_cert(common::Reader& r) {
   m.digest = r.str();
   m.pre_prep = decode_ptr<PrePrepare>(r, &decode_pre_prepare);
   m.prepares = decode_vec<Prepare>(r, &decode_prepare);
+  m.thresh_sig = r.bytes();
   m.from = r.str();
   m.sig = r.bytes();
   return common::finish(r, "FULL-PREPARE-CERT", std::move(m));
@@ -433,6 +504,7 @@ void encode(common::Writer& w, const Commit& m) {
   w.str(m.digest);
   w.str(m.from);
   w.bytes(m.sig);
+  encode_share(w, m.q_share);
 }
 
 common::Result<Commit> decode_commit(common::Reader& r) {
@@ -443,6 +515,7 @@ common::Result<Commit> decode_commit(common::Reader& r) {
   m.digest = r.str();
   m.from = r.str();
   m.sig = r.bytes();
+  m.q_share = decode_share(r);
   return common::finish(r, "COMMIT", std::move(m));
 }
 
@@ -453,6 +526,7 @@ void encode(common::Writer& w, const CommitCert& m) {
   w.str(m.digest);
   w.count(m.commits.size());
   for (const auto& c : m.commits) encode(w, *c);
+  w.bytes(m.thresh_sig);
   w.str(m.from);
   w.bytes(m.sig);
 }
@@ -464,6 +538,7 @@ common::Result<CommitCert> decode_commit_cert(common::Reader& r) {
   m.seq = r.i32();
   m.digest = r.str();
   m.commits = decode_vec<Commit>(r, &decode_commit);
+  m.thresh_sig = r.bytes();
   m.from = r.str();
   m.sig = r.bytes();
   return common::finish(r, "COMMIT-CERT", std::move(m));
@@ -605,6 +680,7 @@ void encode(common::Writer& w, const ViewChange& m) {
     encode_ptr<PrePrepare>(w, p.pre_prep, &encode);
     w.count(p.prepares.size());
     for (const auto& q : p.prepares) encode(w, *q);
+    w.bytes(p.thresh_sig);
   }
   w.str(m.from);
   w.bytes(m.sig);
@@ -626,6 +702,7 @@ common::Result<ViewChange> decode_view_change(common::Reader& r) {
     p.digest = r.str();
     p.pre_prep = decode_ptr<PrePrepare>(r, &decode_pre_prepare);
     p.prepares = decode_vec<Prepare>(r, &decode_prepare);
+    p.thresh_sig = r.bytes();
     m.p.push_back(std::move(p));
   }
   m.from = r.str();

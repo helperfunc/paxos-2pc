@@ -51,12 +51,29 @@ void Node::send_full_prepare_cert(Instance& inst) {
   cert->seq = inst.seq;
   cert->digest = inst.digest;
   cert->pre_prep = inst.pre_prep;
-  cert->prepares = prepares;
   cert->from = id_;
+  if (threshold_) {
+    // Under the n-of-n key: a signature that cannot exist unless every one of
+    // the 3f+1 replicas contributed a share, which is exactly the claim a full
+    // certificate makes, in 256 bytes.
+    cert->thresh_sig = combine_full(inst.view, inst.seq, inst.digest, prepares);
+    if (cert->thresh_sig.empty()) {
+      // A share is missing or bad, so the fast path is not available after all;
+      // fall back rather than issue nothing.
+      ++stats_.fast_path_fallback;
+      event(std::format("cannot combine the full certificate for seq={}; falling back", inst.seq));
+      send_prepare_cert(inst);
+      return;
+    }
+    ++stats_.thresh_certs;
+  } else {
+    cert->prepares = prepares;
+  }
   sign_into(*cert);
   inst.cert_sent = true;
   inst.ccert_sent = true;  // there is no commit phase to run
   ++stats_.fast_path_certs;
+  measure_cert(*cert);
   event(std::format("FULL-PREPARE-CERTIFICATE seq={} with all {} prepares; skipping the commit phase", inst.seq,
                     prepares.size()));
   auto env = std::make_shared<msg::Envelope>();
@@ -64,7 +81,7 @@ void Node::send_full_prepare_cert(Instance& inst) {
   env->from = id_;
   env->full_prepare_cert = cert;
   broadcast(env);
-  apply_full_prepared(inst, std::move(prepares));
+  apply_full_prepared(inst, std::move(prepares), cert->thresh_sig);
 }
 
 // arm_fast_path starts the collector's wait for the remaining prepares.
@@ -99,9 +116,10 @@ void Node::fast_path_expired(int epoch, int view, int seq) {
 // now on, because that is how the next leader learns the request was agreed;
 // the 3f+1 prepares that came with the certificate are a proof a quorum of
 // 2f+1, so valid_prepare_proof accepts them unchanged.
-void Node::apply_full_prepared(Instance& inst, std::vector<msg::PreparePtr> proof) {
+void Node::apply_full_prepared(Instance& inst, std::vector<msg::PreparePtr> proof, msg::Sig sig) {
   if (byz_.crash) return;
   inst.proof = std::move(proof);
+  inst.proof_sig = std::move(sig);
   inst.fast_path = true;
   if (inst.status < Status::kP) inst.status = Status::kP;
   if (inst.view >= inst.prepared_view) {
@@ -109,6 +127,7 @@ void Node::apply_full_prepared(Instance& inst, std::vector<msg::PreparePtr> proo
     inst.prepared_digest = inst.digest;
     inst.prepared_pre_prep = inst.pre_prep;
     inst.prepared_proof = inst.proof;
+    inst.prepared_sig = inst.proof_sig;
   }
   // Nothing will ever send a COMMIT for this instance.
   inst.sent_commit = true;
@@ -127,18 +146,26 @@ void Node::handle_full_prepare_cert(const msg::FullPrepareCertPtr& cert) {
     return;
   }
   if (view_changing_ || cert->view != view_) return;
-  // The whole claim of a full certificate is that *every* replica prepared:
-  // 3f+1 distinct valid prepares, and anything short of that is not a full
-  // certificate whatever the collector calls it. Otherwise a faulty collector
-  // could relabel a plain quorum and replicas would skip the commit phase on
-  // the strength of five votes.
-  if (static_cast<int>(cert->prepares.size()) < msg::kN) {
-    ++stats_.rejected;
-    event(std::format("rejected FULL-PREPARE-CERT seq={}: {} prepares, want {}", cert->seq, cert->prepares.size(),
-                      msg::kN));
-    return;
+  // The whole claim of a full certificate is that *every* replica prepared.
+  // With threshold signatures that is the n-of-n key's signature over the
+  // all-prepared statement, which cannot be produced without a share from all
+  // 3f+1; without them it is 3f+1 distinct valid prepares, and anything short
+  // of that is not a full certificate whatever the collector calls it.
+  if (!cert->thresh_sig.empty()) {
+    if (!verify_full_sig(cert->view, cert->seq, cert->digest, cert->thresh_sig)) {
+      ++stats_.invalid_sigs;
+      event(std::format("rejected FULL-PREPARE-CERT seq={}: the n-of-n signature does not verify", cert->seq));
+      return;
+    }
+  } else {
+    if (static_cast<int>(cert->prepares.size()) < msg::kN) {
+      ++stats_.rejected;
+      event(std::format("rejected FULL-PREPARE-CERT seq={}: {} prepares, want {}", cert->seq, cert->prepares.size(),
+                        msg::kN));
+      return;
+    }
+    if (!valid_prepare_proof(cert->view, cert->seq, cert->digest, cert->prepares, {})) return;
   }
-  if (!valid_prepare_proof(cert->view, cert->seq, cert->digest, cert->prepares)) return;
 
   auto it = log_.find(cert->seq);
   Instance* inst = nullptr;
@@ -155,7 +182,7 @@ void Node::handle_full_prepare_cert(const msg::FullPrepareCertPtr& cert) {
     event(std::format("adopted PRE-PREPARE seq={} from a full certificate", cert->seq));
   }
   event(std::format("FULL-PREPARE-CERTIFICATE seq={} verified; committing without a commit phase", cert->seq));
-  apply_full_prepared(*inst, cert->prepares);
+  apply_full_prepared(*inst, cert->prepares, cert->thresh_sig);
 }
 
 // path_of says which of the two ordering paths an instance took, which is the

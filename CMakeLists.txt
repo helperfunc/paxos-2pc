@@ -22,6 +22,15 @@ add_library(monocypher STATIC
   third_party/monocypher/monocypher-ed25519.c)
 target_include_directories(monocypher PUBLIC third_party/monocypher)
 
+# libtommath 1.3.0 (Unlicense / public domain): the multi-precision arithmetic
+# behind Shoup's threshold RSA signatures in src/tsig. It is compiled as C with
+# the project's warning flags deliberately absent, and its headers are a SYSTEM
+# include so nothing it declares reaches the project's warning-free bar.
+file(GLOB LIBTOMMATH_SOURCES CONFIGURE_DEPENDS third_party/libtommath/*.c)
+add_library(libtommath STATIC ${LIBTOMMATH_SOURCES})
+target_include_directories(libtommath SYSTEM PUBLIC third_party/libtommath)
+target_compile_options(libtommath PRIVATE -w)
+
 # doctest is header only. It is a SYSTEM include so its own warnings never
 # reach the project's warning-free bar.
 add_library(doctest INTERFACE)
@@ -37,6 +46,8 @@ add_library(pbft_core STATIC
   src/common/loop.cpp
   src/common/net.cpp
   src/common/proc.cpp
+  src/tsig/bignum.cpp
+  src/tsig/tsig.cpp
   src/msg/msg.cpp
   src/msg/control.cpp
   src/keys/keys.cpp
@@ -45,13 +56,14 @@ add_library(pbft_core STATIC
   src/node/node.cpp
   src/node/checkpoint.cpp
   src/node/fastpath.cpp
+  src/node/threshold.cpp
   src/node/print.cpp
   src/client/client.cpp
   src/testcase/testcase.cpp
   src/driver/cluster.cpp
   src/driver/driver.cpp)
 target_include_directories(pbft_core PUBLIC src)
-target_link_libraries(pbft_core PUBLIC monocypher)
+target_link_libraries(pbft_core PUBLIC monocypher libtommath)
 target_compile_options(pbft_core PRIVATE ${PROJECT_WARNINGS})
 target_compile_definitions(pbft_core PUBLIC $<$<CONFIG:Debug>:_GLIBCXX_ASSERTIONS>)
 if(WIN32)
@@ -86,6 +98,8 @@ add_executable(pbft_tests
   test/test_baseline.cpp
   test/test_checkpoint.cpp
   test/test_fastpath.cpp
+  test/test_tsig.cpp
+  test/test_threshold.cpp
   test/test_flush.cpp
   test/test_integration.cpp
   test/test_viewchange.cpp
@@ -111,8 +125,11 @@ add_test(NAME viewchange COMMAND pbft_tests --test-suite=viewchange)
 add_test(NAME baseline COMMAND pbft_tests --test-suite=baseline)
 add_test(NAME checkpoint COMMAND pbft_tests --test-suite=checkpoint)
 add_test(NAME fastpath COMMAND pbft_tests --test-suite=fastpath)
+add_test(NAME tsig COMMAND pbft_tests --test-suite=tsig)
+add_test(NAME threshold COMMAND pbft_tests --test-suite=threshold)
 add_test(NAME process COMMAND pbft_tests --test-suite=process)
 set_tests_properties(unit protocol retry PROPERTIES TIMEOUT 120)
+set_tests_properties(tsig threshold PROPERTIES TIMEOUT 900)
 set_tests_properties(flush PROPERTIES TIMEOUT 300)
 set_tests_properties(integration viewchange baseline checkpoint fastpath PROPERTIES TIMEOUT 900)
 set_tests_properties(process PROPERTIES TIMEOUT 600)

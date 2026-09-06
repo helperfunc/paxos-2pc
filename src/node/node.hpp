@@ -65,6 +65,7 @@ struct Instance {
   std::map<std::string, msg::PreparePtr> prepares;
   std::map<std::string, msg::CommitPtr> commits;
   std::vector<msg::PreparePtr> proof;  // the 2f+1 prepares that made us prepared
+  msg::Sig proof_sig;                  // or the one combined signature that did
   Status status = Status::kNone;
 
   // The highest view in which this replica became prepared for this sequence
@@ -78,6 +79,7 @@ struct Instance {
   std::string prepared_digest;
   msg::PrePreparePtr prepared_pre_prep;
   std::vector<msg::PreparePtr> prepared_proof;
+  msg::Sig prepared_sig;
 
   bool sent_prepare = false;
   bool sent_commit = false;
@@ -248,10 +250,10 @@ class Node {
   void handle_prepare(const msg::PreparePtr& pr);
   void check_prepare_cert(Instance& inst);
   void send_prepare_cert(Instance& inst);
-  void apply_prepared(Instance& inst, std::vector<msg::PreparePtr> proof);
+  void apply_prepared(Instance& inst, std::vector<msg::PreparePtr> proof, msg::Sig sig);
   void handle_prepare_cert(const msg::PrepareCertPtr& cert);
   bool valid_prepare_proof(int view, int seq, const std::string& digest,
-                           const std::vector<msg::PreparePtr>& prepares);
+                           const std::vector<msg::PreparePtr>& prepares, const msg::Sig& sig);
   void handle_commit(const msg::CommitPtr& cm);
   void check_commit_cert(Instance& inst);
   void handle_commit_cert(const msg::CommitCertPtr& cert);
@@ -261,12 +263,31 @@ class Node {
   void try_execute();
   void execute(Instance& inst);
 
+  // --- threshold signatures (node/threshold.cpp)
+  int party() const;
+  std::pair<tsig::SharePtr, tsig::SharePtr> prepare_shares(int view, int seq, const std::string& digest);
+  tsig::SharePtr commit_share(int view, int seq, const std::string& digest);
+  msg::Sig combine(const tsig::Group& g, const std::vector<std::uint8_t>& stmt,
+                   const std::vector<tsig::Share>& shares, int seq);
+  msg::Sig combine_prepared(int view, int seq, const std::string& digest,
+                            const std::vector<msg::PreparePtr>& prepares);
+  msg::Sig combine_full(int view, int seq, const std::string& digest, const std::vector<msg::PreparePtr>& prepares);
+  msg::Sig combine_committed(int view, int seq, const std::string& digest,
+                             const std::vector<msg::CommitPtr>& commits);
+  bool verify_prepared_sig(int view, int seq, const std::string& digest, const msg::Sig& sig) const;
+  bool verify_full_sig(int view, int seq, const std::string& digest, const msg::Sig& sig) const;
+  bool verify_committed_sig(int view, int seq, const std::string& digest, const msg::Sig& sig) const;
+  bool valid_prepare_vote(const msg::Prepare& pr);
+  bool valid_commit_vote(const msg::Commit& cm);
+  template <class M>
+  void measure_cert(const M& cert);
+
   // --- the optimistic fast path (node/fastpath.cpp)
   static std::vector<msg::PreparePtr> all_prepares_of(const std::map<std::string, msg::PreparePtr>& m);
   void send_full_prepare_cert(Instance& inst);
   void arm_fast_path(Instance& inst);
   void fast_path_expired(int epoch, int view, int seq);
-  void apply_full_prepared(Instance& inst, std::vector<msg::PreparePtr> proof);
+  void apply_full_prepared(Instance& inst, std::vector<msg::PreparePtr> proof, msg::Sig sig);
   void handle_full_prepare_cert(const msg::FullPrepareCertPtr& cert);
 
   // --- checkpointing (node/checkpoint.cpp)
@@ -350,6 +371,10 @@ class Node {
   // falling back to the commit phase. Zero turns the fast path off; see
   // node/fastpath.cpp.
   std::chrono::milliseconds fast_wait_{0};
+
+  // threshold_ makes the vote messages carry Shoup threshold signature shares
+  // and the certificates a single combined signature; see node/threshold.cpp.
+  bool threshold_ = false;
 
   std::map<std::string, msg::RequestPtr> pending_;
   std::vector<std::string> pending_order_;

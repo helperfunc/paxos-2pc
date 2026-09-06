@@ -49,6 +49,15 @@ std::vector<std::string> Node::log_lines() const {
       "invalid-signatures-dropped={} foreign-epoch-drops={} in-dark-drops={} other-rejects={}",
       stats_.executed, stats_.pre_prepares_sent, stats_.view_changes_sent, stats_.new_views_sent,
       stats_.invalid_sigs, stats_.stale_epoch, stats_.dark_drops, stats_.rejected));
+  // The certificate accounting belongs to the threshold-signature bonus and is
+  // printed only when that is switched on; on a plain run a certificate is the
+  // quorum of ed25519 votes it always was and there is nothing new to report.
+  if (threshold_ && stats_.cert_count > 0) {
+    out.push_back(std::format(
+        "certificates-issued={} authentication=\"threshold signature\" mean-encoded-size={} bytes "
+        "bad-shares-dropped={}",
+        stats_.cert_count, stats_.cert_bytes_sum / stats_.cert_count, stats_.bad_shares));
+  }
   if (fast_wait_.count() > 0) {
     out.push_back(std::format(
         "fast-path-wait={}ms full-certificates-issued={} committed-fast={} committed-slow={} fallbacks={}",

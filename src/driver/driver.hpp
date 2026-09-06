@@ -49,6 +49,10 @@ struct Config {
   // path off and runs the original two-phase protocol, which is the default.
   int checkpoint_period = node::kDefaultCheckpointPeriod;
   Millis fast_path_wait{0};
+  // threshold_signatures makes the vote messages carry Shoup threshold
+  // signature shares and the certificates one combined signature instead of a
+  // quorum of ed25519 votes.
+  bool threshold_signatures = false;
   // first_epoch, when positive, makes this driver number its own flushes from
   // it rather than drawing from the process-wide counter. The flush epoch is
   // inside every signed body and therefore inside every request digest, so a
