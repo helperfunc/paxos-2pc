@@ -23,6 +23,7 @@
 #include "node/node.hpp"
 #include "testcase/testcase.hpp"
 #include "transport/mem.hpp"
+#include "tsig/tsig.hpp"
 
 TEST_SUITE("fastpath") {
 
@@ -35,12 +36,13 @@ using Millis = std::chrono::milliseconds;
 // ---------------------------------------------------------------------------
 
 // Fixture owns a network and one live, flushed replica with the fast path
-// armed. A wait of zero switches it off.
+// armed. A wait of zero switches it off, and threshold puts the replica on
+// Shoup shares instead of ed25519 votes.
 struct Fixture {
   transport::MemNetwork net;
   std::unique_ptr<node::Node> n;
 
-  Fixture(const std::string& id, Millis wait) {
+  Fixture(const std::string& id, Millis wait, bool threshold = false) {
     n = std::make_unique<node::Node>(id, net.endpoint(id), false);
     n->start();
     msg::ControlReq req;
@@ -48,6 +50,7 @@ struct Fixture {
     req.cfg.alive = true;
     req.cfg.replica_timeout_ms = 60000;
     req.cfg.fast_path_wait_ms = static_cast<int>(wait.count());
+    req.cfg.threshold_signatures = threshold;
     n->control(req);
   }
   ~Fixture() {
@@ -167,6 +170,36 @@ std::shared_ptr<msg::FullPrepareCert> full_prepare_cert(const std::string& leade
   c->digest = pp->digest;
   c->pre_prep = pp;
   c->prepares = prepares_of(pp->view, pp->seq, pp->digest, from);
+  c->from = leader;
+  c->sig = keys::sign_as(leader, c->sign_bytes());
+  return c;
+}
+
+// full_threshold_cert is the same certificate as a collector running on
+// threshold signatures builds it: not 3f+1 votes but one genuine n-of-n
+// signature over the all-prepared statement, combined from a share of every
+// replica. Nothing here is a stub -- the shares are real and the combined
+// signature verifies under the full key -- because what the test is about is
+// what a replica does with a proof of exactly this shape.
+std::shared_ptr<msg::FullPrepareCert> full_threshold_cert(const std::string& leader, const msg::PrePreparePtr& pp) {
+  auto f = tsig::full_key();
+  REQUIRE(f.has_value());
+  const auto stmt = msg::all_prepared_statement(0, pp->view, pp->seq, pp->digest);
+  std::vector<tsig::Share> shares;
+  for (int i = 1; i <= msg::kN; ++i) {
+    auto sh = tsig::sign(**f, i, stmt);
+    REQUIRE(sh.has_value());
+    shares.push_back(std::move(*sh));
+  }
+  const auto sig = (*f)->combine(stmt, shares);
+  REQUIRE(sig.has_value());
+
+  auto c = std::make_shared<msg::FullPrepareCert>();
+  c->view = pp->view;
+  c->seq = pp->seq;
+  c->digest = pp->digest;
+  c->pre_prep = pp;
+  c->thresh_sig = *sig;
   c->from = leader;
   c->sig = keys::sign_as(leader, c->sign_bytes());
   return c;
@@ -372,6 +405,41 @@ TEST_CASE("a fast-path commit still travels in a view change") {
   auto nv = new_view(2, "n2", p);
   f.deliver(msg::Kind::kNewView, [&](msg::Envelope& e) { e.new_view = nv; });
   CHECK(f.n->run_on([&] { return f.n->current_view(); }) == 2);
+  CHECK_MESSAGE(f.status_of(1) == node::Status::kE, "view 2 re-proposed an executed slot and lost the execution");
+  CHECK_MESSAGE(f.balance_of("A") == 9, "the executed transfer was undone");
+}
+
+// The same guarantee with threshold signatures on, which is where the proof
+// changes shape. A replica that commits on the fast path then holds no prepares
+// at all: its whole proof is the n-of-n signature over the *all-prepared*
+// statement, and that is what the P set of its VIEW-CHANGE carries. The next
+// leader has to accept it as evidence that a quorum prepared, because it says
+// all 3f+1 did, which is strictly the stronger claim. Without that the
+// VIEW-CHANGE is rejected entry and all, and a view change after a threshold
+// fast-path commit cannot complete.
+TEST_CASE("a threshold fast-path commit still travels in a view change") {
+  Fixture f("n3", Millis(100), /*threshold=*/true);
+  auto req = transfer_request("A", "A", "B", 1, 1);
+  auto pp = pre_prepare("n1", 1, 1, req);
+  f.deliver(msg::Kind::kPrePrepare, [&](msg::Envelope& e) { e.pre_prepare = pp; });
+
+  auto cert = full_threshold_cert("n1", pp);
+  f.deliver(msg::Kind::kFullPrepareCert, [&](msg::Envelope& e) { e.full_prepare_cert = cert; });
+  REQUIRE_MESSAGE(f.status_of(1) == node::Status::kE, "the n-of-n certificate was not accepted at all");
+
+  const auto p = f.n->run_on([&] { return f.n->prepared_certificates(0); });
+  REQUIRE_MESSAGE(p.size() == 1, "the fast-path instance is missing from the view-change P set");
+  CHECK(p[0].seq == 1);
+  CHECK(p[0].digest == req->digest);
+  CHECK_MESSAGE(!p[0].thresh_sig.empty(), "the P entry carries no threshold signature");
+  CHECK_MESSAGE(p[0].prepares.empty(), "the P entry carries votes, so it is not the threshold proof at issue");
+
+  // A view that re-proposes the slot must not lose the execution, which means
+  // the next leader must have accepted the all-prepared signature as proof.
+  auto nv = new_view(2, "n2", p);
+  f.deliver(msg::Kind::kNewView, [&](msg::Envelope& e) { e.new_view = nv; });
+  CHECK_MESSAGE(f.n->run_on([&] { return f.n->current_view(); }) == 2,
+                "the NEW-VIEW was rejected: the all-prepared signature was not accepted as a prepare proof");
   CHECK_MESSAGE(f.status_of(1) == node::Status::kE, "view 2 re-proposed an executed slot and lost the execution");
   CHECK_MESSAGE(f.balance_of("A") == 9, "the executed transfer was undone");
 }

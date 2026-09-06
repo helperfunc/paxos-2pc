@@ -113,9 +113,11 @@ void Node::fast_path_expired(int epoch, int view, int seq) {
 //
 // Recording it as prepared is not bookkeeping, it is the safety condition. The
 // entry has to appear in the P set of every VIEW-CHANGE this replica sends from
-// now on, because that is how the next leader learns the request was agreed;
-// the 3f+1 prepares that came with the certificate are a proof a quorum of
-// 2f+1, so valid_prepare_proof accepts them unchanged.
+// now on, because that is how the next leader learns the request was agreed.
+// Whichever form the certificate took is what travels: the 3f+1 prepares are a
+// proof a quorum of 2f+1 and valid_prepare_proof accepts them unchanged, and
+// the n-of-n signature says the same thing about the same instance, which is
+// why valid_prepare_proof accepts the all-prepared statement's signature too.
 void Node::apply_full_prepared(Instance& inst, std::vector<msg::PreparePtr> proof, msg::Sig sig) {
   if (byz_.crash) return;
   inst.proof = std::move(proof);

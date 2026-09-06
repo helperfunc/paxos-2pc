@@ -811,10 +811,23 @@ void Node::handle_prepare_cert(const msg::PrepareCertPtr& cert) {
 // individual votes. A replica accepts whichever it is sent, so a set can be run
 // either way and a certificate built under one rule is still readable under the
 // other.
+//
+// The n-of-n signature over the all-prepared statement counts too, because it
+// is strictly the stronger claim: it says all 3f+1 prepared, and a quorum is
+// 2f+1 of them. It is the only proof a replica which committed on the fast path
+// with threshold signatures on can offer -- no quorum signature was ever made
+// for that instance, and the votes are shares carrying no ed25519 signature of
+// their own -- and it is what the P set of its VIEW-CHANGE carries, so without
+// this branch a view change after a threshold fast-path commit rejects the
+// whole VIEW-CHANGE and the slot cannot be re-proposed. The
+// two keys sign different statements (msg::all_prepared_statement), so neither
+// signature stands in for the other by accident: a quorum of shares can sign
+// PREPARED and nothing else, which is what keeps a 2f+1 signature from passing
+// as a full certificate in handle_full_prepare_cert.
 bool Node::valid_prepare_proof(int view, int seq, const std::string& digest,
                                const std::vector<msg::PreparePtr>& prepares, const msg::Sig& sig) {
   if (!sig.empty()) {
-    if (!verify_prepared_sig(view, seq, digest, sig)) {
+    if (!verify_prepared_sig(view, seq, digest, sig) && !verify_full_sig(view, seq, digest, sig)) {
       ++stats_.invalid_sigs;
       event(std::format("rejected certificate seq={}: the threshold signature does not verify", seq));
       return false;

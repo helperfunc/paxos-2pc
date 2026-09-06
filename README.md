@@ -834,12 +834,19 @@ port had to make.
    (§15.3). Both keys are dealt over the same modulus, and an RSA signature is
    the unique *e*'th root of the message in Q_N, so a genuine 2f+1 signature
    over the prepare statement *is* the n-of-n signature over that same
-   statement: in the Go version a faulty collector holding a plain quorum of
-   shares can present its combined signature as a full certificate, and every
-   replica will skip the commit phase on the strength of five votes. The full
-   key here signs an `ALL-PREPARED` statement instead of `PREPARED`, which costs
-   nothing — the two keys never have to agree on anything — and makes the claim
-   the fast path rests on actually true. `test/test_threshold.cpp` checks it.
+   statement: a faulty collector holding a plain quorum of shares could present
+   its combined signature as a full certificate, and every replica would skip
+   the commit phase on the strength of five votes. The full key here signs an
+   `ALL-PREPARED` statement instead of `PREPARED`, which costs nothing — the two
+   keys never have to agree on anything — and makes the claim the fast path
+   rests on actually true. The consequence is that `valid_prepare_proof` has to
+   accept *either* statement's signature, because the all-prepared one is all a
+   fast-path commit has to offer its next `VIEW-CHANGE` (§15.3).
+   `test/test_threshold.cpp` and `test/test_fastpath.cpp` check both halves.
+   This started as a departure from the Go version, which signed the same
+   statement under both keys; the Go original has since taken the same fix
+   (`bc30291`), so the two now agree and this entry records the reasoning rather
+   than a live difference.
 9. **`Driver::Config::first_epoch`.** The flush epoch is inside every signed
    body and therefore inside every request digest, so a report only reproduces a
    standalone run's digests if its sets are numbered the way a standalone run
@@ -1095,7 +1102,9 @@ That argument needs *every* replica, so a `FULL-PREPARE-CERT` carrying fewer tha
 relabel a plain quorum and replicas would skip the phase on the strength of five
 votes. The other half is bookkeeping: a replica that committed this way records
 the instance as **prepared**, with the seven prepares as its proof, so it still
-travels in the `P` set of every later `VIEW-CHANGE`.
+travels in the `P` set of every later `VIEW-CHANGE`. With `--threshold-signatures`
+that proof is not the seven prepares but the one n-of-n signature (§15.3), which
+is why a `P` entry is accepted on either.
 
 Which sets can take it is narrower than "no Byzantine replicas": all seven have
 to be live and each has to vote in the view that orders the request.
@@ -1152,9 +1161,22 @@ result, and only then verifies proofs and retries without the shares that fail.
 
 The fast path gets a **second, n-of-n key** rather than reusing the quorum one: a
 combined `2f+1` signature proves five signers and no more. The two keys share a
-modulus and differ in their sharing polynomial — and, in this port only, in the
-statement they sign; §12 explains why the second difference is necessary and why
-the Go original is forgeable without it.
+modulus and differ in their sharing polynomial *and* in the statement they sign:
+the quorum key signs `PREPARED`, the full key `ALL-PREPARED` over the same
+`(epoch, view, seq, digest)`. §12 item 8 explains why sharing the modulus makes
+the second difference necessary rather than decorative.
+
+**Its consequence for the view change.** A replica that commits on the fast path
+with this feature on collected no votes and no quorum signature for that
+instance: the n-of-n signature is the *only* proof it holds, so that is what the
+`P` set of its `VIEW-CHANGE` carries. `valid_prepare_proof` therefore accepts
+either statement's signature — "all `3f+1` prepared" is strictly the stronger
+claim than "a quorum prepared", and because the two statements differ neither
+stands in for the other by accident. Without that branch a `NEW-VIEW` that
+re-proposes such a slot is rejected entry and all, and the first view change
+after a threshold fast-path commit cannot complete. `test/test_fastpath.cpp`
+pins that, and `test/test_threshold.cpp` pins the other direction: a quorum
+signature still cannot pass as a full certificate.
 
 **Measured**, on set 1:
 

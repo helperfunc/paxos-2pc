@@ -156,9 +156,9 @@ TEST_CASE("the fast path uses the n-of-n key") {
 // prepare statement and nothing else, and that is not what a
 // FULL-PREPARE-CERTIFICATE is checked against.
 //
-// This is the one place the port deliberately departs from the Go original,
-// which signs the same statement under both keys and is forgeable in exactly
-// this way.
+// The other half of the separation -- that a fast-path commit's n-of-n
+// signature is still accepted as evidence a quorum prepared, because it says
+// more -- is in test/test_fastpath.cpp, where the view-change machinery is.
 TEST_CASE("a quorum signature is not a full certificate") {
   auto q = tsig::quorum_key();
   auto f = tsig::full_key();
