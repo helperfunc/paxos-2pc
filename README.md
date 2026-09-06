@@ -82,7 +82,7 @@ printstatus <s>   status of sequence number s at every node  (PrintStatus)
 printstatus all   status of every sequence number
 printview         the new-view messages exchanged            (PrintView)
 printcheckpoints  the checkpoints every node holds          (PrintCheckpoints)
-printall          everything --auto prints for a set         (§6)
+printall          replay the last set's report               (§6)
 bench [k=v ...]   run the SmallBank benchmark               (§9)
 state             compact per-node status table
 help              show the command list
@@ -509,6 +509,16 @@ ends in an outcome somebody has reported.
   nothing extra at all. The `N/M replied` line keeps its old meaning: replies
   that arrived before the client gave up.
 
+  A set's late outcomes are **collected once, when that set's report is
+  rendered** (§6): the driver takes the batch that has arrived since the last
+  report and it becomes part of the rendered text, which is why `printall` can
+  replay it and why replaying never consumes a fresh batch. A reply that lands
+  *while* the report is being rendered has therefore missed it, and is reported
+  by the next set's report, or — if there is no next set — by the `FINAL
+  REPORT`. Every late outcome is reported exactly once either way; the run's
+  boundary between the two is where the rendering of a report happened to fall,
+  which is why the final report exists.
+
 The remaining "unknown" case is a request that was still sitting unexecuted in
 some replica's log when the run ended — for example the last transaction of
 `demo.csv`, whose set leaves only two connected replicas. The final report names
@@ -567,21 +577,50 @@ the late outcomes if there are any (§5.12). `PrintCheckpoints` joins that dump,
 after PrintDB, only when `--checkpoint-period` was given; the command itself is
 always available at the prompt.
 
-**`printall`** prints that whole block at the prompt, for the most recently
-completed set: the same sections, in the same order, with the same late outcomes
-appended. It is not a second copy of the formatting — it calls the one function
-that prints a set's report, asking for every section — so the prompt and `--auto`
-cannot come to print different things. Before any set has completed it says so
-in one line.
+### One rendering, and what each mode prints of it
 
-**`--auto --summary`** is the other end of the same choice: each set prints its
-header, the transaction results with the reply-count line, and PrintDB, and
-nothing else — no PrintStatus, PrintView, PrintLog or PrintCheckpoints. The late
-outcomes are still appended where they belong (§5.12), and the final report
-still closes the run. It is a filter on the sections, not a second report
-format, which is why the results and the datastore come out identical to the
-full run's. Without `--auto` the flag does nothing: at the prompt a section is
-printed because it was asked for.
+A set's report is **rendered when the set completes** — in every mode, including
+at the interactive prompt — into an ordered list of `(section, text)` pairs:
+results, PrintDB, PrintCheckpoints (only if checkpointing was asked for),
+PrintView, PrintStatus-all, PrintLog for each node, late outcomes. Rendering
+happens at the moment `--auto` prints, and nothing is rendered twice. What a
+mode *prints* is a selection from that list:
+
+| mode | prints |
+|---|---|
+| `--auto` | the whole report |
+| `--auto --summary` | the results, PrintDB and the late outcomes |
+| the prompt | the results and the late outcomes — the answer to `next` |
+| `printall` | the whole report again, verbatim |
+
+**`printall`** prints the stored report of the most recently completed set,
+character for character: it is a *replay* of what was rendered when that set
+finished, never a fresh query. It is therefore the very block `--auto` printed
+for that set — the same numbers, the same log entries, the same late outcomes,
+the same `*` disconnection marks — however far the deployment has moved on
+since. Before any set has completed it says so in one line.
+
+The individual print commands (`printdb`, `printlog`, `printstatus`,
+`printview`, `printcheckpoints`, `state`) are the opposite: they query the live
+system and show it as it is *now*. So after a `bench`, which reconnects every
+replica and drives new operations through the same log, `printall` and `printdb`
+legitimately disagree — the replay describes the set, the command describes the
+cluster.
+
+**`--auto --summary`** takes the same rendered report and prints three of its
+sections: the transaction results with the reply-count line, PrintDB, and the
+late outcomes (§5.12) — no PrintStatus, PrintView, PrintLog or PrintCheckpoints.
+The set header and the final report are not per-set sections and stay. Because
+it selects sections rather than rendering a second time, the results and the
+datastore come out identical to the full run's, and a `printall` at the prompt
+still has every section to hand. Without `--auto` the flag does nothing: at the
+prompt a section is printed because it was asked for.
+
+`test/test_report.cpp` holds all of this down from the outside: that `printall`
+reproduces the block a real `--auto` run printed byte for byte, that a `bench`
+between the set and the replay changes nothing in it while the same print
+function asked live answers differently, and that `--summary` prints exactly the
+selected sections of the rendered report, unchanged.
 
 ---
 
