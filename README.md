@@ -43,6 +43,7 @@ own process, and after each set drops into a prompt:
   printstatus [seq]  status of one sequence number (or all) at every replica
   printlog [node]    log of one replica (or all)
   printview          every NEW-VIEW message of this set
+  printcheckpoints   the checkpoints and state transfers of this set
   quit               stop
 ```
 
@@ -54,7 +55,8 @@ own process, and after each set drops into a prompt:
 ```
 
 In `--auto` mode every set is followed by `PrintDB`, `PrintStatus` for every
-sequence number seen, `PrintView`, and `PrintLog` for all seven replicas.
+sequence number seen, `PrintView`, `PrintCheckpoints`, and `PrintLog` for all
+seven replicas.
 
 ### Useful flags
 
@@ -71,6 +73,7 @@ sequence number seen, `PrintView`, and `PrintLog` for all seven replicas.
 | `--max-retries` | `4` | attempts a request must have had before it may be abandoned (the floor of the retry rule; see §7.1) |
 | `--stall-window` | `0` = 4 client timers | how long the hub must go without a reply for **any** client before a request may be abandoned |
 | `--max-attempts` | `20` | hard cap on the transmissions of one request |
+| `--checkpoint-period` | `100` | executed requests between two checkpoints (§10.1); 0 or less turns checkpointing off |
 | `--stagger` | `10ms` | delay between successive request submissions |
 
 ### Starting a replica by hand
@@ -206,7 +209,7 @@ the test set the message belongs to; see §9.1 for what that buys.
 | `COMMIT` | `"COMMIT"`, epoch, view, seq, digest, from |
 | `COMMIT-CERT` | `"COMMIT-CERT"`, epoch, view, seq, digest, from, number of commits |
 | `REPLY` | `"REPLY"`, epoch, view, timestamp, client, from, result, balance, read-only flag |
-| `VIEW-CHANGE` | `"VIEW-CHANGE"`, epoch, new view, min-s, from, and (seq, view, digest) for every entry of P |
+| `VIEW-CHANGE` | `"VIEW-CHANGE"`, epoch, new view, min-s, the min-s state digest, from, the sender of every checkpoint in C, and (seq, view, digest) for every entry of P |
 | `NEW-VIEW` | `"NEW-VIEW"`, epoch, view, from, the (from, view) of every view-change in V, and the (seq, digest) of every pre-prepare in O |
 
 A certificate's own signature covers only its header; the messages it carries
@@ -286,8 +289,11 @@ been executed is answered from the stored reply without touching the log.
 
 ## 5. View change
 
-The view-change routine is the original PBFT one. Checkpointing is not
-implemented, so `min-s` is always 0 and the P set is never truncated.
+The view-change routine is the original PBFT one. With checkpointing (§10.1)
+`min-s` is the sender's latest stable checkpoint and the P set is truncated to
+what it prepared above that; at the shipped checkpoint period no supplied set
+ever reaches a checkpoint, so `min-s` is 0 throughout and the P set is never
+truncated. Everything below describes that case, and §10.1 the difference.
 
 * Every replica keeps a set of **pending** requests: requests it has seen (from
   a client, from a relay, or inside a pre-prepare) that it has not executed. A
@@ -531,6 +537,12 @@ the control RPC and render it; nothing is scraped from replica stdout.
   collected, size of the prepare certificate it holds), the requests still
   pending, and the ordered event trace (pre-prepares, adoptions, rejections,
   attacks applied, timer expiries, view changes, executions).
+* **`PrintCheckpoints`** — one block per replica: the checkpoint period it is
+  running, how far it has executed, its latest stable checkpoint, then one line
+  per sequence number it holds checkpoints for (its own digest, how many of the
+  messages it holds agree, whether that is a stable certificate, and who signed
+  them), and finally any state it fetched from a peer and installed. §10.1 has
+  a worked example.
 * **`PrintView`** — every `NEW-VIEW` message exchanged during the current set,
   deduplicated across replicas, with **all** of its parameters: the view, the
   new leader, which replicas accepted it, the full `V` set (each `VIEW-CHANGE`
@@ -644,14 +656,129 @@ going away, and it must never stop without saying why.
 
 ---
 
-## 10. Known limitations
+## 10. The bonus optimisations
 
-* **No checkpointing.** It is listed as a bonus in the spec. The consequences
-  are visible and expected: a replica that a Byzantine leader keeps in the dark
-  (set 4, `n6`) never catches up, so it shows `X` and a stale datastore; and
-  stale pre-prepares from an abandoned view are never garbage-collected, which
-  is why set 8 still shows `PP` entries at sequence numbers 5–8 after the view
-  change re-ordered the same requests at 1–4.
+The specification lists four optional optimisations (§3 of the handout). This
+section covers the ones that are implemented, what each changes about the
+supplied test file, and what it costs.
+
+### 10.1 Checkpointing
+
+Decentralised, PBFT style. After executing every `--checkpoint-period`'th
+request a replica multicasts a signed `CHECKPOINT(n, d, i)`, where `n` is its
+execution point and `d` is the SHA-256 digest of its **state**: the datastore
+and the per-client last-reply table, both in a canonical, sorted encoding. No
+leader is involved.
+
+| message | signed body |
+| --- | --- |
+| `CHECKPOINT` | `"CHECKPOINT"`, epoch, seq, state digest, from |
+| `STATE-REQUEST` | `"STATE-REQUEST"`, epoch, seq, digest, from |
+| `STATE-RESPONSE` | `"STATE-RESPONSE"`, epoch, seq, digest, from, the state itself |
+
+The state digest covers the last-reply table as well as the balances, so two
+replicas that reached the same balances by different routes do not produce the
+same checkpoint — and a replica that installs somebody else's state inherits the
+exactly-once table with it and cannot re-execute a retransmitted request.
+
+**Two thresholds, deliberately different.**
+
+* A checkpoint is **stable** at `n` when a replica holds `2f+1 = 5`
+  `CHECKPOINT`s for `n` that agree on `d`. That is the strong certificate, and
+  it is what a `VIEW-CHANGE` carries as `min-s`.
+* A **state transfer** is triggered by `f+1 = 3` matching checkpoints above the
+  replica's own execution point. `f+1` is enough because at least one of them is
+  honest and an honest replica only ever checkpoints a state it actually
+  executed; the fetched state is re-digested and compared with `d` before it is
+  installed, so a faulty peer can fail to help but cannot mislead. This is
+  PBFT's own rule for state transfer, and the weaker threshold is not a
+  shortcut — it is what makes the mechanism work where it is most needed. In
+  **set 4** the in-dark `n6` can only ever hear from four replicas: `n7` is not
+  live and the leader is the one hiding from it. A `2f+1` rule would strand it
+  exactly where checkpointing is supposed to rescue it.
+
+The `STATE-REQUEST` goes to every replica in the certificate rather than to one
+of them. A certificate names at most seven replicas, so the traffic is trivial,
+and asking only the first stalls the whole mechanism whenever that replica is
+the Byzantine member, has gone away, or — when the certificate arrives
+second-hand inside a `VIEW-CHANGE` — is not in this set at all.
+
+**Nothing is garbage-collected.** The handout is explicit that the data of
+completed consensus instances must be kept, so `PrintLog` and `PrintStatus`
+still answer for sequence numbers below a stable checkpoint, and the snapshot
+behind *every* checkpoint is retained so that a peer catching up later can still
+be served. What a stable checkpoint buys here is the boundary, not the space.
+
+**The view change.** `VIEW-CHANGE` now carries `min-s`, the sender's latest
+stable checkpoint, and `C`, the `2f+1` matching `CHECKPOINT`s that prove it; its
+`P` set holds only what it prepared **above** `min-s`. A receiver rejects a
+`min-s` without a valid certificate, and rejects a `P` entry at or below a
+certified `min-s` — otherwise a replica could truncate its history and
+re-propose what the checkpoint already settled. `NEW-VIEW`'s `min-s` is the
+highest one any view-change in `V` proves, and `O` covers `min-s+1 .. max-s`
+instead of `1 .. max-s`. A replica whose execution point is below `min-s` cannot
+fill that gap from `O` — nothing re-proposes those sequence numbers — so
+installing the new view makes it adopt the certificates in `V`, see `f+1`
+matching checkpoints ahead of itself, and fetch the state.
+
+**A crashed replica does not catch up.** It records the checkpoints it receives,
+as the handout requires, but installing a state it never executed would advance
+the protocol further than any of the messages it is withholding. Without that
+rule the crashed `n2` of set 3 ends the set with the real balances instead of
+its untouched ten units.
+
+**`PrintCheckpoints`** is the new inspection command (`printcheckpoints`,
+`checkpoints` or `cp` at the prompt; part of `--auto`). Set 4 at
+`--checkpoint-period 2`:
+
+```
+n1   period=2    executed-to=4    stable=4 digest=4fb67464
+      seq=2    own=b57dc69b      matching=5/5 stable=true  from=[n1, n2, n3, n4, n5]
+      seq=4    own=4fb67464      matching=5/5 stable=true  from=[n1, n2, n3, n4, n5]
+...
+n6   period=2    executed-to=4    stable=4 digest=4fb67464
+      seq=2    own=b57dc69b      matching=5/5 stable=true  from=[n2, n3, n4, n5, n6]
+      seq=4    own=4fb67464      matching=5/5 stable=true  from=[n2, n3, n4, n5, n6]
+      installed the state of checkpoint seq=2 digest=b57dc69b from n4
+      installed the state of checkpoint seq=4 digest=4fb67464 from n3
+n7   period=2    executed-to=0    stable=0
+```
+
+**What it changes about the test file.** The shipped period is **100 executed
+requests**, PBFT's usual window, and no supplied set reaches it — the longest,
+set 10, executes fifty. So `pbftbank run` with its defaults produces exactly the
+results in §12 and checkpointing is inert. Lower the period and one thing
+changes, and only one:
+
+| run | what changes |
+| --- | --- |
+| `--checkpoint-period 3`, whole file | **set 4**: the in-dark `n6` ends with `9 10 10 11 10 10 10 10 10 10` instead of an untouched datastore — the state at sequence number 3, the last checkpoint boundary it crossed. Every other set, view count, reply count and duration is unchanged, `n2` in set 3 included. |
+| `--checkpoint-period 2`, set 4 | `n6` crosses the boundary at 4 as well and ends with `9 10 10 10 11 10 10 10 10 10`, identical to the five replicas that could see the leader. |
+
+That `n6` stops at a *prefix* of the agreed history at period 3 rather than at
+its end is not a defect: a checkpoint promises a state some quorum executed, and
+a replica that hears nothing else catches up to the last boundary and no
+further. It is four transfers better than the fresh datastore the same replica
+used to end with, and §11 no longer has to excuse it.
+
+---
+
+## 11. Known limitations
+
+* **Checkpointing is off at the shipped period.** It is implemented (§10.1), but
+  the default window is a hundred executed requests and no supplied set reaches
+  it, so at the defaults the consequences of not having it are still visible: a
+  replica that a Byzantine leader keeps in the dark (set 4, `n6`) does not catch
+  up, and shows `X` and a stale datastore. `--checkpoint-period 3` fixes that
+  and changes nothing else. Nothing is garbage-collected in either case — the
+  handout forbids it — so set 8 still shows `PP` entries at sequence numbers
+  5–8 after the view change re-ordered the same requests at 1–4.
+* **A replica that catches up by state transfer has no log for the sequence
+  numbers it skipped.** It installs the state, marks whatever entries it does
+  hold as executed, and continues; `PrintStatus` shows `X` for instances it
+  never received, because a checkpoint moves the state and cannot invent a log
+  the replica never saw. It also sends no replies for those requests, which is
+  harmless — the replicas that executed them normally already did.
 * **No threshold signatures.** Certificates carry `2f+1` individual signatures,
   so a certificate is `O(n)` bytes rather than constant.
 * **Client faults are not modelled.** The spec only asks for faulty replicas,
@@ -669,7 +796,7 @@ going away, and it must never stop without saying why.
 
 ---
 
-## 11. Results on the supplied test files
+## 12. Results on the supplied test files
 
 `pbftbank run --tests tests/testcases.csv --auto` (seven real processes over TCP):
 
@@ -704,7 +831,8 @@ balances must still add up to 100, whatever else it did.
 **Agreement** compares datastores, so it needs a replica to compare against, and
 not every replica may serve. A Byzantine one may hold anything, and one that a
 Byzantine node keeps in the dark legitimately falls behind because there is no
-checkpointing (§10). The **reference is therefore the first live replica that is
+checkpointing is off at the shipped period (§10.1). The **reference is therefore
+the first live replica that is
 honest, answering and not an in-dark target**, and every other replica meeting
 the same three conditions is compared against it — which is why the report names
 the reference and counts the replicas the comparison was drawn from. Set 10 is
@@ -746,7 +874,7 @@ That is the retry rule working, not failing: the replicas really were answering.
 A set with no trailing read finishes in the 12 s the four transfers take.
 
 
-### 11.1 Set 10 under load
+### 12.1 Set 10 under load
 
 Set 10 is the set that notices how busy the machine is, and it used to notice
 badly. Fifty transfers are in flight at once, so a replica's pending set stays
@@ -828,7 +956,7 @@ expected `3 × ta` plus processing. The whole `testcases.csv` run takes about
 
 ---
 
-## 12. Acknowledgments
+## 13. Acknowledgments
 
 This code was written with the assistance of an AI coding tool (Claude, by
 Anthropic), used for design discussion, code generation and debugging. The

@@ -47,6 +47,12 @@ const (
 	maxTimeout      = 8 * time.Second
 )
 
+// DefaultCheckpointPeriod is PBFT's usual window: a checkpoint every hundredth
+// executed request. No supplied test set reaches it -- the longest, set 10,
+// executes fifty -- so checkpointing is inert on the shipped defaults and the
+// tests that exercise it lower the period.
+const DefaultCheckpointPeriod = 100
+
 // instance is the replica's log entry for one sequence number.
 type instance struct {
 	seq      int
@@ -127,6 +133,13 @@ type Node struct {
 	balances   map[string]int
 	applied    map[string]execResult // request digest -> execution result
 	lastTS     map[string]int64
+	// lastReply is the reply the replica last produced for each client. It is
+	// part of the state a checkpoint covers, so that a replica which installs
+	// somebody else's state can still answer a retransmission exactly once.
+	lastReply map[string]execResult
+
+	// chk is the checkpointing sub-state; see checkpoint.go.
+	chk *checkpointState
 
 	pending      map[string]*pendingReq
 	pendingOrder []string
@@ -197,6 +210,10 @@ func (n *Node) resetLocked() {
 	}
 	n.applied = map[string]execResult{}
 	n.lastTS = map[string]int64{}
+	n.lastReply = map[string]execResult{}
+	// Checkpointing is off until a flush installs a period, so a replica that
+	// was never configured produces nothing.
+	n.chk = newCheckpointState(0)
 	n.pending = map[string]*pendingReq{}
 	n.pendingOrder = nil
 	n.viewChanging = false
@@ -246,6 +263,7 @@ func (n *Node) Control(req msg.ControlReq) msg.ControlResp {
 		}
 		n.stallAfter = req.Cfg.StallAfterSends
 		n.stallLeft = req.Cfg.StallCycles
+		n.chk = newCheckpointState(req.Cfg.CheckpointPeriod)
 		if n.stallLeft <= 0 {
 			n.stallLeft = -1 // keep cycling for the rest of the set
 		}
@@ -269,6 +287,8 @@ func (n *Node) Control(req msg.ControlReq) msg.ControlResp {
 	case msg.OpPrintView:
 		resp.NewViews = n.newViewDumpsLocked()
 		resp.Lines = n.viewChangeRoundLinesLocked()
+	case msg.OpPrintCheckpoints:
+		resp.Checkpoints = n.checkpointReportLocked()
 	}
 	resp.View = n.view
 	resp.Alive = n.alive
@@ -453,6 +473,12 @@ func (n *Node) Deliver(env *msg.Envelope) {
 		n.handleViewChange(env.ViewChange)
 	case msg.KindNewView:
 		n.handleNewView(env.NewView)
+	case msg.KindCheckpoint:
+		n.handleCheckpoint(env.Checkpoint)
+	case msg.KindStateRequest:
+		n.handleStateRequest(env.StateRequest)
+	case msg.KindStateResponse:
+		n.handleStateResponse(env.StateResponse)
 	}
 }
 
@@ -1080,6 +1106,7 @@ func (n *Node) tryExecute() {
 		}
 		n.lastExec++
 		n.execute(inst)
+		n.maybeCheckpointLocked()
 	}
 }
 
@@ -1124,6 +1151,7 @@ func (n *Node) execute(inst *instance) {
 	}
 	n.applied[d] = res
 	n.lastTS[req.Client] = req.Timestamp
+	n.lastReply[req.Client] = res
 	n.stats.Executed++
 	n.event("executed seq=%d %s -> %s balance(%s)=%d", inst.seq, req.String(), res.result, req.Sender, res.balance)
 	n.removePending(d)
@@ -1181,8 +1209,11 @@ func (n *Node) onTimeout(epoch, gen int) {
 	n.beginViewChange(target)
 }
 
-// preparedSetLocked collects the P set carried by a view-change message.
-func (n *Node) preparedSetLocked() []*msg.Prepared {
+// preparedSetLocked collects the P set carried by a view-change message:
+// everything the replica prepared *above* minS. Entries at or below the latest
+// stable checkpoint are covered by the certificate that travels with it, which
+// is the whole point of carrying one.
+func (n *Node) preparedSetLocked(minS int) []*msg.Prepared {
 	seqs := make([]int, 0, len(n.log))
 	for s := range n.log {
 		seqs = append(seqs, s)
@@ -1190,6 +1221,9 @@ func (n *Node) preparedSetLocked() []*msg.Prepared {
 	sort.Ints(seqs)
 	var out []*msg.Prepared
 	for _, s := range seqs {
+		if s <= minS {
+			continue
+		}
 		inst := n.log[s]
 		// The entry comes from what was prepared, not from the live status:
 		// see the comment on instance.preparedView.
@@ -1219,10 +1253,16 @@ func (n *Node) beginViewChange(target int) {
 	n.viewChanging = true
 	n.consecutive++
 	n.vcRounds = append(n.vcRounds, target)
-	vc := &msg.ViewChange{Epoch: n.setEpoch, NewView: target, MinS: 0, P: n.preparedSetLocked(), From: n.id}
+	minS, minSDig, C := n.stableCertLocked()
+	vc := &msg.ViewChange{
+		Epoch: n.setEpoch, NewView: target,
+		MinS: minS, MinSDigst: minSDig, C: C,
+		P: n.preparedSetLocked(minS), From: n.id,
+	}
 	vc.Sig = n.sign(vc)
 	n.stats.ViewChangesSent++
-	n.event("VIEW-CHANGE to view %d with %d prepared certificate(s)", target, len(vc.P))
+	n.event("VIEW-CHANGE to view %d with min-s=%d and %d prepared certificate(s)",
+		target, minS, len(vc.P))
 	n.broadcast(&msg.Envelope{Kind: msg.KindViewChange, From: n.id, ViewChange: vc})
 	n.recordViewChange(vc)
 	n.stopTimerLocked()
@@ -1251,9 +1291,20 @@ func (n *Node) validViewChange(vc *msg.ViewChange) bool {
 		n.badSig("VIEW-CHANGE")
 		return false
 	}
+	// min-s is only worth what its certificate proves, and the P set is only
+	// allowed to omit what min-s covers.
+	if !n.validCheckpointCert(vc.MinS, vc.MinSDigst, vc.C) {
+		return false
+	}
 	for _, p := range vc.P {
 		if p == nil || p.PrePrep == nil {
 			n.stats.Rejected++
+			return false
+		}
+		if p.Seq <= vc.MinS {
+			n.stats.Rejected++
+			n.event("rejected VIEW-CHANGE from %s: P entry at seq=%d is below min-s=%d",
+				vc.From, p.Seq, vc.MinS)
 			return false
 		}
 		if p.PrePrep.Seq != p.Seq || p.PrePrep.Digest != p.Digest || p.PrePrep.View != p.View {
@@ -1278,7 +1329,8 @@ func (n *Node) handleViewChange(vc *msg.ViewChange) {
 		return
 	}
 	n.recordViewChange(vc)
-	n.event("received VIEW-CHANGE for view %d from %s", vc.NewView, vc.From)
+	n.adoptCertLocked(vc.MinS, vc.C)
+	n.event("received VIEW-CHANGE for view %d from %s (min-s=%d)", vc.NewView, vc.From, vc.MinS)
 
 	// PBFT liveness rule: on f+1 view-change messages for views above our own,
 	// join the smallest of them even if our own timer has not expired.
@@ -1348,11 +1400,14 @@ func (n *Node) maybeSendNewView(view int) {
 }
 
 // buildO reconstructs the O set of a new-view message: for every sequence
-// number from 1 to the highest prepared one, the request from the P-set entry
-// with the highest view, or a no-op when nothing was prepared there.
+// number from min-s+1 to the highest prepared one, the request from the P-set
+// entry with the highest view, or a no-op when nothing was prepared there.
+// min-s is the highest stable checkpoint any view-change in V proves, and it is
+// 0 -- so O starts at 1, PBFT's un-checkpointed case -- whenever no replica has
+// a stable checkpoint yet.
 func buildO(epoch, view int, V []*msg.ViewChange, from string, sign func(msg.Signable) []byte) []*msg.PrePrepare {
 	best := map[int]*msg.Prepared{}
-	maxS := 0
+	minS, maxS := minSOf(V), 0
 	for _, vc := range V {
 		for _, p := range vc.P {
 			if p.Seq > maxS {
@@ -1364,8 +1419,11 @@ func buildO(epoch, view int, V []*msg.ViewChange, from string, sign func(msg.Sig
 			}
 		}
 	}
+	if maxS < minS {
+		maxS = minS
+	}
 	var O []*msg.PrePrepare
-	for s := 1; s <= maxS; s++ {
+	for s := minS + 1; s <= maxS; s++ {
 		var pp *msg.PrePrepare
 		if p, ok := best[s]; ok {
 			pp = &msg.PrePrepare{Epoch: epoch, View: view, Seq: s, Digest: p.Digest, Req: p.PrePrep.Req, From: from}
@@ -1377,6 +1435,18 @@ func buildO(epoch, view int, V []*msg.ViewChange, from string, sign func(msg.Sig
 		O = append(O, pp)
 	}
 	return O
+}
+
+// minSOf is the new view's min-s: the highest stable checkpoint proved by any
+// view-change message in V.
+func minSOf(V []*msg.ViewChange) int {
+	minS := 0
+	for _, vc := range V {
+		if vc != nil && vc.MinS > minS {
+			minS = vc.MinS
+		}
+	}
+	return minS
 }
 
 func (n *Node) handleNewView(nv *msg.NewView) {
@@ -1439,7 +1509,20 @@ func (n *Node) enterNewView(nv *msg.NewView) {
 	// n.consecutive is deliberately *not* cleared here. Installing a view is
 	// not evidence that the timeout is long enough; catching up is, so
 	// removePending() clears it when the pending set empties.
-	maxS := 0
+	//
+	// The checkpoint certificates in V are adopted first. O starts above min-s,
+	// so a replica whose own execution point is below min-s would otherwise
+	// have a hole it can never fill: the requests between its execution point
+	// and min-s are in nobody's O set. Adopting the certificates makes the
+	// replica see f+1 matching checkpoints ahead of itself and fetch the state
+	// behind them, which is exactly the case checkpointing exists for.
+	minS := minSOf(nv.V)
+	for _, vc := range nv.V {
+		if vc != nil {
+			n.adoptCertLocked(vc.MinS, vc.C)
+		}
+	}
+	maxS := minS
 	for _, pp := range nv.O {
 		if pp.Seq > maxS {
 			maxS = pp.Seq
@@ -1448,7 +1531,8 @@ func (n *Node) enterNewView(nv *msg.NewView) {
 	if maxS > n.seqCounter {
 		n.seqCounter = maxS
 	}
-	n.event("entered view %d (leader %s), replaying %d pre-prepare(s)", nv.View, nv.From, len(nv.O))
+	n.event("entered view %d (leader %s), min-s=%d, replaying %d pre-prepare(s)",
+		nv.View, nv.From, minS, len(nv.O))
 	inO := map[string]bool{}
 	for _, pp := range nv.O {
 		inO[pp.Digest] = true

@@ -66,18 +66,23 @@ type SetConfig struct {
 	StallRunMs      int
 	StallAfterSends int
 	StallCycles     int
-	Verbose         bool
+	// CheckpointPeriod is how many executed sequence numbers separate two
+	// checkpoints. Zero or less disables checkpointing entirely, which is what
+	// a replica flushed without one gets.
+	CheckpointPeriod int
+	Verbose          bool
 }
 
 // Control operation names.
 const (
-	OpFlush       = "flush"
-	OpPrintLog    = "printlog"
-	OpPrintDB     = "printdb"
-	OpPrintStatus = "printstatus"
-	OpPrintView   = "printview"
-	OpQuiesce     = "quiesce"
-	OpShutdown    = "shutdown"
+	OpFlush            = "flush"
+	OpPrintLog         = "printlog"
+	OpPrintDB          = "printdb"
+	OpPrintStatus      = "printstatus"
+	OpPrintView        = "printview"
+	OpPrintCheckpoints = "printcheckpoints"
+	OpQuiesce          = "quiesce"
+	OpShutdown         = "shutdown"
 )
 
 // ControlReq is a driver-to-replica administrative request.
@@ -101,7 +106,36 @@ type ViewChangeDump struct {
 	From     string
 	NewView  int
 	MinS     int
+	MinSDig  string
+	NumC     int
 	Prepared []PreparedDump
+}
+
+// CheckpointDump is the printable form of one sequence number's checkpoint
+// state at a replica.
+type CheckpointDump struct {
+	Seq int
+	// Digest is this replica's own state digest at Seq, empty if it did not
+	// reach that execution point itself.
+	Digest string
+	// Matching counts the CHECKPOINT messages at Seq that carry Digest, and
+	// Total every CHECKPOINT the replica holds for Seq whatever it says.
+	Matching int
+	Total    int
+	Stable   bool
+	Signers  []string
+}
+
+// CheckpointReport is what PrintCheckpoints shows for one replica.
+type CheckpointReport struct {
+	Period    int
+	LastExec  int
+	StableSeq int
+	StableDig string
+	Points    []CheckpointDump
+	// Transfers records the state transfers this replica performed, newest
+	// last, in a form fit for printing.
+	Transfers []string
 }
 
 // ODump is the printable form of one pre-prepare in a new-view's O set.
@@ -132,18 +166,24 @@ type NodeStats struct {
 	Rejected        int
 	// ForeignEpoch counts messages that belong to another test set.
 	ForeignEpoch int
+	// Checkpointing counters.
+	CheckpointsSent  int
+	StableCheckpoint int // the highest stable checkpoint this replica holds
+	StateTransfers   int // states fetched from a peer and installed
+	StatesServed     int // state responses sent to a peer that was behind
 }
 
 // ControlResp is a replica's answer to a ControlReq.
 type ControlResp struct {
-	Node     string
-	Lines    []string
-	Balances []int
-	Clients  []string
-	Status   string
-	View     int
-	Alive    bool
-	NewViews []NewViewDump
-	Seqs     []int
-	Stats    NodeStats
+	Node        string
+	Lines       []string
+	Balances    []int
+	Clients     []string
+	Status      string
+	View        int
+	Alive       bool
+	NewViews    []NewViewDump
+	Seqs        []int
+	Stats       NodeStats
+	Checkpoints CheckpointReport
 }

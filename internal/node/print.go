@@ -18,6 +18,12 @@ func (n *Node) logLinesLocked() []string {
 		"invalid-signatures-dropped=%d in-dark-drops=%d other-rejects=%d foreign-epoch-dropped=%d",
 		n.stats.Executed, n.stats.PrePreparesSent, n.stats.ViewChangesSent, n.stats.NewViewsSent,
 		n.stats.InvalidSigs, n.stats.DarkDrops, n.stats.Rejected, n.stats.ForeignEpoch))
+	if n.chk != nil && n.chk.period > 0 {
+		out = append(out, fmt.Sprintf(
+			"checkpoint-period=%d checkpoints-sent=%d stable-checkpoint=%d state-transfers-in=%d state-responses-served=%d",
+			n.chk.period, n.stats.CheckpointsSent, n.chk.stableSeq,
+			n.stats.StateTransfers, n.stats.StatesServed))
+	}
 
 	seqs := make([]int, 0, len(n.log))
 	for s := range n.log {
@@ -101,7 +107,8 @@ func (n *Node) newViewDumpsLocked() []msg.NewViewDump {
 	for _, nv := range n.newViews {
 		d := msg.NewViewDump{View: nv.View, Leader: nv.From, Holders: []string{n.id}}
 		for _, vc := range nv.V {
-			vd := msg.ViewChangeDump{From: vc.From, NewView: vc.NewView, MinS: vc.MinS}
+			vd := msg.ViewChangeDump{From: vc.From, NewView: vc.NewView, MinS: vc.MinS,
+				MinSDig: msg.Short(vc.MinSDigst), NumC: len(vc.C)}
 			for _, p := range vc.P {
 				summary := "<unknown>"
 				if p.PrePrep != nil && p.PrePrep.Req != nil {

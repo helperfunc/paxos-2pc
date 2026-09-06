@@ -350,6 +350,136 @@ func (m *Reply) Signer() string { return m.From }
 func (m *Reply) Outcome() string { return fmt.Sprintf("%s|%d", m.Result, m.Balance) }
 
 // ---------------------------------------------------------------------------
+// Checkpointing
+// ---------------------------------------------------------------------------
+
+// ClientState is one client's entry in the checkpointed last-reply table: the
+// highest timestamp the replica has executed for that client and the reply it
+// produced. Carrying it in the checkpoint is what lets a replica that installs
+// somebody else's state keep the exactly-once guarantee afterwards.
+type ClientState struct {
+	Client    string
+	Timestamp int64
+	Result    string
+	Balance   int
+}
+
+// State is the part of a replica's state a checkpoint covers: the datastore and
+// the per-client last-reply table. Both slices are sorted by client so the
+// encoding is canonical.
+type State struct {
+	Clients  []string
+	Balances []int
+	Replies  []ClientState
+}
+
+// EncodeInto appends the canonical encoding of the state. It is the input to
+// the checkpoint digest, so two replicas that executed the same prefix of the
+// same log produce the same bytes.
+func (s *State) EncodeInto(e *Enc) {
+	e.S("STATE")
+	e.I(int64(len(s.Clients)))
+	for i, c := range s.Clients {
+		e.S(c)
+		b := 0
+		if i < len(s.Balances) {
+			b = s.Balances[i]
+		}
+		e.I(int64(b))
+	}
+	e.I(int64(len(s.Replies)))
+	for _, r := range s.Replies {
+		e.S(r.Client)
+		e.I(r.Timestamp)
+		e.S(r.Result)
+		e.I(int64(r.Balance))
+	}
+}
+
+// Digest is the state digest d that a CHECKPOINT message carries.
+func (s *State) Digest() string {
+	e := &Enc{}
+	s.EncodeInto(e)
+	return digestOf(e.Bytes())
+}
+
+// Checkpoint is the decentralised CHECKPOINT(n, d, i) message: replica i has
+// executed every request up to sequence number n and its state then digested
+// to d. No leader is involved.
+type Checkpoint struct {
+	Epoch  int
+	Seq    int
+	Digest string
+	From   string
+	Sig    []byte
+}
+
+// SignBytes implements Signable.
+func (m *Checkpoint) SignBytes() []byte {
+	e := &Enc{}
+	e.S("CHECKPOINT")
+	e.I(int64(m.Epoch))
+	e.I(int64(m.Seq))
+	e.S(m.Digest)
+	e.S(m.From)
+	return e.Bytes()
+}
+
+// Signer implements Signable.
+func (m *Checkpoint) Signer() string { return m.From }
+
+// StateRequest asks a peer for the state it checkpointed at (Seq, Digest).
+type StateRequest struct {
+	Epoch  int
+	Seq    int
+	Digest string
+	From   string
+	Sig    []byte
+}
+
+// SignBytes implements Signable.
+func (m *StateRequest) SignBytes() []byte {
+	e := &Enc{}
+	e.S("STATE-REQUEST")
+	e.I(int64(m.Epoch))
+	e.I(int64(m.Seq))
+	e.S(m.Digest)
+	e.S(m.From)
+	return e.Bytes()
+}
+
+// Signer implements Signable.
+func (m *StateRequest) Signer() string { return m.From }
+
+// StateResponse carries the checkpointed state back. The receiver re-digests
+// State and compares it with the digest in the certificate it already holds, so
+// a faulty peer cannot install anything: the signature says who sent it and the
+// digest says whether it is the state a quorum agreed on.
+type StateResponse struct {
+	Epoch  int
+	Seq    int
+	Digest string
+	State  State
+	From   string
+	Sig    []byte
+}
+
+// SignBytes implements Signable.
+func (m *StateResponse) SignBytes() []byte {
+	e := &Enc{}
+	e.S("STATE-RESPONSE")
+	e.I(int64(m.Epoch))
+	e.I(int64(m.Seq))
+	e.S(m.Digest)
+	e.S(m.From)
+	m.State.EncodeInto(e)
+	return e.Bytes()
+}
+
+// Signer implements Signable.
+func (m *StateResponse) Signer() string { return m.From }
+
+// ---------------------------------------------------------------------------
 // View change messages
 // ---------------------------------------------------------------------------
 
@@ -363,15 +493,22 @@ type Prepared struct {
 	Prepares []*Prepare
 }
 
-// ViewChange asks to move to view NewView. MinS is always 0 because
-// checkpointing is not implemented.
+// ViewChange asks to move to view NewView. MinS is the sequence number of the
+// sender's latest stable checkpoint, C is the certificate that proves it
+// (2f+1 matching CHECKPOINT messages), and P holds only what the sender
+// prepared *above* MinS -- everything at or below it is covered by the
+// checkpoint. MinS is 0 and C empty when the sender has no stable checkpoint
+// yet, which is the case the whole of the supplied test file runs in at the
+// default checkpoint period.
 type ViewChange struct {
-	Epoch   int
-	NewView int
-	MinS    int
-	P       []*Prepared
-	From    string
-	Sig     []byte
+	Epoch     int
+	NewView   int
+	MinS      int
+	MinSDigst string
+	C         []*Checkpoint
+	P         []*Prepared
+	From      string
+	Sig       []byte
 }
 
 // SignBytes implements Signable.
@@ -381,7 +518,12 @@ func (m *ViewChange) SignBytes() []byte {
 	e.I(int64(m.Epoch))
 	e.I(int64(m.NewView))
 	e.I(int64(m.MinS))
+	e.S(m.MinSDigst)
 	e.S(m.From)
+	e.I(int64(len(m.C)))
+	for _, c := range m.C {
+		e.S(c.From)
+	}
 	e.I(int64(len(m.P)))
 	for _, p := range m.P {
 		e.I(int64(p.Seq))
@@ -447,6 +589,9 @@ const (
 	KindReply
 	KindViewChange
 	KindNewView
+	KindCheckpoint
+	KindStateRequest
+	KindStateResponse
 )
 
 // String names the kind for logging.
@@ -472,6 +617,12 @@ func (k Kind) String() string {
 		return "VIEW-CHANGE"
 	case KindNewView:
 		return "NEW-VIEW"
+	case KindCheckpoint:
+		return "CHECKPOINT"
+	case KindStateRequest:
+		return "STATE-REQUEST"
+	case KindStateResponse:
+		return "STATE-RESPONSE"
 	}
 	return "UNKNOWN"
 }
@@ -490,6 +641,10 @@ type Envelope struct {
 	Reply       *Reply
 	ViewChange  *ViewChange
 	NewView     *NewView
+
+	Checkpoint    *Checkpoint
+	StateRequest  *StateRequest
+	StateResponse *StateResponse
 }
 
 // PayloadEpoch returns the epoch of the payload this envelope carries, and
@@ -532,6 +687,18 @@ func (e *Envelope) PayloadEpoch() (int, bool) {
 	case KindNewView:
 		if e.NewView != nil {
 			return e.NewView.Epoch, true
+		}
+	case KindCheckpoint:
+		if e.Checkpoint != nil {
+			return e.Checkpoint.Epoch, true
+		}
+	case KindStateRequest:
+		if e.StateRequest != nil {
+			return e.StateRequest.Epoch, true
+		}
+	case KindStateResponse:
+		if e.StateResponse != nil {
+			return e.StateResponse.Epoch, true
 		}
 	}
 	return 0, false

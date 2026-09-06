@@ -146,6 +146,8 @@ func runDriver(args []string) {
 			"(0 means four client timer periods)")
 	maxAttempts := fs.Int("max-attempts", client.DefaultMaxAttempts,
 		"hard cap on the transmissions of a single request")
+	checkpointPeriod := fs.Int("checkpoint-period", node.DefaultCheckpointPeriod,
+		"executed requests between two checkpoints at every replica (0 disables checkpointing)")
 	stagger := fs.Duration("stagger", 10*time.Millisecond, "delay between successive request submissions")
 	_ = fs.Parse(args)
 
@@ -163,6 +165,7 @@ func runDriver(args []string) {
 	cfg.MinAttempts = *minAttempts
 	cfg.ClientStallWindow = *stallWindow
 	cfg.MaxAttempts = *maxAttempts
+	cfg.CheckpointPeriod = *checkpointPeriod
 	cfg.Stagger = *stagger
 	if *setsFlag != "" {
 		for _, s := range strings.Split(*setsFlag, ",") {

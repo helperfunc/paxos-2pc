@@ -47,7 +47,7 @@ func TestPreparedCertificateSurvivesAViewChange(t *testing.T) {
 	}
 
 	n.mu.Lock()
-	P := n.preparedSetLocked()
+	P := n.preparedSetLocked(0)
 	n.mu.Unlock()
 	if len(P) != 1 || P[0].Seq != 1 || P[0].View != 1 || P[0].Digest != req.Digest() {
 		t.Fatalf("P after preparing in view 1 = %+v", P)
@@ -58,7 +58,7 @@ func TestPreparedCertificateSurvivesAViewChange(t *testing.T) {
 	n.Deliver(&msg.Envelope{Kind: msg.KindNewView, NewView: newView(2, "n2", P)})
 	n.mu.Lock()
 	view, status := n.view, n.log[1].status
-	P2 := n.preparedSetLocked()
+	P2 := n.preparedSetLocked(0)
 	n.mu.Unlock()
 	if view != 2 {
 		t.Fatalf("view = %d, want 2", view)

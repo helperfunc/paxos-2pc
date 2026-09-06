@@ -15,6 +15,7 @@ import (
 
 	"pbftbank/internal/client"
 	"pbftbank/internal/msg"
+	"pbftbank/internal/node"
 	"pbftbank/internal/testcase"
 )
 
@@ -27,15 +28,19 @@ type Config struct {
 	ClientTimeout  time.Duration
 	ReplicaTimeout time.Duration
 	Delay          time.Duration
-	// The client retry rule. MinAttempts is the floor below which no request is
-	// abandoned; ClientStallWindow is how long the hub must go without a reply
-	// for *any* client before it may abandon one; MaxAttempts is the hard cap.
-	// A zero ClientStallWindow means four client timer periods and a zero
-	// MaxAttempts means the hub's default of 20.
+	// The client retry rule. MinAttempts is the floor below which no
+	// request is abandoned; ClientStallWindow is how long the hub must go
+	// without a reply for *any* client before it may abandon one; MaxAttempts
+	// is the hard cap. A zero ClientStallWindow means four client timer
+	// periods and a zero MaxAttempts means the hub's default of 20.
 	MinAttempts       int
 	ClientStallWindow time.Duration
 	MaxAttempts       int
 	SetDeadline       time.Duration
+	// CheckpointPeriod is how many executed requests separate two checkpoints
+	// at every replica. The shipped default is 100, which no supplied set
+	// reaches; the checkpointing tests lower it.
+	CheckpointPeriod int
 	// The stall hook: each replica in StallNodes alternates between holding
 	// everything it sends for StallFor and sending freely for StallRunFor,
 	// starting once it has sent StallAfter messages in the set and lasting
@@ -60,6 +65,7 @@ func DefaultConfig() Config {
 		MinAttempts:       4,
 		ClientStallWindow: 0, // four client timer periods
 		MaxAttempts:       client.DefaultMaxAttempts,
+		CheckpointPeriod:  node.DefaultCheckpointPeriod,
 		SetDeadline:       90 * time.Second,
 	}
 }
@@ -122,6 +128,7 @@ func (d *Driver) Flush(s testcase.Set) error {
 			Alive:            s.IsLive(id),
 			ReplicaTimeoutMs: int(d.cfg.ReplicaTimeout / time.Millisecond),
 			DelayMs:          int(d.cfg.Delay / time.Millisecond),
+			CheckpointPeriod: d.cfg.CheckpointPeriod,
 			Verbose:          d.cfg.Verbose,
 		}
 		if s.IsByzantine(id) {
@@ -552,8 +559,8 @@ func (d *Driver) PrintView() {
 		d.printf("NEW-VIEW view=%d leader=%s accepted by [%s]\n", nv.View, nv.Leader, strings.Join(e.holders, ", "))
 		d.printf("  V (%d view-change messages):\n", len(nv.ViewChanges))
 		for _, vc := range nv.ViewChanges {
-			d.printf("    VIEW-CHANGE from=%s new-view=%d min-s=%d prepared=%d\n",
-				vc.From, vc.NewView, vc.MinS, len(vc.Prepared))
+			d.printf("    VIEW-CHANGE from=%s new-view=%d min-s=%d checkpoint-certificate=%d%s prepared=%d\n",
+				vc.From, vc.NewView, vc.MinS, vc.NumC, digestSuffix(vc.MinSDig), len(vc.Prepared))
 			for _, p := range vc.Prepared {
 				d.printf("      prepared seq=%d view=%d digest=%s req=%s prepares=%d\n",
 					p.Seq, p.View, p.Digest, p.Summary, p.NumPrepares)
@@ -569,6 +576,52 @@ func (d *Driver) PrintView() {
 		for _, r := range rounds {
 			d.printf("  %s\n", r)
 		}
+	}
+}
+
+func digestSuffix(d string) string {
+	if d == "" {
+		return ""
+	}
+	return " digest=" + d
+}
+
+// PrintCheckpoints reports every replica's checkpointing state: the period it
+// is running, how far it has executed, the checkpoints it holds and how many
+// replicas agreed on each, which of them are stable, and any state it fetched
+// from a peer.
+func (d *Driver) PrintCheckpoints() {
+	d.printf("\n-- PrintCheckpoints --\n")
+	any := false
+	for _, id := range msg.NodeIDs() {
+		r, err := d.cluster.Control(id, msg.ControlReq{Op: msg.OpPrintCheckpoints})
+		if err != nil {
+			d.printf("%-4s <unreachable: %v>\n", id, err)
+			continue
+		}
+		c := r.Checkpoints
+		d.printf("%-4s period=%-4d executed-to=%-4d stable=%d", id, c.Period, c.LastExec, c.StableSeq)
+		if c.StableSeq > 0 {
+			d.printf(" digest=%s", c.StableDig)
+		}
+		d.printf("\n")
+		for _, p := range c.Points {
+			any = true
+			own := p.Digest
+			if own == "" {
+				own = "(not reached)"
+			}
+			d.printf("      seq=%-4d own=%-13s matching=%d/%d stable=%-5v from=[%s]\n",
+				p.Seq, own, p.Matching, p.Total, p.Stable, strings.Join(p.Signers, ", "))
+		}
+		for _, t := range c.Transfers {
+			any = true
+			d.printf("      %s\n", t)
+		}
+	}
+	if !any {
+		d.printf("no replica reached a checkpoint in this set "+
+			"(the period is %d executed requests)\n", d.cfg.CheckpointPeriod)
 	}
 }
 
@@ -605,6 +658,7 @@ func (d *Driver) Run(sets []testcase.Set, in io.Reader) error {
 			d.PrintDB()
 			d.PrintAllStatus()
 			d.PrintView()
+			d.PrintCheckpoints()
 			d.PrintAllLogs()
 			continue
 		}
@@ -639,6 +693,8 @@ func (d *Driver) prompt(rd *bufio.Reader, s testcase.Set) bool {
 			d.PrintDB()
 		case "printview", "view":
 			d.PrintView()
+		case "printcheckpoints", "checkpoints", "cp":
+			d.PrintCheckpoints()
 		case "printstatus", "status":
 			if len(fields) < 2 {
 				d.PrintAllStatus()
@@ -663,6 +719,7 @@ func (d *Driver) prompt(rd *bufio.Reader, s testcase.Set) bool {
 			d.printf("  printstatus [seq] status of one sequence number (or all) at every replica\n")
 			d.printf("  printlog [node]   log of one replica (or all)\n")
 			d.printf("  printview         every NEW-VIEW message of this set\n")
+			d.printf("  printcheckpoints  the checkpoints and state transfers of this set\n")
 			d.printf("  quit              stop\n")
 		default:
 			d.printf("unknown command %q; type 'help'\n", fields[0])
