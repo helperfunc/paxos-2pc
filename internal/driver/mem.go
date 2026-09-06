@@ -53,6 +53,10 @@ func (c *MemCluster) get(id string) (*node.Node, error) {
 // Nodes implements Cluster.
 func (c *MemCluster) Nodes() []string { return append([]string(nil), c.order...) }
 
+// Net returns the in-process network, so that a test can install a delivery
+// hook and hold messages back.
+func (c *MemCluster) Net() *transport.Mem { return c.net }
+
 // SetLive implements Cluster.
 func (c *MemCluster) SetLive(id string, live bool) error {
 	n, err := c.get(id)

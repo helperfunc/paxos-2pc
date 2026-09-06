@@ -114,6 +114,7 @@ func (r *Runner) RunSet(s testcase.Set) {
 	for _, id := range r.cluster.Nodes() {
 		_ = r.cluster.BeginSet(id, s.Number)
 	}
+	r.clients.BeginSet(s.Number)
 	// Disconnect first, then reconnect, so a quorum is never briefly oversized.
 	for _, id := range r.cluster.Nodes() {
 		if !wanted[id] {
@@ -262,6 +263,7 @@ func (r *Runner) reportSet(s testcase.Set, elapsed time.Duration) {
 	} else if len(r.outcomes) > 0 {
 		r.printf("  0/%d replied (wall %.2fs)\n", len(r.outcomes), elapsed.Seconds())
 	}
+	r.reportLate()
 	if _, agree := r.snapshotLive(); !agree {
 		r.printf("  WARNING: connected replicas do not agree on the datastore\n")
 	}
@@ -274,6 +276,42 @@ func (r *Runner) reportSet(s testcase.Set, elapsed time.Duration) {
 		}
 	}
 	_ = s
+}
+
+// reportLate lists the replies that arrived during this set for requests
+// whose client had already given up - including requests issued in an earlier
+// set, which is the normal case: an abandoned request completes once a quorum
+// comes back (sets 5 -> 6 of testcases.csv), or is reported superseded once a
+// newer request from the same client has committed ahead of it.
+func (r *Runner) reportLate() {
+	late := r.clients.TakeLate()
+	if len(late) == 0 {
+		return
+	}
+	r.printf("\n-- late outcomes (replies for requests their client had given up on) --\n")
+	for _, l := range late {
+		r.printf("  %s %-12s ts=%-3d %-10s (issued in set %d, %.0f ms after giving up)\n",
+			l.Client, l.Txn, l.TS, l.Result, l.Set,
+			float64(l.After.Microseconds())/1000)
+	}
+}
+
+// FinalReport closes the run: it reports any late outcome that arrived after
+// the last set was reported, and then every request whose fate is still
+// unknown. Together with the per-set late outcomes this accounts for every
+// request the clients ever issued.
+func (r *Runner) FinalReport() {
+	r.printf("\n================ FINAL REPORT ================\n")
+	r.reportLate()
+	unresolved := r.clients.Unresolved()
+	if len(unresolved) == 0 {
+		r.printf("every request issued in this run ended in a reported state\n")
+		return
+	}
+	r.printf("requests whose outcome is still unknown (%d):\n", len(unresolved))
+	for _, a := range unresolved {
+		r.printf("  %s\n", a)
+	}
 }
 
 // ------------------------------------------------------------ print functions

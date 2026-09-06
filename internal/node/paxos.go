@@ -436,8 +436,17 @@ func (n *Node) adoptView(b msg.Ballot) {
 		n.stalled = false
 	}
 	if b.LeaderID() != n.id {
+		changed := n.leader != b.LeaderID()
 		n.leader = b.LeaderID()
 		n.isLeader = false
+		if changed {
+			// We have just learned who leads this view. Hand it everything we
+			// are still waiting on straight away instead of on the next
+			// catch-up tick, so a request we picked up before we were
+			// disconnected reaches the new leader while it can still be
+			// proposed.
+			n.relayPending()
+		}
 	} else if !n.isLeader {
 		n.leader = "" // we are not really the leader of this ballot any more
 	}
@@ -510,13 +519,28 @@ func (n *Node) execute(inst *Instance) {
 		return
 	}
 	if last, ok := n.lastRep[r.Client]; ok && r.TS <= last.TS {
-		// Already executed for this client: do not apply it a second time.
+		// Already answered for this client: do not apply the transfer a
+		// second time.
 		if r.TS == last.TS {
+			// The same request committed at two sequence numbers; the client
+			// already holds the reply this instance would produce.
 			inst.Result = last.Result
-		} else {
-			inst.Result = "duplicate"
+			delete(n.pending, r.Key())
+			return
 		}
+		// The client gave up on this request and moved on, and the newer
+		// request committed first, so this one can never take effect. Tell
+		// the client, so that no request ends without an outcome. The reply
+		// table is left alone: it must keep the newest reply.
+		inst.Result = msg.ResultSuperseded
 		delete(n.pending, r.Key())
+		n.vlog("execute seq=%d %s -> %s", inst.Seq, r, msg.ResultSuperseded)
+		if n.isLeader {
+			n.send(msg.ClientID, msg.Envelope{
+				Kind: msg.KReply, From: n.id, Ballot: n.view,
+				TS: r.TS, Client: r.Client, Result: msg.ResultSuperseded,
+			})
+		}
 		return
 	}
 	res := msg.ResultFailed

@@ -16,6 +16,8 @@
 package client
 
 import (
+	"fmt"
+	"sort"
 	"sync"
 	"time"
 
@@ -34,6 +36,37 @@ type Outcome struct {
 
 // NoReply is the recorded result of a transaction the client gave up on.
 const NoReply = "no reply"
+
+// Abandoned is a request whose client gave up before any reply arrived. The
+// client keeps it in a per-client table keyed by timestamp instead of
+// forgetting it, so that a reply arriving later - success, failed or
+// superseded - can still be attributed to it.
+type Abandoned struct {
+	Client string
+	Txn    msg.Txn
+	TS     int64
+	Set    int // the test set the request was issued in
+	Sends  int // how many times it had been transmitted when the client gave up
+}
+
+func (a Abandoned) String() string {
+	return fmt.Sprintf("%s ts=%d %s (issued in set %d)", a.Client, a.TS, a.Txn, a.Set)
+}
+
+// LateOutcome is the outcome of an abandoned request, learned from a reply
+// that arrived after its client had already given up.
+type LateOutcome struct {
+	Abandoned
+	Result string        // success, failed or superseded
+	After  time.Duration // how long after giving up the reply arrived
+}
+
+// abandonedReq is the table entry behind an Abandoned request.
+type abandonedReq struct {
+	req    Abandoned
+	gaveUp time.Time
+	result string // empty until a late reply arrives
+}
 
 // SendFunc hands one envelope to a node.
 type SendFunc func(node string, e msg.Envelope)
@@ -68,6 +101,14 @@ type Set struct {
 	// so the driver has something to fall back on and to print.
 	recent string
 
+	// curSet is the test set requests submitted from now on belong to, and
+	// abandoned holds, per client and keyed by timestamp, every request that
+	// client gave up on. late collects the outcomes that have arrived for
+	// them since the driver last asked.
+	curSet    int
+	abandoned map[string]map[int64]*abandonedReq
+	late      []LateOutcome
+
 	inbox  map[string]chan msg.Envelope
 	queues map[string]chan job
 	wg     sync.WaitGroup
@@ -91,17 +132,19 @@ func New(cfg Config) *Set {
 		cfg.MaxSends = 5 // first send plus four retries
 	}
 	s := &Set{
-		cfg:    cfg,
-		hints:  make(map[string]*hint),
-		recent: FirstLeader,
-		inbox:  make(map[string]chan msg.Envelope),
-		queues: make(map[string]chan job),
+		cfg:       cfg,
+		hints:     make(map[string]*hint),
+		recent:    FirstLeader,
+		abandoned: make(map[string]map[int64]*abandonedReq),
+		inbox:     make(map[string]chan msg.Envelope),
+		queues:    make(map[string]chan job),
 	}
 	// Build all three maps completely before starting any goroutine, so
 	// nothing reads a map that is still being written.
 	for _, c := range cfg.Clients {
 		s.inbox[c] = make(chan msg.Envelope, 256)
 		s.queues[c] = make(chan job, 256)
+		s.abandoned[c] = make(map[int64]*abandonedReq)
 		// Before it has seen a ballot, every client addresses n1.
 		s.hints[c] = &hint{leader: FirstLeader}
 	}
@@ -119,6 +162,10 @@ func (s *Set) Deliver(e msg.Envelope) {
 	if e.Kind != msg.KReply && e.Kind != msg.KNack {
 		return
 	}
+	// A reply for a timestamp its client has given up on is recorded here,
+	// on the delivery goroutine, because the client thread may well be idle
+	// (or busy with a later request) when it arrives.
+	s.noteLate(e)
 	ch, ok := s.inbox[e.Client]
 	if !ok {
 		return
@@ -172,6 +219,80 @@ func (s *Set) leaderOf(id string) string {
 	return ""
 }
 
+// BeginSet tags requests submitted from now on with the given test-set
+// number, so that a late outcome can name the set its request came from.
+func (s *Set) BeginSet(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.curSet = n
+}
+
+// abandon records a request its client has just given up on.
+func (s *Set) abandon(id string, t msg.Txn, ts int64, sends int, set int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tbl, ok := s.abandoned[id]
+	if !ok {
+		return
+	}
+	tbl[ts] = &abandonedReq{
+		req:    Abandoned{Client: id, Txn: t, TS: ts, Set: set, Sends: sends},
+		gaveUp: time.Now(),
+	}
+}
+
+// noteLate attributes a reply to an abandoned request, if there is one with
+// that timestamp whose outcome is still unknown. It is idempotent: the first
+// reply for a timestamp wins, so the same late outcome is never reported
+// twice, no matter how many copies of the reply arrive or which goroutine
+// sees them.
+func (s *Set) noteLate(e msg.Envelope) {
+	if e.Kind != msg.KReply || e.Client == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tbl, ok := s.abandoned[e.Client]
+	if !ok {
+		return
+	}
+	a, ok := tbl[e.TS]
+	if !ok || a.result != "" {
+		return
+	}
+	a.result = e.Result
+	s.late = append(s.late, LateOutcome{
+		Abandoned: a.req, Result: e.Result, After: time.Since(a.gaveUp),
+	})
+}
+
+// TakeLate returns the late outcomes that have arrived since it was last
+// called, oldest first, and clears them.
+func (s *Set) TakeLate() []LateOutcome {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := s.late
+	s.late = nil
+	return out
+}
+
+// Unresolved returns every abandoned request whose outcome is still unknown,
+// in issue order.
+func (s *Set) Unresolved() []Abandoned {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []Abandoned
+	for _, tbl := range s.abandoned {
+		for _, a := range tbl {
+			if a.result == "" {
+				out = append(out, a.req)
+			}
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].TS < out[j].TS })
+	return out
+}
+
 // Close stops the client goroutines.
 func (s *Set) Close() {
 	s.once.Do(func() {
@@ -187,6 +308,13 @@ func (s *Set) run(id string, q chan job) {
 	for j := range q {
 		j.done <- s.execute(id, j.txn)
 	}
+}
+
+// set returns the test set requests are currently being issued in.
+func (s *Set) set() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.curSet
 }
 
 func (s *Set) nextTS() int64 {
@@ -233,15 +361,18 @@ func (s *Set) broadcast(e msg.Envelope) {
 // arrives or the client gives up.
 func (s *Set) execute(id string, t msg.Txn) Outcome {
 	ts := s.nextTS()
+	set := s.set()
 	req := msg.Request{Client: id, TS: ts, Txn: t}
 	env := msg.Envelope{Kind: msg.KRequest, From: msg.ClientID, Req: req}
 	ch := s.inbox[id]
 	start := time.Now()
 
-	// Drop replies left over from an earlier, abandoned request.
+	// Replies left over from an earlier, abandoned request are not dropped on
+	// the floor: they are the late outcome of that request.
 	for drained := false; !drained; {
 		select {
-		case <-ch:
+		case old := <-ch:
+			s.noteLate(old)
 		default:
 			drained = true
 		}
@@ -273,7 +404,8 @@ func (s *Set) execute(id string, t msg.Txn) Outcome {
 					got, result = true, rep.Result
 					break wait
 				}
-				// A stale reply for a request we already gave up on.
+				// A reply for a request this client already gave up on.
+				s.noteLate(rep)
 			case <-timer.C:
 				break wait
 			}
@@ -284,6 +416,10 @@ func (s *Set) execute(id string, t msg.Txn) Outcome {
 				Latency: time.Since(start), Sends: sends}
 		}
 		if sends >= s.cfg.MaxSends {
+			// Give up, but remember the timestamp: the request may still
+			// commit later, and the reply must not be thrown away when it
+			// finally arrives.
+			s.abandon(id, t, ts, sends, set)
 			return Outcome{Client: id, Txn: t, TS: ts, Result: NoReply,
 				Latency: time.Since(start), Sends: sends}
 		}

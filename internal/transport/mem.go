@@ -13,10 +13,20 @@ import (
 type Mem struct {
 	mu    sync.RWMutex
 	boxes map[string]chan msg.Envelope
+	hook  Hook
 	wg    sync.WaitGroup
 	done  chan struct{}
 	once  sync.Once
 }
+
+// Hook inspects every message before it is queued for delivery; e.From is the
+// sender and to is the destination. Returning false drops the message, which
+// is how a test cuts a link or holds a message back - a hold-back hook keeps
+// the copy it was handed and replays it later with Inject.
+//
+// A Hook runs on the sender's goroutine, so it must not block and must guard
+// any state it shares with the test.
+type Hook func(to string, e msg.Envelope) bool
 
 // NewMem creates an empty in-process network.
 func NewMem() *Mem {
@@ -44,9 +54,38 @@ func (m *Mem) Register(id string, in Inbox) {
 	}()
 }
 
+// SetHook installs (or, with nil, removes) the delivery hook. Only tests use
+// it; with no hook installed every message is delivered.
+func (m *Mem) SetHook(h Hook) {
+	m.mu.Lock()
+	m.hook = h
+	m.mu.Unlock()
+}
+
 // Send queues e for delivery to to. Unknown destinations and full queues are
-// dropped, mirroring an unreliable network.
+// dropped, mirroring an unreliable network, and so are messages the delivery
+// hook rejects.
 func (m *Mem) Send(to string, e msg.Envelope) {
+	m.mu.RLock()
+	ch, ok := m.boxes[to]
+	hook := m.hook
+	m.mu.RUnlock()
+	if !ok {
+		return
+	}
+	if hook != nil && !hook(to, e) {
+		return
+	}
+	select {
+	case ch <- e:
+	default:
+	}
+}
+
+// Inject queues e for delivery to to without consulting the hook. It is the
+// "deliver" half of a hold-back hook: a test that dropped a message earlier
+// replays it here, in the order it chooses.
+func (m *Mem) Inject(to string, e msg.Envelope) {
 	m.mu.RLock()
 	ch, ok := m.boxes[to]
 	m.mu.RUnlock()

@@ -162,7 +162,7 @@ are populated.
 | `ACCEPT` | From, Ballot, Seq, Req | `<ACCEPT, b, s, m>` |
 | `ACCEPTED` | From, Ballot, Seq, Req | `<ACCEPTED, b, s, m, n>` |
 | `COMMIT` | From, Ballot, Seq, Req | `<COMMIT, b, s, m>` |
-| `REPLY` | From, Ballot, TS, Client, Result | `<REPLY, b, τ, c, r>`, `r` ∈ {success, failed} |
+| `REPLY` | From, Ballot, TS, Client, Result | `<REPLY, b, τ, c, r>`, `r` ∈ {success, failed, superseded}. `superseded` is sent when the instance holding that request is executed as a no-op because the client has already been answered for a newer timestamp — see §4.12 |
 | `NACK` | From, Ballot, High | rejection carrying the higher ballot the sender has promised. Also sent to a *client* (populating `Client` instead of `Ballot`), by a backup that the client addressed directly: `High` is that backup's current view, so the message reads "I am not the leader; the leader of view `High` is". See §4.11 |
 | `SYNC` | From, FromSeq | catch-up request: "send me committed instances from FromSeq" |
 | `SYNC-RESP` | From, Ballot, Entries | the committed instances the peer has, plus its current view |
@@ -276,6 +276,12 @@ consulted twice:
 
 Timestamps are per-client and strictly increasing for the whole run.
 
+The second rule has two cases, and they are answered differently (§4.12): the
+same timestamp again is the same request, whose reply the client already has,
+while an *older* timestamp is a request the client gave up on and that a newer
+one has overtaken, so it can never take effect and the client is told
+`superseded`.
+
 ### 4.7 Timer values (tuned)
 
 | timer | value | where |
@@ -370,6 +376,49 @@ and the shared hint did not help there either, because after an `LF` no client
 has heard from the cluster yet. Measured on `testcases.csv`, the full `--auto`
 run takes the same time as before the change (§7).
 
+### 4.12 Abandoned requests always end in a reported state
+
+A client gives up on a request after five transmissions (§4.7), but the request
+itself does not go away: a replica may still be holding it, and it may still
+commit later — that is exactly what sets 5 → 6 and 8 → 9 of `testcases.csv`
+depend on. Three things make sure that every request the clients ever issue
+ends in an outcome somebody has reported.
+
+* **The client keeps the timestamp.** Giving up puts the request into a
+  per-client *abandoned* table keyed by its timestamp instead of forgetting it.
+  Every reply the client process receives — whether the client thread is idle,
+  or busy with a later request, or draining its inbox before the next one — is
+  matched against that table, and the first reply for an abandoned timestamp is
+  recorded as the request's *late outcome*. The match is by timestamp, so a
+  late reply is never mistaken for the reply to the request the client is
+  waiting on now.
+* **A no-op execution is reported too.** When an instance is executed as a
+  no-op because the client's last replied timestamp is already *higher* than
+  the instance's, the leader answers the client `<REPLY, b, τ, c, superseded>`.
+  That is the case the old code left silent: the client had moved on to a newer
+  request, the newer request committed at a lower sequence number and executed
+  first, and the older one could then never take effect. The reply table is not
+  touched by this — it must keep the newest reply — so exactly-once is
+  unaffected. A request with the *same* timestamp as the stored reply is a
+  duplicate rather than a superseded request, and continues to be answered from
+  the reply table, as does any retransmission that reaches a replica.
+* **The driver reports both.** Each set's report lists the late outcomes that
+  arrived during that set, naming the set the request was issued in (usually an
+  earlier one), and after the last set a final report lists any request whose
+  outcome is still unknown. The `N/M replied` line keeps its old meaning:
+  replies that arrived before the client gave up.
+
+The remaining "unknown" case is a request that was still sitting unexecuted in
+some replica's log when the run ended — for example the last transaction of
+`demo.csv`, whose set leaves only two connected replicas. The final report
+names it instead of leaving it unaccounted for.
+
+One supporting change on the replica: a node that learns who leads the current
+view relays everything it is still holding to that leader immediately, instead
+of waiting for its next catch-up tick. That is what gets the abandoned request
+out of a reconnected node quickly enough to be proposed, and it only ever
+brings forward a relay that §4.8 was going to do anyway.
+
 ---
 
 ## 5. The print functions
@@ -388,6 +437,10 @@ run takes the same time as before the change (§7).
   five replicas: `A` accepted, `C` committed, `E` executed, `X` no status.
   `printstatus all` prints the same as a table covering every sequence number
   any replica has heard of, which is what `--auto` dumps.
+* **Late outcomes and the final report** — not one of the four required print
+  functions, but printed alongside them: the replies that arrived during this
+  set for requests their client had already given up on, and, once the last set
+  is done, every request whose outcome is still unknown (§4.12).
 * **`PrintView`** — every `NEW-VIEW` message. Each replica records the new-view
   messages it sent or accepted, tagged with the test set during which it was
   exchanged; the driver queries all five replicas, merges by ballot (so a
@@ -422,7 +475,25 @@ Final state after set 10: `A=10 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=9`.
 
 `tests/demo.csv` ends at `A..H = 10, I=9, J=11`: set 4 contains two `LF` rows
 and starts with four connected nodes, so its last transaction `(J, I, 1)` is
-left with only two connected replicas and cannot commit.
+left with only two connected replicas and cannot commit. The final report names
+it (§4.12):
+
+```
+================ FINAL REPORT ================
+requests whose outcome is still unknown (1):
+  J ts=10 (J, I, 1) (issued in set 4)
+```
+
+The same report after `testcases.csv` says `every request issued in this run
+ended in a reported state`: the two transactions of set 5 and the last two of
+set 8 are reported as late `success` outcomes in the reports of sets 6 and 9,
+for example
+
+```
+-- late outcomes (replies for requests their client had given up on) --
+  D (D, F, 2)    ts=12  success    (issued in set 5, 1185 ms after giving up)
+  C (C, B, 1)    ts=13  success    (issued in set 5, 1185 ms after giving up)
+```
 
 ---
 
@@ -439,13 +510,17 @@ left with only two connected replicas and cannot commit.
   is the per-run timestamp counter, which the spec allows because the clients
   live in one process. The `state` command prints every client's hint
   separately, so the divergence after a view change is visible.
-* **Exactly-once versus abandoned requests.** A request a client gave up on can
-  still commit later (that is the point of sets 5→6 and 8→9). If the same
-  client were to issue a *newer* request that commits *before* the abandoned
-  one, the abandoned one would then be executed as a no-op, because its
-  timestamp is older than the last reply recorded for that client. This follows
-  directly from the spec's exactly-once rule and does not arise in the supplied
-  test files.
+* **Abandoned requests are tracked to the end.** A request a client gave up on
+  can still commit later (that is the point of sets 5→6 and 8→9), and if the
+  same client issues a *newer* request that commits *before* the abandoned one,
+  the abandoned one is executed as a no-op, because its timestamp is older than
+  the last reply recorded for that client. Both cases are now reported rather
+  than silent: the late reply is matched to the abandoned timestamp, the no-op
+  case produces a `superseded` reply, and the driver prints the late outcomes
+  per set plus a final report of anything still unknown (§4.12). Neither case
+  arises in the supplied test files, so both are covered by
+  `internal/driver/abandoned_test.go`, which builds the superseded scenario
+  with a hold-back hook on the in-process transport.
 * **`go test -race` is clean.** A C compiler is now installed (see §1), so the
   race detector has been run: `CGO_ENABLED=1 go test -race -count=3 ./...`
   reports no data race, and neither does the real binary built with

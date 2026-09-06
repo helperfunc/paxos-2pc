@@ -34,9 +34,12 @@ func (r *Runner) Run(in io.Reader) error {
 			r.RunSet(s)
 		}
 		r.printf("\nAll %d sets complete.\n", len(sets))
+		r.FinalReport()
 		return nil
 	}
-	return r.repl(in, sets)
+	err := r.repl(in, sets)
+	r.FinalReport()
+	return err
 }
 
 const helpText = `commands:
