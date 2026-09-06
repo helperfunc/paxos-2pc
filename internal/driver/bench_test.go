@@ -40,13 +40,16 @@ func TestBenchConservesMoney(t *testing.T) {
 	if res.NoReply != 0 {
 		t.Errorf("%d operations got no reply at all", res.NoReply)
 	}
-	if res.Throughput <= 0 {
-		t.Errorf("throughput = %v", res.Throughput)
+	if res.Elapsed <= 0 || res.Throughput <= 0 {
+		t.Errorf("wall %v, throughput = %v", res.Elapsed, res.Throughput)
 	}
-	// Only the tail is asserted: in-process the median operation finishes
-	// inside one tick of the Windows clock, so it legitimately reads as zero.
-	if res.P99 <= 0 || res.Mean < 0 {
+	// Every one of these is a fraction of a millisecond in process, which is
+	// exactly what the coarse system clock used to report as zero.
+	if res.Mean <= 0 || res.Median <= 0 || res.P99 <= 0 {
 		t.Errorf("latencies = mean %v median %v p99 %v", res.Mean, res.Median, res.P99)
+	}
+	if res.Median > res.Elapsed {
+		t.Errorf("median latency %v exceeds the whole run's %v", res.Median, res.Elapsed)
 	}
 	if got := len(res.ByType); got != 6 {
 		t.Errorf("the workload used %d transaction types, want all 6: %v", got, res.ByType)

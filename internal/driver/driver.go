@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"paxosbank/internal/client"
+	"paxosbank/internal/hrtime"
 	"paxosbank/internal/msg"
 	"paxosbank/internal/testcase"
 	"paxosbank/internal/transport"
@@ -130,7 +131,7 @@ func (r *Runner) RunSet(s testcase.Set) {
 	}
 	time.Sleep(r.opts.SettleAfterLive)
 
-	start := time.Now()
+	start := hrtime.Now()
 	var inflight []<-chan client.Outcome
 	drain := func() {
 		for _, ch := range inflight {
@@ -147,7 +148,7 @@ func (r *Runner) RunSet(s testcase.Set) {
 		inflight = append(inflight, r.clients.Submit(step.Txn))
 	}
 	drain()
-	elapsed := time.Since(start)
+	elapsed := hrtime.Since(start)
 
 	r.waitConverge(r.opts.ConvergeTimeout)
 	r.reportSet(s, elapsed)

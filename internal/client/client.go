@@ -21,6 +21,7 @@ import (
 	"sync"
 	"time"
 
+	"paxosbank/internal/hrtime"
 	"paxosbank/internal/msg"
 )
 
@@ -372,7 +373,9 @@ func (s *Set) execute(id string, t msg.Txn) Outcome {
 	req := msg.Request{Client: id, TS: ts, Txn: t}
 	env := msg.Envelope{Kind: msg.KRequest, From: msg.ClientID, Req: req}
 	ch := s.inbox[id]
-	start := time.Now()
+	// The latency of one request is a few hundred microseconds in process,
+	// which time.Now cannot resolve on Windows (see internal/hrtime).
+	start := hrtime.Now()
 
 	// Replies left over from an earlier, abandoned request are not dropped on
 	// the floor: they are the late outcome of that request.
@@ -421,7 +424,7 @@ func (s *Set) execute(id string, t msg.Txn) Outcome {
 		timer.Stop()
 		if got {
 			return Outcome{Client: id, Txn: t, TS: ts, Result: result, Value: value,
-				Latency: time.Since(start), Sends: sends}
+				Latency: hrtime.Since(start), Sends: sends}
 		}
 		if sends >= s.cfg.MaxSends {
 			// Give up, but remember the timestamp: the request may still
@@ -429,7 +432,7 @@ func (s *Set) execute(id string, t msg.Txn) Outcome {
 			// finally arrives.
 			s.abandon(id, t, ts, sends, set)
 			return Outcome{Client: id, Txn: t, TS: ts, Result: NoReply,
-				Latency: time.Since(start), Sends: sends}
+				Latency: hrtime.Since(start), Sends: sends}
 		}
 	}
 }

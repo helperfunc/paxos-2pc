@@ -132,6 +132,7 @@ together with — the binaries of the other course projects.
 | `internal/transport` | `Transport` interface with two implementations: `RPC` (net/rpc + encoding/gob over TCP) and `Mem` (in-process channels, used by the tests) |
 | `internal/node` | the replica: Paxos state machine, banking state machine, and the `Ctrl` control-plane service |
 | `internal/client` | the ten clients: one goroutine and one timer each, closed-loop |
+| `internal/hrtime` | monotonic clock with sub-microsecond resolution, used for every measured interval (§7.3) |
 | `internal/testcase` | CSV parser |
 | `internal/driver` | set orchestration, the interactive prompt, process spawning, and the aggregated print functions |
 
@@ -684,12 +685,44 @@ The benchmark waits for the replicas to converge before it reports, so
 the conservation check in the open: the ten clients still hold 100 between
 them, and every SmallBank key including the reserve still sums to zero.
 
-### 7.3 Measured
+### 7.3 Timing it: why `time.Now` is not good enough
+
+Every latency here is a fraction of a millisecond, and `time.Now` cannot see
+that on Windows. The Go runtime reads the monotonic clock from the
+interrupt-time page of `KUSER_SHARED_DATA`, whose granularity is the system
+timer period: 15.6 ms by default, and 0.5-1 ms while some other process on the
+machine has raised the timer resolution. An interval shorter than one tick
+measures as **exactly zero**.
+
+That is what made the in-process benchmark report `wall 0.00s, throughput 0.0
+committed ops/s, latency mean 0.00 ms, median 0.00 ms, p99 0.00 ms` next to
+`committed 52, aborted 8`: five replicas in one process answer an operation in
+a few hundred microseconds, so all sixty of them together — 4 to 13 ms
+measured — fitted inside one tick of the 15.6 ms clock. Whether it read as
+zero depended on what else was running on the machine, which is why it failed
+intermittently. The throughput is only computed when the elapsed time is
+positive, so it read zero too.
+
+`internal/hrtime` fixes it at the source: `hrtime.Now` and `hrtime.Since` read
+`QueryPerformanceCounter` (sub-microsecond, via `kernel32.dll`) on Windows and
+`time.Now` everywhere else, falling back to `time.Now` if the counter is
+unavailable. The per-request latency in `internal/client`, the benchmark's
+wall clock and the per-set wall clock all use it. Only measurement does:
+timers, timeouts and deadlines still use package `time`, whose resolution is
+irrelevant at 20 ms and above. `internal/hrtime/hrtime_test.go` asserts that
+the clock resolves an interval below 100 µs and that it agrees with
+`time.Since` over 50 ms.
+
+### 7.4 Measured
 
 Five replica processes on loopback, Windows 11 / Go 1.25.1 on the development
 machine (which was shared with other work, so the outliers below are real but
 not the system's fault), 2000 operations over 100 accounts of which 10 are hot,
-each account funded with 1000 in checking and 1000 in savings:
+each account funded with 1000 in checking and 1000 in savings. These were
+taken before §7.3, so every figure in them is quantised to the system timer
+period; the shape of the results is unchanged, but a sub-millisecond median is
+now reported as the number it really is rather than as a multiple of the
+tick:
 
 | run | wall | throughput | mean | median | p99 | abort rate |
 |---|---|---|---|---|---|---|

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"paxosbank/internal/client"
+	"paxosbank/internal/hrtime"
 	"paxosbank/internal/msg"
 )
 
@@ -198,7 +199,9 @@ func (r *Runner) Bench(o BenchOptions) BenchResult {
 
 	lat := make([]time.Duration, 0, len(ops))
 	var mu sync.Mutex
-	start := time.Now()
+	// hrtime, not time.Now: in process the whole measured phase can finish
+	// inside one tick of the Windows system timer, which reads as zero.
+	start := hrtime.Now()
 	r.runBenchOps(ids, ops, func(out client.Outcome) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -213,7 +216,7 @@ func (r *Runner) Bench(o BenchOptions) BenchResult {
 			lat = append(lat, out.Latency)
 		}
 	})
-	res.Elapsed = time.Since(start)
+	res.Elapsed = hrtime.Since(start)
 
 	// The measurement stops at the last reply; let the backups catch up before
 	// anyone prints the datastore, exactly as a test set does.
