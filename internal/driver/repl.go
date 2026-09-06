@@ -45,12 +45,15 @@ func (r *Runner) Run(in io.Reader) error {
 const helpText = `commands:
   next              run the next set of transactions
   skip              skip the next set without running it
-  printdb           print the datastore of every node (PrintDB)
+  printdb [--all]   print the datastore of every node (PrintDB); --all also
+                    shows the SmallBank keys
   printlog <node>   print a node's log, e.g. "printlog n1" (PrintLog)
   printstatus <s>   print the status of sequence number s at every node
   printstatus all   print the status of every sequence number
   printview         print the new-view messages exchanged (PrintView)
   printcheckpoints  print the checkpoints every node holds (PrintCheckpoints)
+  bench [k=v ...]   run the SmallBank benchmark; keys: ops, accounts, hot,
+                    skew, concurrency, initial, seed
   state             print a compact per-node status table
   help              show this help
   quit              stop the run and shut the nodes down`
@@ -92,7 +95,16 @@ func (r *Runner) repl(in io.Reader, sets []testcase.Set) error {
 			r.printf("skipping set %d\n", sets[idx].Number)
 			idx++
 		case "printdb", "db":
-			r.PrintDB()
+			all := len(fields) > 1 &&
+				(strings.EqualFold(fields[1], "--all") || strings.EqualFold(fields[1], "all"))
+			r.PrintDB(all)
+		case "bench":
+			o, err := ParseBenchArgs(fields[1:])
+			if err != nil {
+				r.printf("bench: %v\n", err)
+				continue
+			}
+			r.PrintBench(r.Bench(o))
 		case "printlog", "log":
 			if len(fields) < 2 {
 				r.printf("usage: printlog <node>\n")

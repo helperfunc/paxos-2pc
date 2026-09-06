@@ -268,7 +268,7 @@ func (r *Runner) reportSet(s testcase.Set, elapsed time.Duration) {
 		r.printf("  WARNING: connected replicas do not agree on the datastore\n")
 	}
 	if r.opts.Auto {
-		r.PrintDB()
+		r.PrintDB(false)
 		r.PrintCheckpoints()
 		r.PrintView()
 		r.PrintStatusAll()
@@ -317,8 +317,14 @@ func (r *Runner) FinalReport() {
 
 // ------------------------------------------------------------ print functions
 
-// PrintDB prints the datastore of every replica.
-func (r *Runner) PrintDB() {
+// PrintDB prints the datastore of every replica. It shows the ten clients
+// A..J unless all is set, in which case it shows every key, including the
+// SmallBank accounts the benchmark writes (spec bonus 2).
+func (r *Runner) PrintDB(all bool) {
+	keys := r.opts.Clients
+	if all {
+		keys = nil
+	}
 	r.printf("\n-- PrintDB --\n")
 	for _, id := range r.cluster.Nodes() {
 		db, err := r.cluster.DB(id)
@@ -330,7 +336,7 @@ func (r *Runner) PrintDB() {
 		if !r.live[id] {
 			mark = "*"
 		}
-		r.printf("  %s%s %s\n", id, mark, msg.FormatDB(db))
+		r.printf("  %s%s %s\n", id, mark, msg.FormatDBKeys(db, keys))
 	}
 	r.printf("  (* = disconnected)\n")
 }

@@ -67,14 +67,55 @@ func NodeIndex(id string) int {
 	return v
 }
 
-// Txn is a transfer of Amt units from client From to client To.
+// Txn is one transaction. With no Op it is the transfer of Amt units from
+// client From to client To that the CSV test files describe. With an Op it is
+// one of the six SmallBank transactions of the benchmark (spec bonus 2), in
+// which From and To name SmallBank accounts instead of clients.
 type Txn struct {
 	From string
 	To   string
 	Amt  int
+	Op   string
 }
 
-func (t Txn) String() string { return fmt.Sprintf("(%s, %s, %d)", t.From, t.To, t.Amt) }
+// The transaction types. The empty Op is the transfer of the CSV test files;
+// the rest are SmallBank's six.
+const (
+	OpTransfer        = ""
+	OpAmalgamate      = "amalgamate"
+	OpBalance         = "balance"
+	OpDepositChecking = "deposit"
+	OpSendPayment     = "payment"
+	OpTransactSavings = "savings"
+	OpWriteCheck      = "writecheck"
+)
+
+// SmallBank keeps its state in the same datastore as the ten clients, under
+// its own keys: one checking and one savings balance per account, plus the
+// reserve, which stands for the world outside the bank so that money moving in
+// and out of an account still leaves the datastore's total alone.
+const ReserveKey = "bank:reserve"
+
+// Checking is the datastore key of a SmallBank account's checking balance.
+func Checking(acct string) string { return acct + ":checking" }
+
+// Savings is the datastore key of a SmallBank account's savings balance.
+func Savings(acct string) string { return acct + ":savings" }
+
+func (t Txn) String() string {
+	switch t.Op {
+	case OpTransfer:
+		return fmt.Sprintf("(%s, %s, %d)", t.From, t.To, t.Amt)
+	case OpBalance:
+		return fmt.Sprintf("balance(%s)", t.From)
+	case OpAmalgamate:
+		return fmt.Sprintf("amalgamate(%s -> %s)", t.From, t.To)
+	case OpSendPayment:
+		return fmt.Sprintf("payment(%s -> %s, %d)", t.From, t.To, t.Amt)
+	default:
+		return fmt.Sprintf("%s(%s, %d)", t.Op, t.From, t.Amt)
+	}
+}
 
 // Request is a client request message <REQUEST, t, tau, c>. NoOp marks the
 // filler value a new leader inserts for a gap in the sequence space.
@@ -196,6 +237,9 @@ type Envelope struct {
 	Client  string
 	High    Ballot
 	FromSeq int
+
+	// Value carries the balance a SmallBank read returns with its REPLY.
+	Value int
 
 	// Checkpointing.
 	Digest   string         // CHECKPOINT, STATE-RESPONSE: SHA-256 of the state

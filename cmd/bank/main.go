@@ -8,8 +8,12 @@
 //
 //	paxosbank run  --tests tests/testcases.csv [--auto] [--sets 1,2,3] [--verbose]
 //
+//	paxosbank bench [--ops 1000] [--accounts 100] [--hot 10] [--skew 0.9]
+//	                [--concurrency 10]
+//
 // "node" runs one replica; "run" is the driver, which spawns five replicas,
-// hosts the ten clients and executes the CSV test sets.
+// hosts the ten clients and executes the CSV test sets; "bench" spawns the
+// same five replicas and drives the SmallBank benchmark through them.
 package main
 
 import (
@@ -48,6 +52,8 @@ func usage() {
   paxosbank node --id n1 --listen 127.0.0.1:9001 --peers n1=...,n5=... --client 127.0.0.1:9000 [--verbose]
   paxosbank run  --tests tests/testcases.csv [--auto] [--sets 1,2,3] [--verbose]
                  [--checkpoint-period 100]
+  paxosbank bench [--ops 1000] [--accounts 100] [--hot 10] [--skew 0.9]
+                 [--concurrency 10] [--initial 1000] [--seed 1]
 `)
 }
 
@@ -62,6 +68,8 @@ func main() {
 		runNode(os.Args[2:])
 	case "run":
 		runDriver(os.Args[2:])
+	case "bench":
+		runBench(os.Args[2:])
 	case "-h", "--help", "help":
 		usage()
 	default:
@@ -172,6 +180,85 @@ func runNode(args []string) {
 	_ = ln.Close()
 }
 
+// startCluster spawns the five replica processes and returns the cluster plus
+// the client endpoint they reply to.
+func startCluster(basePort, clientPort, period int, verbose bool) (*driver.ProcCluster, error) {
+	addrs := make(map[string]string, len(NodeIDs))
+	for i, id := range NodeIDs {
+		addrs[id] = fmt.Sprintf("%s:%d", defaultHost, basePort+i)
+	}
+	clientAddr := fmt.Sprintf("%s:%d", defaultHost, clientPort)
+	c, err := driver.NewProcCluster(driver.ProcOptions{
+		NodeAddrs:        addrs,
+		ClientAddr:       clientAddr,
+		Verbose:          verbose,
+		CheckpointPeriod: period,
+	})
+	if err != nil {
+		return nil, err
+	}
+	fmt.Printf("started %d replicas on %s:%d-%d, clients on %s\n",
+		len(NodeIDs), defaultHost, basePort, basePort+len(NodeIDs)-1, clientAddr)
+	return c, nil
+}
+
+// ---------------------------------------------------------------- bench mode
+
+func runBench(args []string) {
+	fs := flag.NewFlagSet("bench", flag.ExitOnError)
+	accounts := fs.Int("accounts", 100, "SmallBank accounts")
+	hot := fs.Int("hot", 10, "how many accounts make up the hot set")
+	skew := fs.Float64("skew", 0.9, "fraction of operations addressing the hot set")
+	ops := fs.Int("ops", 1000, "operations to measure")
+	conc := fs.Int("concurrency", 10, "client threads submitting in parallel (at most 10)")
+	initial := fs.Int("initial", 1000, "checking and savings each account is funded with")
+	seed := fs.Int64("seed", 1, "workload seed")
+	basePort := fs.Int("base-port", defaultBasePort, "TCP port of n1; n2..n5 follow")
+	clientPort := fs.Int("client-port", defaultClientPort, "TCP port the clients listen on")
+	timeout := fs.Duration("client-timeout", time.Second, "client timer duration")
+	maxSends := fs.Int("client-sends", 5, "transmissions before a client gives up")
+	period := fs.Int("checkpoint-period", 100,
+		"committed requests between checkpoints; negative disables checkpointing")
+	verbose := fs.Bool("verbose", false, "log every protocol message on the replicas")
+	showDB := fs.Bool("printdb", false, "print the whole datastore afterwards")
+	_ = fs.Parse(args)
+
+	cluster, err := startCluster(*basePort, *clientPort, *period, *verbose)
+	if err != nil {
+		log.Fatalf("start cluster: %v", err)
+	}
+	r := driver.NewRunner(driver.Options{
+		Cluster: cluster, Clients: Clients, Out: os.Stdout,
+		ClientTimeout: *timeout, MaxSends: *maxSends,
+	})
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() {
+		select {
+		case <-sig:
+			fmt.Println("\ninterrupted; shutting the replicas down")
+			r.Close()
+			_ = cluster.Close()
+			os.Exit(130)
+		case <-done:
+		}
+	}()
+
+	res := r.Bench(driver.BenchOptions{
+		Accounts: *accounts, Hot: *hot, Skew: *skew, Ops: *ops,
+		Concurrency: *conc, Initial: *initial, Seed: *seed,
+	})
+	r.PrintBench(res)
+	if *showDB {
+		r.PrintDB(true)
+	}
+	close(done)
+	r.Close()
+	_ = cluster.Close()
+}
+
 // --------------------------------------------------------------- driver mode
 
 func runDriver(args []string) {
@@ -207,23 +294,10 @@ func runDriver(args []string) {
 		onlyMap[v] = true
 	}
 
-	addrs := make(map[string]string, len(NodeIDs))
-	for i, id := range NodeIDs {
-		addrs[id] = fmt.Sprintf("%s:%d", defaultHost, *basePort+i)
-	}
-	clientAddr := fmt.Sprintf("%s:%d", defaultHost, *clientPort)
-
-	cluster, err := driver.NewProcCluster(driver.ProcOptions{
-		NodeAddrs:        addrs,
-		ClientAddr:       clientAddr,
-		Verbose:          *verbose,
-		CheckpointPeriod: *period,
-	})
+	cluster, err := startCluster(*basePort, *clientPort, *period, *verbose)
 	if err != nil {
 		log.Fatalf("start cluster: %v", err)
 	}
-	fmt.Printf("started %d replicas on %s:%d-%d, clients on %s\n",
-		len(NodeIDs), defaultHost, *basePort, *basePort+len(NodeIDs)-1, clientAddr)
 
 	r := driver.NewRunner(driver.Options{
 		Cluster: cluster, Clients: Clients, Sets: sets, Only: onlyMap,

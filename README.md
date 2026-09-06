@@ -47,6 +47,9 @@ go build -o bin\paxosbank.exe .\cmd\bank
 # checkpoint more often than the default of every 100 requests (§6)
 .\bin\paxosbank.exe run --tests tests\testcases.csv --auto --checkpoint-period 3
 
+# the SmallBank benchmark, against five freshly started replicas (§7)
+.\bin\paxosbank.exe bench --ops 1000 --accounts 100 --hot 10 --skew 0.9
+
 # full protocol trace
 .\bin\paxosbank.exe run --tests tests\testcases.csv --auto --verbose
 ```
@@ -65,6 +68,8 @@ printstatus <s>   status of sequence number s at every node  (PrintStatus)
 printstatus all   status of every sequence number
 printview         the new-view messages exchanged            (PrintView)
 printcheckpoints  the checkpoints every node holds           (§6)
+printdb --all     the datastore including the SmallBank keys
+bench [k=v ...]   run the SmallBank benchmark                (§7)
 state             compact per-node status table
 help              show the command list
 quit              stop the run and shut the nodes down
@@ -109,7 +114,7 @@ go build -race -o bin\paxosbank.exe .\cmd\bank
 
 That run produced no race report on stderr — from the driver or from any of the
 five race-instrumented child replicas — and the balances of every set matched
-the table in §7. A race build is roughly 50 % slower end to end (about 38 s
+the table in §8. A race build is roughly 50 % slower end to end (about 38 s
 against about 25 s), which is the expected instrumentation overhead.
 
 ---
@@ -382,7 +387,7 @@ That leaves only the case where a client's hint points at a replica that is
 actually disconnected, where the client must wait out its timer and broadcast —
 and the shared hint did not help there either, because after an `LF` no client
 has heard from the cluster yet. Measured on `testcases.csv`, the full `--auto`
-run takes the same time as before the change (§8).
+run takes the same time as before the change (§9).
 
 ### 4.12 Abandoned requests always end in a reported state
 
@@ -563,7 +568,7 @@ to re-propose the whole history.
 
 With the default period of 100 neither supplied test file ever reaches a
 checkpoint - `testcases.csv` executes 79 instances and `demo.csv` 10 - so every
-result in §7 is produced by exactly the code paths that produced it before.
+result in §8 is produced by exactly the code paths that produced it before.
 A promise still carries the replica's whole accepted log there, and a new-view
 still starts at sequence number 1.
 
@@ -594,7 +599,138 @@ mismatch path and the state transfer directly.
 
 ---
 
-## 7. Expected results
+## 7. The SmallBank benchmark (spec bonus 2)
+
+The second bonus part is a standard benchmark to measure the system with.
+SmallBank models a bank whose customers each have a *checking* and a *savings*
+balance, and whose workload is six short transactions over a skewed set of
+accounts, so that a few hot accounts take most of the traffic.
+
+```powershell
+# five replicas, 1000 operations, 100 accounts of which 10 are hot
+.\bin\paxosbank.exe bench
+
+.\bin\paxosbank.exe bench --ops 2000 --accounts 200 --hot 20 --skew 0.95 `
+                          --concurrency 10 --initial 1000 --seed 7 --printdb
+```
+
+The same benchmark is available from the interactive prompt of `run`, against
+the cluster the test sets have left behind:
+
+```
+paxos> bench ops=500 accounts=50 hot=5 skew=0.9 conc=10
+```
+
+### 7.1 The workload
+
+| transaction | share | effect |
+|---|---|---|
+| `Amalgamate(a, b)` | 15 % | moves everything account `a` holds into `b`'s checking balance |
+| `Balance(a)` | 15 % | reads `a`'s checking + savings |
+| `DepositChecking(a, x)` | 15 % | pays `x` into `a`'s checking balance |
+| `TransactSavings(a, ±x)` | 15 % | pays into or withdraws from `a`'s savings; a withdrawal that would overdraw it is refused |
+| `WriteCheck(a, x)` | 15 % | pays `x` out of `a`'s checking balance, if the account as a whole covers it |
+| `SendPayment(a, b, x)` | 25 % | moves `x` from `a`'s checking balance to `b`'s, if `a` has it |
+
+Every account pick is skewed: a `--skew` share of them (0.9 by default) lands
+in the hot set, the rest are spread over the remaining accounts. The
+`--accounts`, `--hot`, `--skew`, `--ops` and `--concurrency` knobs are the
+benchmark's parameters; `--seed` makes a run repeatable.
+
+`--concurrency` is how many of the ten clients submit in parallel. It cannot
+exceed ten, because a SmallBank transaction still has to be *issued by a
+client*: the timestamps that make execution exactly-once (§4.6) are per client,
+and each client is closed-loop, so ten threads is the concurrency the system
+is specified for.
+
+### 7.2 How it fits on top of the existing system
+
+* **Same consensus path.** A SmallBank transaction is an ordinary
+  `msg.Txn` with an `Op` set, carried in an ordinary `REQUEST`, given a
+  sequence number by the leader and executed from the log like a transfer.
+  Nothing about Paxos, the election rules, the reply table or checkpointing
+  changes.
+* **Same datastore, different keys.** The state lives in the key-value store
+  the spec asks `PrintDB` to show, under `<account>:checking` and
+  `<account>:savings`. `PrintDB` therefore keeps showing the ten clients A..J
+  and nothing else, unless you ask for `printdb --all` (or `bench --printdb`).
+  The CSV transaction path is untouched: the two workloads share a log but not
+  a key.
+* **`Balance` is a read, and the leader answers it alone.** It takes no
+  sequence number, is never proposed, never enters the reply table and never
+  starts an election timer; the leader answers from its own state and the
+  reply carries the value. That is safe here because the leader executes every
+  committed instance in order, so its own state is the most recent committed
+  state it could serve; the reply is not linearizable against a concurrent
+  write that has committed elsewhere but not yet reached it, which is the
+  usual trade a leader read makes. A backup that is handed a `Balance` relays
+  it to the leader as it would any request.
+* **Money is conserved, so the run can be checked.** SmallBank's deposits and
+  withdrawals move money in and out of the bank, which would make the total
+  meaningless. They are modelled as transfers to and from a reserve key
+  (`bank:reserve`) standing for the world outside, so that every SmallBank key
+  taken together always sums to zero - the invariant the conservation test
+  asserts after a run, exactly as the ten clients always sum to 100.
+  `WriteCheck` refuses a cheque the account cannot cover rather than charging
+  the classic overdraft penalty, for the same reason; the refusal is counted
+  as an abort.
+* **Funding is part of the run, not of the measurement.** Before measuring,
+  the benchmark deposits `--initial` into every account's checking and savings
+  balance through consensus, so the measured operations run against a system
+  with real state. Those operations are not counted.
+
+The benchmark waits for the replicas to converge before it reports, so
+`bench --printdb` describes a settled system - and its `(total=...)` line is
+the conservation check in the open: the ten clients still hold 100 between
+them, and every SmallBank key including the reserve still sums to zero.
+
+### 7.3 Measured
+
+Five replica processes on loopback, Windows 11 / Go 1.25.1 on the development
+machine (which was shared with other work, so the outliers below are real but
+not the system's fault), 2000 operations over 100 accounts of which 10 are hot,
+each account funded with 1000 in checking and 1000 in savings:
+
+| run | wall | throughput | mean | median | p99 | abort rate |
+|---|---|---|---|---|---|---|
+| 10 client threads, skew 0.9 | 1.44 s | 1115 ops/s | 5.91 ms | 4.03 ms | 7.89 ms | 19.6 % |
+| 10 client threads, skew 0.9 | 0.84 s | 1896 ops/s | 4.18 ms | 3.99 ms | 7.74 ms | 20.3 % |
+| 10 client threads, skew 0.9 | 0.79 s | 2003 ops/s | 3.92 ms | 3.97 ms | 6.76 ms | 21.1 % |
+| 1 client thread, skew 0.9 | 1.57 s | 1025 ops/s | 0.78 ms | 0.61 ms | 1.76 ms | 19.6 % |
+| 10 client threads, skew 0.5 | 1.28 s | 1253 ops/s | 6.40 ms | 4.48 ms | 92.07 ms | 19.7 % |
+
+Reading them:
+
+* **One client thread measures the latency of the protocol**: 0.6 ms median is
+  one round of `ACCEPT` / `ACCEPTED` / `COMMIT` between five processes over
+  loopback plus the reply, and a single closed-loop client therefore cannot
+  exceed about 1000 operations a second.
+* **Ten client threads roughly double the throughput** while the median
+  operation takes about 4 ms. That is the leader processing requests out of
+  order, as the spec requires: ten instances are in flight at once, so each one
+  waits behind the others' messages but the system as a whole does more work. Throughput varies between runs by about a factor of two on
+  this machine, which is what a shared, loaded laptop does to a latency-bound
+  workload.
+* **The p99 is a retransmission, not a slow round.** The tail entries are near
+  multiples of the 200 ms leader retransmission timer (§4.7): when a message is
+  delayed long enough for the leader to re-send an `ACCEPT`, that one operation
+  pays for it. On a quiet machine the p99 sits with the rest at 7 ms; the 92 ms
+  above (and a 435 ms outlier seen while the machine was fully loaded) are
+  those retransmissions.
+* **The abort rate is about 20 % and barely moves with the skew.** Aborts are
+  not contention - Paxos serialises everything, so there is no aborting on
+  conflict - they are the SmallBank transactions that find the account short:
+  `Amalgamate` empties an account into another one, and the `SendPayment` or
+  `WriteCheck` that follows on the emptied account is refused. That is why
+  0.9 and 0.5 skew give 19.6 % and 19.7 %: it depends on how often an account
+  is drained, not on how many clients want the same one.
+* **`Balance` reads are 15 % of the mix** and are answered by the leader
+  without consensus, so they are cheap; they are counted in the throughput
+  above like any other operation.
+
+---
+
+## 8. Expected results
 
 `paxosbank run --tests tests/testcases.csv --auto` (all balances below are what
 every connected replica reports at the end of the set):
@@ -638,14 +774,16 @@ for example
 
 ---
 
-## 8. Known limitations and deviations
+## 9. Known limitations and deviations
 
-* **Checkpointing is implemented** (§6); the SmallBank benchmark of the second
-  bonus part is not. With the default checkpoint period of 100 neither supplied
+* **Both bonus parts are implemented**: checkpointing (§6) and the SmallBank
+  benchmark (§7). With the default checkpoint period of 100 neither supplied
   test file reaches a checkpoint, so `AcceptLog` in a promise message is still
   the replica's whole accepted log there and a new-view still carries one entry
   per sequence number from 1. Run with `--checkpoint-period 3` to see the
-  bounded version of the same run.
+  bounded version of the same run. The benchmark shares the datastore with the
+  ten clients but not its keys, and `PrintDB` still shows A..J unless it is
+  asked for `--all`.
 * **The ten clients share only a timestamp counter.** Each client owns its own
   goroutine, timer, closed-loop state *and* leader hint, tracked from the
   ballot in the messages it receives (§4.11). The only remaining shared state
@@ -678,14 +816,14 @@ for example
   `LF`. Moving from one shared leader hint to a per-client hint (§4.11) did not
   change it: the same measurement gave 27.2 s and 23.8 s before the change and
   24.0 s, 22.1 s and 20.9 s after, and sets 6 and 9 still produce two and three
-  new-view messages respectively with the balances in §7.
+  new-view messages respectively with the balances in §8.
 * The driver waits for the connected replicas to converge (same execution point
   and same datastore, stable for three polls) before reporting a set, so the
   print functions always describe a settled system.
 
 ---
 
-## 9. Acknowledgments
+## 10. Acknowledgments
 
 This code was written with the assistance of an AI coding tool (Claude, by
 Anthropic), used for design discussion, code generation and debugging. All

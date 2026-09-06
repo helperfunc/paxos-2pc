@@ -30,6 +30,7 @@ type Outcome struct {
 	Txn     msg.Txn
 	TS      int64
 	Result  string // msg.ResultSuccess, msg.ResultFailed or NoReply
+	Value   int    // what a SmallBank read returned
 	Latency time.Duration
 	Sends   int // how many times the request was transmitted
 }
@@ -178,11 +179,17 @@ func (s *Set) Deliver(e msg.Envelope) {
 
 // Submit hands a transaction to its sender's client thread. The returned
 // channel yields the outcome once the client has a reply or has given up.
-func (s *Set) Submit(t msg.Txn) <-chan Outcome {
+func (s *Set) Submit(t msg.Txn) <-chan Outcome { return s.SubmitAs(t.From, t) }
+
+// SubmitAs hands a transaction to a named client thread. The SmallBank
+// benchmark needs it because its transactions name accounts rather than one of
+// the ten clients, but they still have to be issued by a client, since the
+// timestamps that make execution exactly-once are per client.
+func (s *Set) SubmitAs(id string, t msg.Txn) <-chan Outcome {
 	done := make(chan Outcome, 1)
-	q, ok := s.queues[t.From]
+	q, ok := s.queues[id]
 	if !ok {
-		done <- Outcome{Client: t.From, Txn: t, Result: "unknown client"}
+		done <- Outcome{Client: id, Txn: t, Result: "unknown client"}
 		return done
 	}
 	q <- job{txn: t, done: done}
@@ -389,6 +396,7 @@ func (s *Set) execute(id string, t msg.Txn) Outcome {
 		timer := time.NewTimer(s.cfg.Timeout)
 		got := false
 		var result string
+		var value int
 	wait:
 		for {
 			select {
@@ -401,7 +409,7 @@ func (s *Set) execute(id string, t msg.Txn) Outcome {
 				}
 				s.noteLeader(id, rep.Ballot)
 				if rep.TS == ts {
-					got, result = true, rep.Result
+					got, result, value = true, rep.Result, rep.Value
 					break wait
 				}
 				// A reply for a request this client already gave up on.
@@ -412,7 +420,7 @@ func (s *Set) execute(id string, t msg.Txn) Outcome {
 		}
 		timer.Stop()
 		if got {
-			return Outcome{Client: id, Txn: t, TS: ts, Result: result,
+			return Outcome{Client: id, Txn: t, TS: ts, Result: result, Value: value,
 				Latency: time.Since(start), Sends: sends}
 		}
 		if sends >= s.cfg.MaxSends {

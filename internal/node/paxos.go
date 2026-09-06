@@ -68,6 +68,10 @@ func (n *Node) onRequest(e msg.Envelope, now time.Time) {
 		n.send(msg.ClientID, last)
 		return
 	}
+	if req.Txn.Op == msg.OpBalance {
+		n.answerBalance(req)
+		return
+	}
 	n.noteRequest(req, now)
 	switch {
 	case n.isLeader:
@@ -595,7 +599,9 @@ func (n *Node) execute(inst *Instance) {
 		return
 	}
 	res := msg.ResultFailed
-	if n.balances[r.Txn.From] >= r.Txn.Amt {
+	if r.Txn.Op != msg.OpTransfer {
+		res = n.applySmallBank(r.Txn)
+	} else if n.balances[r.Txn.From] >= r.Txn.Amt {
 		n.balances[r.Txn.From] -= r.Txn.Amt
 		n.balances[r.Txn.To] += r.Txn.Amt
 		res = msg.ResultSuccess
