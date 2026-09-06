@@ -241,7 +241,7 @@ the test set the message belongs to; see §9.1 for what that buys.
 | --- | --- |
 | `REQUEST` | `"REQUEST"`, epoch, client, type, sender, receiver, amount, timestamp |
 | `PRE-PREPARE` | `"PRE-PREPARE"`, epoch, view, seq, digest, from |
-| `PREPARE` | `"PREPARE"`, epoch, view, seq, digest, from — replaced by two threshold shares over `PREPARED(epoch, view, seq, digest)` when §10.3 is on |
+| `PREPARE` | `"PREPARE"`, epoch, view, seq, digest, from — replaced by two threshold shares when §10.3 is on: the `2f+1` key's over `PREPARED(epoch, view, seq, digest)` and the `n`-of-`n` key's over `ALL-PREPARED(epoch, view, seq, digest)` |
 | `PREPARE-CERT` | `"PREPARE-CERT"`, epoch, view, seq, digest, from, number of prepares |
 | `COMMIT` | `"COMMIT"`, epoch, view, seq, digest, from — replaced by a threshold share over `COMMITTED(epoch, view, seq, digest)` when §10.3 is on |
 | `COMMIT-CERT` | `"COMMIT-CERT"`, epoch, view, seq, digest, from, number of commits |
@@ -961,6 +961,36 @@ one key and treating the extra shares' validity as the fast-path condition; that
 was rejected because the *certificate* then no longer carries the proof, only
 the collector's word for it.)
 
+**Two statements, and why they must differ.** The two keys are dealt from the
+same safe primes, so they share the modulus `N` *and* the exponent `e`: their
+public keys are identical, and only their sharing polynomials differ. An RSA
+signature is the **unique** `e`'th root of the message in the group of squares,
+so a combined signature under one key is bit for bit the combined signature
+under the other over the *same message* — verification cannot tell them apart,
+because verification never sees a polynomial. Had both keys signed
+`PREPARED(...)`, a genuine `2f+1` quorum signature would *be* the `n`-of-`n`
+signature over it, and a faulty collector holding only a quorum of shares could
+present it as a `FULL-PREPARE-CERTIFICATE` — exactly the forgery the second key
+was introduced to prevent.
+
+The separation is therefore made at the **message**, not at the key. The quorum
+key signs `PREPARED(epoch, view, seq, digest)`; the `n`-of-`n` key signs a
+domain-separated `ALL-PREPARED(epoch, view, seq, digest)`, and
+`verifyFullSig` checks a full certificate against that one. A quorum of shares
+can produce a signature over `PREPARED` and nothing else, so it can never verify
+as a full certificate. (Dealing the two keys over *different moduli* would work
+too, at the cost of a second safe-prime pair; the distinct statement costs
+nothing and also survives a dealer that reuses a modulus.)
+`internal/node/threshold_test.go` asserts it: a `2f+1` signature over `PREPARED`
+does not verify under the full key over `ALL-PREPARED`, and a replica rejects a
+`FULL-PREPARE-CERTIFICATE` built from one.
+
+The `ALL-PREPARED` signature is also what a replica that committed on the fast
+path holds as its prepare proof, and it is what the `P` set of its `VIEW-CHANGE`
+carries, so `validPrepareProof` accepts either statement's signature: "all
+`3f+1` prepared" is strictly the stronger claim than "`2f+1` prepared", and the
+two statements differ, so neither can stand in for the other by accident.
+
 **Certificate size**, mean gob-encoded bytes of the certificates `n1` issued in
 set 1:
 
@@ -1010,7 +1040,8 @@ with the flag on, for the same reason.
 The tests keep to ed25519 votes (`testTune` sets it off) because three
 exponentiations per vote across every set of every run would multiply the
 suite's cost by an order of magnitude for no extra coverage;
-`internal/driver/threshold_test.go` is where whole sets are run with it on.
+`internal/driver/threshold_test.go` is where whole sets are run with it on, and
+`internal/node/threshold_test.go` holds the two-statement separation above.
 
 **Security caveat.** The dealer is *trusted*, as Shoup's scheme assumes: it knows
 `d` and hands out the shares. Worse, for this simulation the dealer is

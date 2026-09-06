@@ -37,9 +37,20 @@ const PublicExponent = 65537
 //     make. Each replica therefore signs a PREPARE with two shares, one per key,
 //     and a COMMIT with the quorum share alone.
 //
-// Both keys share the modulus and differ in their sharing polynomial, which is
-// all the scheme needs: the polynomials are independent, so shares of one are
-// useless against the other.
+// The two keys differ only in their sharing polynomial. They share the modulus
+// *and* the public exponent, so they have the identical public key, and an RSA
+// signature is the unique e'th root of the padded message in Q_N: a combined
+// signature under one key is bit for bit the combined signature under the other
+// over the same message. Having independent polynomials does not help, because
+// verification never sees a polynomial.
+//
+// That is why the separation the fast path needs is made at the *message*, not
+// at the key: the full key signs msg.AllPreparedStatement and the quorum key
+// signs msg.PreparedStatement, so a collector holding only a quorum of shares
+// can produce a signature over the prepare statement and nothing else, which is
+// not what a full certificate is checked against. Giving the two keys different
+// moduli would work as well and cost a second safe-prime pair; the distinct
+// statement costs nothing and also survives a dealer that reuses a modulus.
 var (
 	dealt     sync.Once
 	quorumGrp *Group

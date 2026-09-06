@@ -1066,9 +1066,16 @@ func (n *Node) handlePrepareCert(cert *msg.PrepareCert) {
 // individual votes. A replica accepts whichever it is sent, so a set can be run
 // either way and a certificate built under one rule is still readable under the
 // other.
+//
+// The n-of-n signature over the all-prepared statement counts too, because it
+// is strictly the stronger claim: it says all 3f+1 prepared, and a quorum is
+// 2f+1 of them. That is what a replica which committed on the fast path holds
+// as its proof, and it is what the P set of its VIEW-CHANGE carries. The two
+// keys sign different statements (msg.AllPreparedStatement), so neither
+// signature can stand in for the other by accident.
 func (n *Node) validPrepareProof(view, seq int, digest string, prepares []*msg.Prepare, sig []byte) bool {
 	if sig != nil {
-		if !n.verifyPreparedSig(view, seq, digest, sig) {
+		if !n.verifyPreparedSig(view, seq, digest, sig) && !n.verifyFullSig(view, seq, digest, sig) {
 			n.stats.InvalidSigs++
 			n.event("rejected certificate seq=%d: the threshold signature does not verify", seq)
 			return false

@@ -13,9 +13,11 @@ import (
 //
 // With --threshold-signatures on, a PREPARE no longer carries this replica's
 // ed25519 signature. It carries two *shares* of Shoup's threshold RSA scheme
-// (internal/tsig) over the statement the vote makes -- "I am prepared for
-// (seq, digest) in (epoch, view)" -- one under the 2f+1 key and one under the
-// n-of-n key the fast path needs. A COMMIT carries the quorum share alone.
+// (internal/tsig): one under the 2f+1 key over the statement the vote makes --
+// "I am prepared for (seq, digest) in (epoch, view)" -- and one under the
+// n-of-n key the fast path needs, over the *all-prepared* statement, which is a
+// different statement for the reason msg.AllPreparedStatement gives. A COMMIT
+// carries the quorum share alone.
 //
 // The collector then combines 2f+1 shares into a single ordinary RSA signature
 // and puts *that* in the certificate instead of the 2f+1 individual votes, so
@@ -52,7 +54,10 @@ func (n *Node) prepareShares(view, seq int, digest string) (*tsig.Share, *tsig.S
 	if n.fastWait > 0 {
 		f, err := tsig.Full()
 		if err == nil {
-			fs, _ = tsig.Sign(f, n.party(), stmt)
+			// A *different* statement: see msg.AllPreparedStatement. Both keys
+			// share the modulus, so signing the same statement under both would
+			// make a quorum signature a valid full certificate.
+			fs, _ = tsig.Sign(f, n.party(), msg.AllPreparedStatement(n.setEpoch, view, seq, digest))
 		}
 	}
 	if n.byz.Sign {
@@ -87,14 +92,15 @@ func (n *Node) combinePrepared(view, seq int, digest string, prepares []*msg.Pre
 	return n.combine(g, msg.PreparedStatement(n.setEpoch, view, seq, digest), shareSet(prepares, false), seq)
 }
 
-// combineFull combines the n-of-n shares of all 3f+1 prepares. It fails unless
-// every one of them is present and valid, which is the point.
+// combineFull combines the n-of-n shares of all 3f+1 prepares into a signature
+// over the *all-prepared* statement. It fails unless every one of them is
+// present and valid, which is the point.
 func (n *Node) combineFull(view, seq int, digest string, prepares []*msg.Prepare) []byte {
 	g, err := tsig.Full()
 	if err != nil {
 		return nil
 	}
-	return n.combine(g, msg.PreparedStatement(n.setEpoch, view, seq, digest), shareSet(prepares, true), seq)
+	return n.combine(g, msg.AllPreparedStatement(n.setEpoch, view, seq, digest), shareSet(prepares, true), seq)
 }
 
 // combineCommitted combines the quorum shares of the given commits.
@@ -155,13 +161,15 @@ func (n *Node) verifyPreparedSig(view, seq int, digest string, sig []byte) bool 
 
 // verifyFullSig checks a combined signature under the n-of-n key, which is the
 // fast path's whole safety condition: it cannot have been produced without a
-// share from every replica.
+// share from every replica. The statement is the all-prepared one, which no
+// quorum of shares can sign at all -- that is what stops a 2f+1 signature from
+// passing as a full certificate; see msg.AllPreparedStatement.
 func (n *Node) verifyFullSig(view, seq int, digest string, sig []byte) bool {
 	g, err := tsig.Full()
 	if err != nil || sig == nil {
 		return false
 	}
-	return g.Verify(msg.PreparedStatement(n.setEpoch, view, seq, digest), sig)
+	return g.Verify(msg.AllPreparedStatement(n.setEpoch, view, seq, digest), sig)
 }
 
 // verifyCommittedSig checks a combined commit signature.

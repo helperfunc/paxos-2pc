@@ -43,6 +43,21 @@ func PreparedStatement(epoch, view, seq int, digest string) []byte {
 	return statement("PREPARED", epoch, view, seq, digest)
 }
 
+// AllPreparedStatement is the statement the *n-of-n* key signs, and it is
+// deliberately a different statement from PreparedStatement.
+//
+// Both keys are dealt over the same modulus and the same public exponent, and
+// an RSA signature is the unique e'th root of the message in Q_N, so a genuine
+// 2f+1 signature over PreparedStatement would be bit for bit the n-of-n
+// signature over that same statement: a faulty collector holding a plain quorum
+// of shares could present its combined signature as a FULL-PREPARE-CERTIFICATE
+// and every replica would skip the commit phase on the strength of 2f+1 votes.
+// Signing a distinct statement under the full key closes that, and costs
+// nothing -- the two keys never have to agree on anything.
+func AllPreparedStatement(epoch, view, seq int, digest string) []byte {
+	return statement("ALL-PREPARED", epoch, view, seq, digest)
+}
+
 // CommittedStatement is the same for a COMMIT.
 func CommittedStatement(epoch, view, seq int, digest string) []byte {
 	return statement("COMMITTED", epoch, view, seq, digest)
@@ -310,12 +325,13 @@ type Prepare struct {
 	Digest string
 	From   string
 	Sig    []byte
-	// With threshold signatures on, the vote is carried by these two shares of
-	// PreparedStatement instead of by Sig: QShare of the 2f+1 key, which the
-	// collector combines into a PREPARE-CERTIFICATE, and FShare of the n-of-n
-	// key, which it can only combine if every replica voted and which is
-	// therefore what a FULL-PREPARE-CERTIFICATE is made of. Sig is nil then;
-	// the share's own correctness proof is what binds it to From.
+	// With threshold signatures on, the vote is carried by these two shares
+	// instead of by Sig: QShare of the 2f+1 key over PreparedStatement, which
+	// the collector combines into a PREPARE-CERTIFICATE, and FShare of the
+	// n-of-n key over AllPreparedStatement, which it can only combine if every
+	// replica voted and which is therefore what a FULL-PREPARE-CERTIFICATE is
+	// made of. Sig is nil then; the share's own correctness proof is what binds
+	// it to From.
 	QShare *tsig.Share
 	FShare *tsig.Share
 }
@@ -383,8 +399,9 @@ type FullPrepareCert struct {
 	Digest  string
 	PrePrep *PrePrepare
 	// The individual prepares of all 3f+1 replicas, or one signature under the
-	// n-of-n threshold key -- which cannot be produced at all unless every
-	// replica contributed a share, and so proves the same thing in 256 bytes.
+	// n-of-n threshold key over AllPreparedStatement -- which cannot be
+	// produced at all unless every replica contributed a share, and so proves
+	// the same thing in 256 bytes.
 	Prepares  []*Prepare
 	ThreshSig []byte
 	From      string
