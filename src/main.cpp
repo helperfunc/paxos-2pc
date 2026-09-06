@@ -273,7 +273,9 @@ int run_driver(int argc, char** argv) {
   cfg.client_timeout = f.duration("client-timeout", cfg.client_timeout);
   cfg.replica_timeout = f.duration("replica-timeout", cfg.replica_timeout);
   cfg.delay = f.duration("attack-delay", cfg.delay);
-  cfg.max_retries = f.integer("max-retries", cfg.max_retries);
+  cfg.min_attempts = f.integer("max-retries", cfg.min_attempts);
+  cfg.client_stall_window = f.duration("stall-window", cfg.client_stall_window);
+  cfg.max_attempts = f.integer("max-attempts", cfg.max_attempts);
   cfg.stagger = f.duration("stagger", cfg.stagger);
   const std::string sets_flag = f.str("sets", "");
   if (!sets_flag.empty()) {
@@ -306,7 +308,7 @@ int run_driver(int argc, char** argv) {
   g_cluster.store(cluster.get());
   install_interrupt_handler();
 
-  client::Hub hub(cluster->client_transport(), cfg.client_timeout, cfg.max_retries);
+  client::Hub hub(cluster->client_transport(), cfg.client_timeout, cfg.min_attempts);
   hub.start();
 
   driver::Driver d(cfg, cluster.get(), &hub, driver::stdout_sink());

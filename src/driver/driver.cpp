@@ -64,8 +64,10 @@ std::expected<void, std::string> Driver::flush(const testcase::Set& s) {
     auto resp = cluster_->control(id, req);
     if (!resp) return std::unexpected(std::format("flushing {} for set {}: {}", id, s.number, resp.error()));
   }
+  hub_->set_timings(cfg_.client_timeout, cfg_.min_attempts, cfg_.client_stall_window, cfg_.max_attempts);
+  // Reset last, so that the silence the retry rule measures starts when the set
+  // does rather than when its parameters were installed.
   hub_->reset(epoch, cfg_.verbose);
-  hub_->set_timings(cfg_.client_timeout, cfg_.max_retries);
   return {};
 }
 

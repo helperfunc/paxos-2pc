@@ -41,7 +41,7 @@ TEST_CASE("seven real replica processes agree over TCP") {
 
   auto cfg = driver::default_config();
   cfg.stagger = driver::Millis(20);
-  client::Hub hub((*cluster)->client_transport(), cfg.client_timeout, cfg.max_retries);
+  client::Hub hub((*cluster)->client_transport(), cfg.client_timeout, cfg.min_attempts);
   hub.start();
   std::string out;
   driver::Driver d(cfg, cluster->get(), &hub, driver::string_sink(&out));
@@ -51,7 +51,7 @@ TEST_CASE("seven real replica processes agree over TCP") {
   // the smoke test to a few seconds.
   auto quick = cfg;
   quick.client_timeout = driver::Millis(1500);
-  quick.max_retries = 2;
+  quick.min_attempts = 2;
   driver::Driver d_quick(quick, cluster->get(), &hub, driver::string_sink(&out));
 
   struct Case {

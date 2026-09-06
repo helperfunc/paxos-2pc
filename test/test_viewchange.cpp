@@ -19,6 +19,7 @@
 
 #include <chrono>
 #include <cstdlib>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -52,7 +53,7 @@ driver::Config test_config() {
   c.replica_timeout = scaled(700);
   c.client_timeout = scaled(1200);
   c.delay = scaled(80);
-  c.max_retries = 3;
+  c.min_attempts = 3;
   c.stagger = scaled(15);
   c.set_deadline = scaled(60000);
   return c;
@@ -79,9 +80,20 @@ struct Stall {
   int cycles = 0;
 };
 
+driver::SetResult run_stalled_set10_with(const std::vector<std::string>& nodes, const Stall& sq,
+                                         const std::function<void(driver::Config&)>& tune);
+
 // run_stalled_set10 runs set 10 — fifty concurrent transfers in a ring — with
 // the named replicas squeezed as described.
 driver::SetResult run_stalled_set10(const std::vector<std::string>& nodes, const Stall& sq) {
+  return run_stalled_set10_with(nodes, sq, [](driver::Config&) {});
+}
+
+// run_stalled_set10_with is the same with a hook that adjusts the
+// configuration, so that one squeeze can be run under two different client
+// retry rules.
+driver::SetResult run_stalled_set10_with(const std::vector<std::string>& nodes, const Stall& sq,
+                                         const std::function<void(driver::Config&)>& tune) {
   const testcase::Set set = load_set(tests_dir() + "testcases.csv", 10);
   auto cfg = test_config();
   cfg.stall_nodes = nodes;
@@ -91,15 +103,16 @@ driver::SetResult run_stalled_set10(const std::vector<std::string>& nodes, const
   // Six messages is one pre-prepare broadcast: the backups learn that work
   // exists and start their view-change timers, and then the squeeze begins.
   cfg.stall_after = 6;
-  // A squeezed cluster is genuinely slower, so the clients get a budget that
-  // outlasts the squeeze. What is under test is that every request is eventually
-  // executed and answered, not that a cluster running at a fraction of its speed
-  // still answers inside the ordinary budget: a client that runs out of patience
-  // is not the protocol losing a request.
+  // A squeezed cluster is genuinely slower, and the clients are left on the
+  // ordinary retry rule on purpose: the squeeze never silences the whole hub for
+  // a stall window, because the replicas keep releasing what they held and
+  // answering somebody, so no request may be abandoned however many attempts it
+  // takes. Before the progress rule this test needed its retry budget widened by
+  // hand to pass.
   cfg.client_timeout = 3 * cfg.replica_timeout;
-  cfg.max_retries = 12;
+  tune(cfg);
   driver::MemCluster cluster(false);
-  client::Hub hub(cluster.client_transport(), cfg.client_timeout, cfg.max_retries);
+  client::Hub hub(cluster.client_transport(), cfg.client_timeout, cfg.min_attempts);
   hub.start();
   std::string out;
   driver::Driver d(cfg, &cluster, &hub, driver::string_sink(&out));
@@ -161,6 +174,58 @@ TEST_CASE("a spurious view change costs latency, never a request") {
 
   REQUIRE_MESSAGE(res.rounds > 0, "the squeeze provoked no view change, so this test proves nothing");
   check_ring_completed(res);
+}
+
+// The A/B behind the retry rule, run deterministically rather than by loading
+// the machine. The same squeeze is applied twice: once with the client budget
+// capped at its attempt floor, which is exactly the old fixed rule, and once
+// with the shipped progress rule.
+//
+// The regime this reproduces is the one that matters and the one a loaded
+// machine will not reproduce on demand: the cluster is *slow but working*. The
+// replicas keep releasing what they held and answering somebody, so the hub is
+// never silent for a stall window and the progress rule keeps waiting, while a
+// fixed budget expires against a cluster that is visibly making progress.
+//
+// The assertion is one-sided on purpose. The progress rule must answer
+// everything; how badly the fixed budget does depends on how the squeeze lines
+// up with the timers, so that half is reported rather than required.
+TEST_CASE("the progress rule beats a fixed budget") {
+  const auto to = test_config().replica_timeout;
+  const Stall sq{6 * to / 5, 2 * to / 5, 4};
+  // The client timer is pulled down to half a replica timeout so that the fixed
+  // budget — the attempt floor times the client timer — is shorter than the
+  // squeezed cluster takes to work through the fifty transfers. That inequality
+  // is the failure: the budget runs out while the replicas are still executing.
+  //
+  // The stall window is then pinned to the *replica* timer rather than left at
+  // its default of four client timers, which the line above would have halved
+  // along with everything else. The squeeze is mute for 1.2 replica timeouts at
+  // a stretch, so a window of eight of them cannot elapse in silence however
+  // slow the build is — and that has to be true by construction, not by luck.
+  auto timers = [](driver::Config& c) {
+    c.client_timeout = c.replica_timeout / 2;
+    c.client_stall_window = 8 * c.replica_timeout;
+  };
+
+  const auto fixed = run_stalled_set10_with(msg::node_ids(), sq, [&timers](driver::Config& c) {
+    timers(c);
+    // A cap equal to the floor is the old rule: the attempts run out and the
+    // request is abandoned, whatever the cluster is doing.
+    c.max_attempts = c.min_attempts;
+  });
+  const auto progress = run_stalled_set10_with(msg::node_ids(), sq, timers);
+
+  MESSAGE("fixed budget of ", test_config().min_attempts, " attempts: ", fixed.executed, "/", fixed.set.txns.size(),
+          " replied over ", fixed.rounds, " view-change round(s) in ", fixed.elapsed.count(), "ms");
+  MESSAGE("progress rule: ", progress.executed, "/", progress.set.txns.size(), " replied over ", progress.rounds,
+          " view-change round(s) in ", progress.elapsed.count(), "ms");
+
+  CHECK_MESSAGE(progress.no_reply == 0, "the progress rule abandoned ", progress.no_reply,
+                " request(s) against a cluster that kept answering other clients throughout");
+  CHECK_MESSAGE(progress.executed >= fixed.executed, "the progress rule answered ", progress.executed,
+                " requests and the fixed budget ", fixed.executed,
+                "; it is strictly more patient, so it cannot answer fewer");
 }
 
 }  // TEST_SUITE

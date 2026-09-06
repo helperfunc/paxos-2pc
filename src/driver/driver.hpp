@@ -28,7 +28,14 @@ struct Config {
   Millis client_timeout{3000};
   Millis replica_timeout{1200};
   Millis delay{150};
-  int max_retries = 4;
+  // The client retry rule. min_attempts is the floor below which no request is
+  // abandoned; client_stall_window is how long the hub must go without a reply
+  // for *any* client before it may abandon one; max_attempts is the hard cap. A
+  // zero client_stall_window means four client timer periods and a zero
+  // max_attempts means the hub's default of 20.
+  int min_attempts = 4;
+  Millis client_stall_window{0};
+  int max_attempts = client::kDefaultMaxAttempts;
   Millis set_deadline{90000};
   // The stall hook: each replica in stall_nodes alternates between holding
   // everything it sends for stall_for and sending freely for stall_run_for,

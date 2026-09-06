@@ -18,6 +18,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -28,6 +29,13 @@
 namespace client {
 
 using Millis = std::chrono::milliseconds;
+
+// kDefaultStallWindowPeriods is how many client timer periods of hub-wide
+// silence a request needs before it may be abandoned.
+inline constexpr int kDefaultStallWindowPeriods = 4;
+
+// kDefaultMaxAttempts is the hard cap on transmissions of a single request.
+inline constexpr int kDefaultMaxAttempts = 20;
 
 // Outcome is what a client reports back about one submitted request.
 struct Outcome {
@@ -40,6 +48,9 @@ struct Outcome {
   int attempts = 0;
   std::string read_path;  // "read-only", "consensus" or "read-only -> consensus"
   std::chrono::microseconds latency{0};
+  // gave_up says which half of the retry rule ended an abandoned request. It is
+  // empty for a request that was answered, and for one the hub cut short.
+  std::string gave_up;
 
   // str renders the outcome for the driver's per-set summary.
   std::string str() const;
@@ -58,7 +69,11 @@ struct Row {
 
 class Hub {
  public:
-  Hub(transport::TransportPtr tr, Millis timeout, int max_retries);
+  // timeout is the per-request client timer and min_attempts the number of
+  // transmissions below which no request is ever abandoned. The stall window
+  // and the attempt cap take their defaults here; set_timings overrides all
+  // four.
+  Hub(transport::TransportPtr tr, Millis timeout, int min_attempts);
   ~Hub();
   Hub(const Hub&) = delete;
   Hub& operator=(const Hub&) = delete;
@@ -71,7 +86,10 @@ class Hub {
   // now on carries that epoch, and a reply that carries another one belongs to
   // a set that is over and is dropped.
   void reset(int set_epoch, bool verbose);
-  void set_timings(Millis timeout, int max_retries);
+  // set_timings adjusts the client timer and the three parameters of the retry
+  // rule. A stall_window of zero means kDefaultStallWindowPeriods client timer
+  // periods and a max_attempts of zero means kDefaultMaxAttempts.
+  void set_timings(Millis timeout, int min_attempts, Millis stall_window, int max_attempts);
 
   // run_segment issues every row and returns once each of them has an outcome,
   // or once deadline has passed, in which case the rows that never finished are
@@ -84,6 +102,10 @@ class Hub {
     bool read_only = false;
     bool fell_back = false;
     std::map<std::string, msg::ReplyPtr> replies;
+    // attempts counts transmissions, not timer expiries: it is 1 as soon as the
+    // request has been sent once. The read-only multicast is an attempt like
+    // any other, so a request that falls back to consensus carries its attempts
+    // with it rather than starting a fresh budget.
     int attempts = 0;
     common::Loop::Clock::time_point start{};
     common::Loop::TimerId timer = 0;
@@ -114,6 +136,9 @@ class Hub {
   void arm(ClientState& c, Inflight& fl);
   void on_timeout(const std::string& id, int gen, int epoch);
   void finish(ClientState& c, Outcome o);
+  // give_up decides whether a request whose timer has just expired should be
+  // abandoned, and says why.
+  std::pair<std::string, bool> give_up(const Inflight& fl) const;
   void abandon(const std::string& why);
   static std::string read_path(const Inflight& fl);
 
@@ -121,7 +146,31 @@ class Hub {
   common::Loop loop_;
   std::map<std::string, ClientState> clients_;
   Millis timeout_;
-  int max_retries_;
+
+  // The retry rule. A request is retransmitted on every timer expiry and is
+  // abandoned only when the *system* has stopped answering, not merely when
+  // this request has been slow:
+  //
+  //   * min_attempts_ is the floor. A request is never abandoned before it has
+  //     been transmitted this many times.
+  //   * stall_window_ is the evidence. The hub remembers when it last saw a
+  //     valid reply — for any client, from any replica — and a request may only
+  //     be abandoned once the whole hub has been silent for that long. A
+  //     cluster that is answering somebody is a cluster that is working, and a
+  //     request that is merely queued behind that work must keep waiting.
+  //   * max_attempts_ is the backstop, so that a request cannot retransmit
+  //     forever if the replicas answer other clients but never this one.
+  //
+  // The old rule was the floor alone: four expiries of a three second timer,
+  // and a heavily loaded cluster that was still executing the backlog was
+  // reported as "no reply".
+  int min_attempts_;
+  Millis stall_window_;
+  int max_attempts_;
+  // last_reply_ is when the hub last accepted a reply from any replica for any
+  // client. reset() sets it, so a set that never gets an answer starts its
+  // silence at the flush rather than at the epoch.
+  common::Loop::Clock::time_point last_reply_{};
   // epoch_ discards the hub's own timers when a set ends; set_epoch_ is the
   // epoch the driver assigned to the set and travels in every signed body.
   int epoch_ = 0;

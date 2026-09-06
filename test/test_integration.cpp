@@ -42,7 +42,7 @@ driver::Config test_config() {
   c.replica_timeout = scaled(700);
   c.client_timeout = scaled(1200);
   c.delay = scaled(80);
-  c.max_retries = 3;
+  c.min_attempts = 3;
   c.stagger = scaled(15);
   c.set_deadline = scaled(60000);
   return c;
@@ -131,7 +131,7 @@ void run_file(const std::string& path, const std::map<int, Expectation>& want) {
   REQUIRE(sets.has_value());
   const auto cfg = test_config();
   driver::MemCluster cluster(false);
-  client::Hub hub(cluster.client_transport(), cfg.client_timeout, cfg.max_retries);
+  client::Hub hub(cluster.client_transport(), cfg.client_timeout, cfg.min_attempts);
   hub.start();
   std::string out;
   driver::Driver d(cfg, &cluster, &hub, driver::string_sink(&out));
@@ -197,7 +197,7 @@ TEST_CASE("no request is executed twice when the leader equivocates") {
 
   const auto cfg = test_config();
   driver::MemCluster cluster(false);
-  client::Hub hub(cluster.client_transport(), cfg.client_timeout, cfg.max_retries);
+  client::Hub hub(cluster.client_transport(), cfg.client_timeout, cfg.min_attempts);
   hub.start();
   std::string out;
   driver::Driver d(cfg, &cluster, &hub, driver::string_sink(&out));
@@ -227,7 +227,7 @@ TEST_CASE("set 7 reports and the run continues") {
   cfg.auto_run = true;
   cfg.sets = {7, 8};
   driver::MemCluster cluster(false);
-  client::Hub hub(cluster.client_transport(), cfg.client_timeout, cfg.max_retries);
+  client::Hub hub(cluster.client_transport(), cfg.client_timeout, cfg.min_attempts);
   hub.start();
   std::string out;
   driver::Driver d(cfg, &cluster, &hub, driver::string_sink(&out));
@@ -295,7 +295,7 @@ TEST_CASE("a replica that stops answering costs its row, not the run") {
   cfg.sets = {7, 8};
   driver::MemCluster mem(false);
   BrokenCluster broken(&mem, "n4", msg::kOpPrintDB, -1);
-  client::Hub hub(mem.client_transport(), cfg.client_timeout, cfg.max_retries);
+  client::Hub hub(mem.client_transport(), cfg.client_timeout, cfg.min_attempts);
   hub.start();
   std::string out;
   driver::Driver d(cfg, &broken, &hub, driver::string_sink(&out));
@@ -349,7 +349,7 @@ TEST_CASE("the agreement check notices a replica that disagrees") {
   auto run_with_skew = [&](const std::string& node) {
     driver::MemCluster mem(false);
     SkewedCluster skewed(&mem, node);
-    client::Hub hub(mem.client_transport(), cfg.client_timeout, cfg.max_retries);
+    client::Hub hub(mem.client_transport(), cfg.client_timeout, cfg.min_attempts);
     hub.start();
     std::string out;
     driver::Driver d(cfg, &skewed, &hub, driver::string_sink(&out));
@@ -386,7 +386,7 @@ TEST_CASE("a set that cannot even be set up does not abort the run") {
   // Flush stops at the first replica that will not answer, so one failure is
   // enough to take out set 1 and leave set 2 alone.
   BrokenCluster broken(&mem, "n4", msg::kOpFlush, 1);
-  client::Hub hub(mem.client_transport(), cfg.client_timeout, cfg.max_retries);
+  client::Hub hub(mem.client_transport(), cfg.client_timeout, cfg.min_attempts);
   hub.start();
   std::string out;
   driver::Driver d(cfg, &broken, &hub, driver::string_sink(&out));

@@ -12,14 +12,22 @@ namespace client {
 std::string Outcome::str() const {
   const std::string what = req ? req->str() : std::string("<none>");
   const std::string who = req ? req->client : std::string("-");
-  if (!ok) return std::format("{:<14} {:<8} NO REPLY after {} attempt(s)", what, who, attempts);
+  if (!ok) {
+    if (gave_up.empty()) return std::format("{:<14} {:<8} NO REPLY after {} attempt(s)", what, who, attempts);
+    return std::format("{:<14} {:<8} NO REPLY after {} attempt(s) ({})", what, who, attempts, gave_up);
+  }
   return std::format("{:<14} {:<8} {:<28} balance({})={:<3} view={} replies={} attempts={} {} ({:.0f}ms)", what, who,
                      result, req ? req->sender : std::string("-"), balance, view, replies, attempts, read_path,
                      static_cast<double>(latency.count()) / 1000.0);
 }
 
-Hub::Hub(transport::TransportPtr tr, Millis timeout, int max_retries)
-    : tr_(std::move(tr)), timeout_(timeout), max_retries_(max_retries) {
+Hub::Hub(transport::TransportPtr tr, Millis timeout, int min_attempts)
+    : tr_(std::move(tr)),
+      timeout_(timeout),
+      min_attempts_(min_attempts),
+      stall_window_(timeout * kDefaultStallWindowPeriods),
+      max_attempts_(kDefaultMaxAttempts),
+      last_reply_(common::Loop::Clock::now()) {
   for (const auto& c : msg::client_ids()) clients_[c] = ClientState{c, 0, 1, std::nullopt};
 }
 
@@ -40,6 +48,9 @@ void Hub::reset(int set_epoch, bool verbose) {
   loop_.call([&] {
     ++epoch_;
     set_epoch_ = set_epoch;
+    // The silence this set is measured against starts now, not at whatever the
+    // previous set last heard.
+    last_reply_ = common::Loop::Clock::now();
     if (seg_.active) abandon("the client hub was reset");
     for (auto& [id, c] : clients_) {
       c.ts = 0;
@@ -50,10 +61,14 @@ void Hub::reset(int set_epoch, bool verbose) {
   });
 }
 
-void Hub::set_timings(Millis timeout, int max_retries) {
+void Hub::set_timings(Millis timeout, int min_attempts, Millis stall_window, int max_attempts) {
   loop_.call([&] {
     timeout_ = timeout;
-    max_retries_ = max_retries;
+    min_attempts_ = min_attempts;
+    stall_window_ = stall_window;
+    if (stall_window_.count() <= 0) stall_window_ = timeout * kDefaultStallWindowPeriods;
+    max_attempts_ = max_attempts;
+    if (max_attempts_ <= 0) max_attempts_ = kDefaultMaxAttempts;
   });
 }
 
@@ -131,6 +146,7 @@ void Hub::begin_row(const std::string& id) {
   Inflight fl;
   fl.req = req;
   fl.read_only = row.type == msg::ReqType::kRead;
+  fl.attempts = 1;  // the dispatch below is the first attempt
   fl.start = common::Loop::Clock::now();
   fl.row = pos;
   c.cur = std::move(fl);
@@ -151,7 +167,7 @@ void Hub::dispatch(ClientState& c, Inflight& fl) {
     for (const auto& n : msg::node_ids()) tr_->send(n, make(msg::Kind::kReadRequest));
     return;
   }
-  if (fl.attempts == 0) {
+  if (fl.attempts <= 1 && !fl.fell_back) {
     // First attempt of a read-write request goes to the believed leader.
     tr_->send(msg::leader_of(c.view), make(msg::Kind::kRequest));
     return;
@@ -177,15 +193,17 @@ void Hub::on_timeout(const std::string& id, int gen, int epoch) {
   if (!c.cur || c.cur->gen != gen) return;
   Inflight& fl = *c.cur;
   fl.timer_armed = false;
-  ++fl.attempts;
   if (fl.read_only) {
     // Could not gather 2f+1 matching replies: retransmit as an ordinary
-    // read-write request that goes through consensus.
+    // read-write request that goes through consensus. The read-only multicast
+    // counted as an attempt and stays counted - this is the same request
+    // continuing on a different path, not a new one with a fresh budget.
     fl.read_only = false;
     fl.fell_back = true;
     fl.replies.clear();
-    fl.attempts = 0;
-    if (verbose_) std::println("[client {}] read-only path timed out; retrying through consensus", id);
+    ++fl.attempts;
+    if (verbose_)
+      std::println("[client {}] read-only path timed out; retrying through consensus (attempt {})", id, fl.attempts);
     auto env = std::make_shared<msg::Envelope>();
     env->kind = msg::Kind::kRequest;
     env->from = msg::kClientEndpoint;
@@ -194,22 +212,42 @@ void Hub::on_timeout(const std::string& id, int gen, int epoch) {
     arm(c, fl);
     return;
   }
-  if (fl.attempts >= max_retries_) {
+  const auto [why, give] = give_up(fl);
+  if (give) {
+    if (verbose_)
+      std::println("[client {}] giving up on {} after {} attempt(s): {}", id, fl.req->str(), fl.attempts, why);
     Outcome o;
     o.req = fl.req;
     o.ok = false;
     o.attempts = fl.attempts;
+    o.gave_up = why;
     o.view = c.view;
     o.read_path = read_path(fl);
     o.latency = std::chrono::duration_cast<std::chrono::microseconds>(common::Loop::Clock::now() - fl.start);
     finish(c, std::move(o));
     return;
   }
+  ++fl.attempts;
   if (verbose_)
     std::println("[client {}] timer expired (attempt {}); broadcasting {} to all replicas", id, fl.attempts,
                  fl.req->str());
   dispatch(c, fl);
   arm(c, fl);
+}
+
+// give_up decides whether a request whose timer has just expired should be
+// abandoned, and says why. A request is abandoned when it has had its floor of
+// attempts *and* the whole hub has gone silent for the stall window, or when it
+// hits the hard cap on attempts. Anything else is retransmitted: replies still
+// arriving for other clients are evidence that the replicas are executing, and
+// a request queued behind that work has not failed, it is waiting.
+std::pair<std::string, bool> Hub::give_up(const Inflight& fl) const {
+  if (fl.attempts >= max_attempts_) return {std::format("attempt cap of {} reached", max_attempts_), true};
+  if (fl.attempts < min_attempts_) return {std::string(), false};
+  const auto silent = std::chrono::duration_cast<Millis>(common::Loop::Clock::now() - last_reply_);
+  if (silent < stall_window_) return {std::string(), false};
+  return {std::format("no replica has answered any client for {:.1f}s", static_cast<double>(silent.count()) / 1000.0),
+          true};
 }
 
 void Hub::finish(ClientState& c, Outcome o) {
@@ -285,6 +323,11 @@ void Hub::deliver(const msg::EnvelopePtr& env) {
     if (verbose_) std::println("[client] dropped REPLY from {}: invalid signature", r.from);
     return;
   }
+  // The progress signal the retry rule runs on. It is recorded before the reply
+  // is matched against anything, because a reply for another client, or a late
+  // reply for a request this client has already abandoned, is just as good
+  // evidence that the replicas are executing and answering.
+  last_reply_ = common::Loop::Clock::now();
   auto ci = clients_.find(r.client);
   if (ci == clients_.end() || !ci->second.cur) return;
   ClientState& c = ci->second;
@@ -312,7 +355,7 @@ void Hub::deliver(const msg::EnvelopePtr& env) {
     o.balance = winner->balance;
     o.view = view;
     o.replies = cnt;
-    o.attempts = fl.attempts + 1;
+    o.attempts = fl.attempts;
     o.read_path = read_path(fl);
     o.latency = std::chrono::duration_cast<std::chrono::microseconds>(common::Loop::Clock::now() - fl.start);
     finish(c, std::move(o));

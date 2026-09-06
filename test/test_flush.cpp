@@ -37,7 +37,7 @@ driver::Config test_config() {
   c.replica_timeout = Millis(700);
   c.client_timeout = Millis(400);
   c.delay = Millis(80);
-  c.max_retries = 2;
+  c.min_attempts = 2;
   c.stagger = Millis(0);
   c.set_deadline = Millis(20000);
   return c;
@@ -172,7 +172,7 @@ struct Mailbox {
 TEST_CASE("a view-change held back from the previous set does not move the new one") {
   const auto cfg = test_config();
   driver::MemCluster cluster(false);
-  client::Hub hub(cluster.client_transport(), cfg.client_timeout, cfg.max_retries);
+  client::Hub hub(cluster.client_transport(), cfg.client_timeout, cfg.min_attempts);
   hub.start();
   std::string out;
   driver::Driver d(cfg, &cluster, &hub, driver::string_sink(&out));
@@ -287,7 +287,7 @@ TEST_CASE("a reply held back from the previous set does not answer the new reque
 TEST_CASE("a pre-prepare held back from the previous set does not occupy a sequence number") {
   const auto cfg = test_config();
   driver::MemCluster cluster(false);
-  client::Hub hub(cluster.client_transport(), cfg.client_timeout, cfg.max_retries);
+  client::Hub hub(cluster.client_transport(), cfg.client_timeout, cfg.min_attempts);
   hub.start();
   std::string out;
   driver::Driver d(cfg, &cluster, &hub, driver::string_sink(&out));
