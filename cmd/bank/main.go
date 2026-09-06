@@ -6,7 +6,8 @@
 //	          --peers n1=127.0.0.1:9001,...,n5=127.0.0.1:9005 \
 //	          --client 127.0.0.1:9000 [--verbose]
 //
-//	paxosbank run  --tests tests/testcases.csv [--auto] [--sets 1,2,3] [--verbose]
+//	paxosbank run  --tests tests/testcases.csv [--auto] [--summary] [--sets 1,2,3]
+//	          [--verbose]
 //
 //	paxosbank bench [--ops 1000] [--accounts 100] [--hot 10] [--skew 0.9]
 //	                [--concurrency 10]
@@ -50,8 +51,8 @@ const (
 func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   paxosbank node --id n1 --listen 127.0.0.1:9001 --peers n1=...,n5=... --client 127.0.0.1:9000 [--verbose]
-  paxosbank run  --tests tests/testcases.csv [--auto] [--sets 1,2,3] [--verbose]
-                 [--checkpoint-period N]
+  paxosbank run  --tests tests/testcases.csv [--auto] [--summary] [--sets 1,2,3]
+                 [--verbose] [--checkpoint-period N]
   paxosbank bench [--ops 1000] [--accounts 100] [--hot 10] [--skew 0.9]
                  [--concurrency 10] [--initial 1000] [--seed 1]
 `)
@@ -265,6 +266,8 @@ func runDriver(args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	tests := fs.String("tests", "tests/testcases.csv", "CSV test input file")
 	auto := fs.Bool("auto", false, "run every selected set without prompting")
+	summary := fs.Bool("summary", false,
+		"with --auto, report only the transactions and the datastore of each set")
 	only := fs.String("sets", "", "comma separated set numbers to run (default: all)")
 	verbose := fs.Bool("verbose", false, "log every protocol message on the replicas")
 	basePort := fs.Int("base-port", defaultBasePort, "TCP port of n1; n2..n5 follow")
@@ -301,7 +304,7 @@ func runDriver(args []string) {
 
 	r := driver.NewRunner(driver.Options{
 		Cluster: cluster, Clients: Clients, Sets: sets, Only: onlyMap,
-		Auto: *auto, Verbose: *verbose, Out: os.Stdout,
+		Auto: *auto, Summary: *summary, Verbose: *verbose, Out: os.Stdout,
 		ClientTimeout: *timeout, MaxSends: *maxSends, CheckpointPeriod: *period,
 	})
 

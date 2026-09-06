@@ -2,6 +2,7 @@ package driver_test
 
 import (
 	"bytes"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -11,9 +12,11 @@ import (
 	"paxosbank/internal/testcase"
 )
 
-// A set report is written in one place, and --auto and the prompt's printall
-// are two views of it. The baseline test covers --auto line by line; this one
-// covers printall, which has to be the same block.
+// A set report is written in one place, and --auto, --auto --summary and the
+// prompt's printall are three views of it. These two tests pin what each of
+// them shows: printall the whole of it, --summary the transactions and the
+// datastore alone, and --auto - which the baseline test covers line by line -
+// every section in the order it has always had.
 
 // reportRunner builds an in-process cluster and a runner over it. Everything
 // the caller does not set is what the driver's own tests use; the replicas are
@@ -91,6 +94,10 @@ func sameSections(t *testing.T, what string, got, want []string) {
 		what, strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 }
 
+// reSummaryReplied is the "N/M replied" line that closes the transactions
+// block, which --summary has to keep.
+var reSummaryReplied = regexp.MustCompile(`\n  \d+/\d+ replied`)
+
 // TestPrintAllRepeatsTheAutoReport drives the prompt the way printall will be
 // used - with the commands piped in on stdin - and checks that what printall
 // prints is the block --auto dumps after a set. The prompt's own report has
@@ -136,4 +143,44 @@ func TestPrintAllRepeatsTheAutoReport(t *testing.T) {
 	if got != want {
 		t.Errorf("printall reported the transactions as\n%s\nthe set reported them as\n%s", got, want)
 	}
+}
+
+// TestSummaryReportsOnlyTheTransactionsAndTheDatastore checks the --summary
+// filter from both sides on the same set: with it a set reports its
+// transactions and its datastore and nothing else, and without it the very
+// same run reports every print function, PrintCheckpoints included, since
+// checkpointing is on here.
+func TestSummaryReportsOnlyTheTransactionsAndTheDatastore(t *testing.T) {
+	one := []testcase.Set{set(1, nodeIDs, txn("A", "B", 1), txn("C", "D", 1))}
+
+	summary, sumBuf := reportRunner(t,
+		driver.Options{Sets: one, Auto: true, Summary: true, CheckpointPeriod: 1})
+	if err := summary.Run(strings.NewReader("")); err != nil {
+		t.Fatalf("--auto --summary run: %v", err)
+	}
+	out := sumBuf.String()
+	sameSections(t, "--auto --summary", sectionHeaders(out),
+		[]string{"-- transactions --", "-- PrintDB --"})
+	if !reSummaryReplied.MatchString(out) {
+		t.Errorf("--auto --summary dropped the \"N/M replied\" line:\n%s", out)
+	}
+	if !strings.Contains(out, "FINAL REPORT") {
+		t.Errorf("--auto --summary dropped the final report:\n%s", out)
+	}
+
+	full, fullBuf := reportRunner(t, driver.Options{Sets: one, Auto: true, CheckpointPeriod: 1})
+	if err := full.Run(strings.NewReader("")); err != nil {
+		t.Fatalf("--auto run: %v", err)
+	}
+	want := []string{
+		"-- transactions --",
+		"-- PrintDB --",
+		"-- PrintCheckpoints --",
+		"-- PrintView --",
+		"-- PrintStatus (all sequence numbers) --",
+	}
+	for _, id := range nodeIDs {
+		want = append(want, "-- PrintLog "+id+" --")
+	}
+	sameSections(t, "--auto without --summary", sectionHeaders(fullBuf.String()), want)
 }

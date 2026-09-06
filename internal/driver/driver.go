@@ -24,6 +24,11 @@ type Options struct {
 	Verbose bool
 	Out     io.Writer
 
+	// Summary shortens the --auto report of each set to its transactions and
+	// the datastore. It does nothing without Auto: at the prompt the print
+	// functions are commands, so there is no dump to shorten.
+	Summary bool
+
 	// CheckpointPeriod is what the replicas were started with. The driver only
 	// needs to know whether it is positive: checkpointing is a bonus feature,
 	// so --auto dumps PrintCheckpoints only when it has been switched on. The
@@ -258,8 +263,8 @@ func (r *Runner) snapshotLive() (string, bool) {
 }
 
 // sections selects which of the print functions a set report dumps. --auto has
-// always dumped every one of them; at the prompt none of them belong in the
-// report, since they are commands there, and printall is all of them at once.
+// always dumped every one of them; --summary keeps the datastore alone, and at
+// the prompt none of them belong in the report, because they are commands.
 type sections uint
 
 const (
@@ -269,16 +274,21 @@ const (
 	secStatus
 	secLog
 
-	sectionsNone sections = 0
-	sectionsFull          = secDB | secCheckpoints | secView | secStatus | secLog
+	sectionsNone    sections = 0
+	sectionsSummary          = secDB
+	sectionsFull             = secDB | secCheckpoints | secView | secStatus | secLog
 )
 
 // autoSections is what the report of a set that has just run dumps.
 func (r *Runner) autoSections() sections {
-	if !r.opts.Auto {
+	switch {
+	case !r.opts.Auto:
 		return sectionsNone
+	case r.opts.Summary:
+		return sectionsSummary
+	default:
+		return sectionsFull
 	}
-	return sectionsFull
 }
 
 // reportSet reports the set that has just run, and keeps what printReport
@@ -295,9 +305,9 @@ func (r *Runner) reportSet(s testcase.Set, elapsed time.Duration) {
 
 // printReport prints the report of the set that ran last: its transaction
 // results, then the sections sec selects, then the late outcomes. It is the
-// only place a set report is formatted - --auto asks for every section, the
-// prompt for none of them, and printall prints the whole of it again - so the
-// two cannot drift apart.
+// only place a set report is formatted - --auto asks for every section,
+// --auto --summary for the datastore alone, and the prompt's printall prints
+// the whole of it again - so the three cannot drift apart.
 func (r *Runner) printReport(sec sections) {
 	r.printf("\n-- transactions --\n")
 	var lat time.Duration

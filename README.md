@@ -44,6 +44,10 @@ go build -o bin\paxosbank.exe .\cmd\bank
 # only some sets
 .\bin\paxosbank.exe run --tests tests\testcases.csv --auto --sets 1,2,3
 
+# the short report: the transactions and the datastore of each set, nothing
+# else (§5); it does nothing without --auto
+.\bin\paxosbank.exe run --tests tests\testcases.csv --auto --summary
+
 # checkpointing is off unless a period is given (§6)
 .\bin\paxosbank.exe run --tests tests\testcases.csv --auto --checkpoint-period 3
 
@@ -493,6 +497,14 @@ section above, in the order `--auto` prints them, over that set's own results
 rather than a fresh measurement of them - by calling the very same function
 `--auto` calls, so the two cannot drift apart. Before any set has completed it
 says so in one line instead.
+
+`--auto --summary` is the same report with most of it filtered out: each set
+prints its transactions and `PrintDB`, and nothing else - no `PrintStatus`, no
+`PrintView`, no `PrintLog`, no `PrintCheckpoints`. What §4.12 appends is still
+appended, and the final report still closes the run. The sections are chosen
+inside the one report function rather than by a second formatter, so the short
+form cannot drift from the long one either, and without `--summary` the
+`--auto` report is byte for byte what it always was (§6.6).
 
 ---
 
