@@ -81,6 +81,15 @@ func newCheckpointState(period int) *checkpointState {
 	}
 }
 
+// checkpointingLocked reports whether checkpointing was switched on for this
+// set. It is off unless --checkpoint-period installed a period, and the
+// view-change events say nothing about min-s while it is: without checkpointing
+// min-s is 0 in every VIEW-CHANGE of every set, and a bonus feature must not
+// add a column to the output of a plain run.
+func (n *Node) checkpointingLocked() bool {
+	return n.chk != nil && n.chk.period > 0
+}
+
 // ---------------------------------------------------------------------------
 // Producing checkpoints
 // ---------------------------------------------------------------------------

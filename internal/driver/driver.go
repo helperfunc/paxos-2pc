@@ -38,16 +38,17 @@ type Config struct {
 	ClientStallWindow time.Duration
 	MaxAttempts       int
 	SetDeadline       time.Duration
+	// The three bonus features, all off unless their own parameter is given.
+	//
 	// CheckpointPeriod is how many executed requests separate two checkpoints
-	// at every replica. The shipped default is 100, which no supplied set
-	// reaches; the checkpointing tests lower it.
-	CheckpointPeriod int
-	// FastPathWait is how long the collector waits for all 3f+1 prepares
-	// before falling back to the commit phase. Zero turns the optimistic fast
-	// path off, which is what --no-fast-path does.
-	FastPathWait time.Duration
-	// ThresholdSignatures makes the vote messages carry Shoup threshold
-	// signature shares and the certificates one combined signature.
+	// at every replica; zero disables checkpointing altogether. FastPathWait is
+	// how long the collector waits for all 3f+1 prepares before falling back to
+	// the commit phase; zero turns the optimistic fast path off and runs the
+	// original two-phase protocol. ThresholdSignatures makes the vote messages
+	// carry Shoup threshold signature shares and the certificates one combined
+	// signature instead of a quorum of ed25519 votes.
+	CheckpointPeriod    int
+	FastPathWait        time.Duration
 	ThresholdSignatures bool
 	// The SmallBank account population a flush seeds. RunBench sets these for
 	// the duration of a benchmark; a CSV set leaves them at zero.
@@ -78,14 +79,14 @@ func DefaultConfig() Config {
 		MinAttempts:       4,
 		ClientStallWindow: 0, // four client timer periods
 		MaxAttempts:       client.DefaultMaxAttempts,
-		CheckpointPeriod:  node.DefaultCheckpointPeriod,
-		FastPathWait:      node.DefaultFastPathWait,
-		// On by default. It is the more faithful protocol -- a certificate is
-		// one signature, not a quorum of them -- and it costs an order of
-		// magnitude in throughput, because a 2048-bit share with its
-		// correctness proof takes about 12 ms to produce. The README measures
-		// both; --threshold-signatures=false is the way back.
-		ThresholdSignatures: true,
+		// The three bonus features are off. Each of them changes what the
+		// replicas send and how long a set takes, and a bonus feature may not
+		// change the output of a plain run: they are switched on by
+		// --checkpoint-period, --fast-path and --threshold-signatures, and by
+		// nothing else. The README measures all three.
+		CheckpointPeriod:    node.DefaultCheckpointPeriod,
+		FastPathWait:        0,
+		ThresholdSignatures: false,
 		SetDeadline:         90 * time.Second,
 	}
 }
@@ -631,8 +632,16 @@ func (d *Driver) PrintView() {
 		d.printf("NEW-VIEW view=%d leader=%s accepted by [%s]\n", nv.View, nv.Leader, strings.Join(e.holders, ", "))
 		d.printf("  V (%d view-change messages):\n", len(nv.ViewChanges))
 		for _, vc := range nv.ViewChanges {
-			d.printf("    VIEW-CHANGE from=%s new-view=%d min-s=%d checkpoint-certificate=%d%s prepared=%d\n",
-				vc.From, vc.NewView, vc.MinS, vc.NumC, digestSuffix(vc.MinSDig), len(vc.Prepared))
+			// The checkpoint certificate and the digest of min-s are what
+			// checkpointing adds to a VIEW-CHANGE. Without it C is empty for
+			// every replica in every set, so the columns are left out rather
+			// than printed as a row of zeroes the plain protocol never showed.
+			chk := ""
+			if d.cfg.CheckpointPeriod > 0 {
+				chk = fmt.Sprintf("checkpoint-certificate=%d%s ", vc.NumC, digestSuffix(vc.MinSDig))
+			}
+			d.printf("    VIEW-CHANGE from=%s new-view=%d min-s=%d %sprepared=%d\n",
+				vc.From, vc.NewView, vc.MinS, chk, len(vc.Prepared))
 			for _, p := range vc.Prepared {
 				d.printf("      prepared seq=%d view=%d digest=%s req=%s prepares=%d\n",
 					p.Seq, p.View, p.Digest, p.Summary, p.NumPrepares)
@@ -692,6 +701,10 @@ func (d *Driver) PrintCheckpoints() {
 		}
 	}
 	if !any {
+		if d.cfg.CheckpointPeriod <= 0 {
+			d.printf("checkpointing is off; run with --checkpoint-period <n> to switch it on\n")
+			return
+		}
 		d.printf("no replica reached a checkpoint in this set "+
 			"(the period is %d executed requests)\n", d.cfg.CheckpointPeriod)
 	}
@@ -730,7 +743,11 @@ func (d *Driver) Run(sets []testcase.Set, in io.Reader) error {
 			d.PrintDB()
 			d.PrintAllStatus()
 			d.PrintView()
-			d.PrintCheckpoints()
+			// Only when checkpointing was asked for. The prompt command stays
+			// available either way, and says so when nothing was configured.
+			if d.cfg.CheckpointPeriod > 0 {
+				d.PrintCheckpoints()
+			}
 			d.PrintAllLogs()
 			continue
 		}

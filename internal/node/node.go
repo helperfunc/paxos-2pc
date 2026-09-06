@@ -53,11 +53,15 @@ const (
 // starts; a twelfth of the 1200 ms replica timer leaves ample room.
 const DefaultFastPathWait = 100 * time.Millisecond
 
-// DefaultCheckpointPeriod is PBFT's usual window: a checkpoint every hundredth
-// executed request. No supplied test set reaches it -- the longest, set 10,
-// executes fifty -- so checkpointing is inert on the shipped defaults and the
-// tests that exercise it lower the period.
-const DefaultCheckpointPeriod = 100
+// DefaultCheckpointPeriod is zero, which disables checkpointing. It is a bonus
+// feature and a bonus feature may not change the output of a plain run, so it
+// runs only when --checkpoint-period is given: no CHECKPOINT is multicast, no
+// VIEW-CHANGE carries a checkpoint certificate, min-s stays 0, and the
+// PrintCheckpoints report is left out of --auto. PBFT's usual window is a
+// checkpoint every hundredth executed request, which is what --checkpoint-period
+// 100 asks for; the tests that exercise the mechanism lower it further, because
+// the longest supplied set executes only fifty requests.
+const DefaultCheckpointPeriod = 0
 
 // instance is the replica's log entry for one sequence number.
 type instance struct {
@@ -1406,8 +1410,12 @@ func (n *Node) beginViewChange(target int) {
 	}
 	vc.Sig = n.sign(vc)
 	n.stats.ViewChangesSent++
-	n.event("VIEW-CHANGE to view %d with min-s=%d and %d prepared certificate(s)",
-		target, minS, len(vc.P))
+	if n.checkpointingLocked() {
+		n.event("VIEW-CHANGE to view %d with min-s=%d and %d prepared certificate(s)",
+			target, minS, len(vc.P))
+	} else {
+		n.event("VIEW-CHANGE to view %d with %d prepared certificate(s)", target, len(vc.P))
+	}
 	n.broadcast(&msg.Envelope{Kind: msg.KindViewChange, From: n.id, ViewChange: vc})
 	n.recordViewChange(vc)
 	n.stopTimerLocked()
@@ -1475,7 +1483,11 @@ func (n *Node) handleViewChange(vc *msg.ViewChange) {
 	}
 	n.recordViewChange(vc)
 	n.adoptCertLocked(vc.MinS, vc.C)
-	n.event("received VIEW-CHANGE for view %d from %s (min-s=%d)", vc.NewView, vc.From, vc.MinS)
+	if n.checkpointingLocked() {
+		n.event("received VIEW-CHANGE for view %d from %s (min-s=%d)", vc.NewView, vc.From, vc.MinS)
+	} else {
+		n.event("received VIEW-CHANGE for view %d from %s", vc.NewView, vc.From)
+	}
 
 	// PBFT liveness rule: on f+1 view-change messages for views above our own,
 	// join the smallest of them even if our own timer has not expired.
@@ -1676,8 +1688,13 @@ func (n *Node) enterNewView(nv *msg.NewView) {
 	if maxS > n.seqCounter {
 		n.seqCounter = maxS
 	}
-	n.event("entered view %d (leader %s), min-s=%d, replaying %d pre-prepare(s)",
-		nv.View, nv.From, minS, len(nv.O))
+	if n.checkpointingLocked() {
+		n.event("entered view %d (leader %s), min-s=%d, replaying %d pre-prepare(s)",
+			nv.View, nv.From, minS, len(nv.O))
+	} else {
+		n.event("entered view %d (leader %s), replaying %d pre-prepare(s)",
+			nv.View, nv.From, len(nv.O))
+	}
 	inO := map[string]bool{}
 	for _, pp := range nv.O {
 		inO[pp.Digest] = true

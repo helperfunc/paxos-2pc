@@ -24,14 +24,15 @@ func (n *Node) logLinesLocked() []string {
 			n.fastWait, n.stats.FastPathCerts, n.stats.FastPathCommits,
 			n.stats.SlowPathCommits, n.stats.FastPathFallback))
 	}
-	if n.stats.CertCount > 0 {
-		scheme := "ed25519 votes"
-		if n.threshold {
-			scheme = "threshold signature"
-		}
+	// The certificate accounting belongs to the threshold-signature bonus and
+	// is printed only when that is switched on; on the plain run a certificate
+	// is the quorum of ed25519 votes it always was and there is nothing new to
+	// report.
+	if n.threshold && n.stats.CertCount > 0 {
 		out = append(out, fmt.Sprintf(
 			"certificates-issued=%d authentication=%q mean-encoded-size=%d bytes bad-shares-dropped=%d",
-			n.stats.CertCount, scheme, n.stats.CertBytesSum/n.stats.CertCount, n.stats.BadShares))
+			n.stats.CertCount, "threshold signature",
+			n.stats.CertBytesSum/n.stats.CertCount, n.stats.BadShares))
 	}
 	if n.chk != nil && n.chk.period > 0 {
 		out = append(out, fmt.Sprintf(
@@ -57,10 +58,18 @@ func (n *Node) logLinesLocked() []string {
 		if client == "" {
 			client = "-"
 		}
+		// path= says which of the two ordering paths the instance took, and it
+		// exists only because the fast path does. With the fast path off there
+		// is one path, so the column is left out and the row is the row the
+		// plain protocol always printed.
+		path := ""
+		if n.fastWait > 0 {
+			path = fmt.Sprintf("path=%-6s ", pathOf(inst))
+		}
 		out = append(out, fmt.Sprintf(
-			"  seq=%-3d view=%-2d status=%-2s path=%-6s digest=%s req=%-14s client=%s ts=%d "+
+			"  seq=%-3d view=%-2d status=%-2s %sdigest=%s req=%-14s client=%s ts=%d "+
 				"prepares-collected=%d commits-collected=%d prepare-certificate=%d",
-			inst.seq, inst.view, inst.status, pathOf(inst), msg.Short(inst.digest), inst.req.String(),
+			inst.seq, inst.view, inst.status, path, msg.Short(inst.digest), inst.req.String(),
 			client, ts, len(inst.prepares), len(inst.commits), len(inst.proof)))
 	}
 	if len(n.pending) > 0 {

@@ -61,6 +61,12 @@ usage:
 what it spawns and is rarely started by hand. 'pbftbank bench' runs the
 SmallBank workload through the same seven replicas and the same consensus path;
 it is also available as the 'bench' command at the per-set prompt.
+
+The three bonus features are off unless they are asked for, so that a plain run
+produces the output the plain protocol produces:
+  --checkpoint-period <n>   checkpoint every nth executed request
+  --fast-path               skip the commit phase when all 3f+1 replicas prepared
+  --threshold-signatures    one Shoup threshold signature per certificate
 `)
 }
 
@@ -153,14 +159,16 @@ func runDriver(args []string) {
 	maxAttempts := fs.Int("max-attempts", client.DefaultMaxAttempts,
 		"hard cap on the transmissions of a single request")
 	checkpointPeriod := fs.Int("checkpoint-period", node.DefaultCheckpointPeriod,
-		"executed requests between two checkpoints at every replica (0 disables checkpointing)")
+		"executed requests between two checkpoints at every replica (the default, 0, disables checkpointing)")
+	fastPath := fs.Bool("fast-path", false,
+		"skip the commit phase when all 3f+1 replicas prepared; off by default, so the run takes the "+
+			"original two-phase path")
 	fastPathWait := fs.Duration("fast-path-wait", node.DefaultFastPathWait,
-		"how long the collector waits for all 3f+1 prepares before falling back to the commit phase")
-	noFastPath := fs.Bool("no-fast-path", false,
-		"turn the optimistic phase reduction off and always run the commit phase")
-	thresholdSigs := fs.Bool("threshold-signatures", true,
+		"with --fast-path, how long the collector waits for all 3f+1 prepares before falling back "+
+			"to the commit phase")
+	thresholdSigs := fs.Bool("threshold-signatures", false,
 		"carry Shoup threshold signature shares on the votes and one combined signature in each "+
-			"certificate; --threshold-signatures=false uses 2f+1 ed25519 votes instead")
+			"certificate; off by default, so a certificate is 2f+1 ed25519 votes")
 	stagger := fs.Duration("stagger", 10*time.Millisecond, "delay between successive request submissions")
 	_ = fs.Parse(args)
 
@@ -179,10 +187,11 @@ func runDriver(args []string) {
 	cfg.ClientStallWindow = *stallWindow
 	cfg.MaxAttempts = *maxAttempts
 	cfg.CheckpointPeriod = *checkpointPeriod
-	cfg.FastPathWait = *fastPathWait
 	cfg.ThresholdSignatures = *thresholdSigs
-	if *noFastPath {
-		cfg.FastPathWait = 0
+	// A zero wait is what turns the fast path off inside the replica, so the
+	// wait is installed only when the fast path was asked for.
+	if *fastPath {
+		cfg.FastPathWait = *fastPathWait
 	}
 	cfg.Stagger = *stagger
 	if *setsFlag != "" {
@@ -261,9 +270,12 @@ func runBench(args []string) {
 	inProcess := fs.Bool("in-process", false, "run the replicas as goroutines instead of processes")
 	replicaTO := fs.Duration("replica-timeout", 1200*time.Millisecond, "replica view-change timer")
 	clientTO := fs.Duration("client-timeout", 3*time.Second, "client retransmission timer")
-	thresholdSigs := fs.Bool("threshold-signatures", true,
+	thresholdSigs := fs.Bool("threshold-signatures", false,
 		"carry Shoup threshold signature shares on the votes and one combined signature in each certificate")
-	noFastPath := fs.Bool("no-fast-path", false, "always run the commit phase")
+	fastPath := fs.Bool("fast-path", false,
+		"skip the commit phase when all 3f+1 replicas prepared")
+	fastPathWait := fs.Duration("fast-path-wait", node.DefaultFastPathWait,
+		"with --fast-path, how long the collector waits for all 3f+1 prepares")
 	fs.IntVar(&def.Mix.Amalgamate, "mix-amalgamate", def.Mix.Amalgamate, "Amalgamate weight")
 	fs.IntVar(&def.Mix.Balance, "mix-balance", def.Mix.Balance, "Balance weight")
 	fs.IntVar(&def.Mix.DepositChecking, "mix-deposit", def.Mix.DepositChecking, "DepositChecking weight")
@@ -277,8 +289,8 @@ func runBench(args []string) {
 	cfg.ReplicaTimeout = *replicaTO
 	cfg.ClientTimeout = *clientTO
 	cfg.ThresholdSignatures = *thresholdSigs
-	if *noFastPath {
-		cfg.FastPathWait = 0
+	if *fastPath {
+		cfg.FastPathWait = *fastPathWait
 	}
 
 	bcfg := bench.Config{
