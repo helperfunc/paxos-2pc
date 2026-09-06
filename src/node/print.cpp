@@ -49,6 +49,12 @@ std::vector<std::string> Node::log_lines() const {
       "invalid-signatures-dropped={} foreign-epoch-drops={} in-dark-drops={} other-rejects={}",
       stats_.executed, stats_.pre_prepares_sent, stats_.view_changes_sent, stats_.new_views_sent,
       stats_.invalid_sigs, stats_.stale_epoch, stats_.dark_drops, stats_.rejected));
+  if (fast_wait_.count() > 0) {
+    out.push_back(std::format(
+        "fast-path-wait={}ms full-certificates-issued={} committed-fast={} committed-slow={} fallbacks={}",
+        fast_wait_.count(), stats_.fast_path_certs, stats_.fast_path_commits, stats_.slow_path_commits,
+        stats_.fast_path_fallback));
+  }
   if (chk_.period > 0) {
     out.push_back(std::format(
         "checkpoint-period={} checkpoints-sent={} stable-checkpoint={} state-transfers-in={} "
@@ -65,10 +71,15 @@ std::vector<std::string> Node::log_lines() const {
       ts = inst.req->timestamp;
     }
     if (client.empty()) client = "-";
+    // path= says which of the two ordering paths the instance took, and it
+    // exists only because the fast path does. With the fast path off there is
+    // one path, so the column is left out and the row is the row the plain
+    // protocol always printed.
+    const std::string path = fast_wait_.count() > 0 ? std::format("path={:<6} ", path_of(inst)) : std::string();
     out.push_back(std::format(
-        "  seq={:<3} view={:<2} status={:<2} digest={} req={:<14} client={} ts={} "
+        "  seq={:<3} view={:<2} status={:<2} {}digest={} req={:<14} client={} ts={} "
         "prepares-collected={} commits-collected={} prepare-certificate={}",
-        inst.seq, inst.view, status_label(inst.status), common::short_digest(inst.digest),
+        inst.seq, inst.view, status_label(inst.status), path, common::short_digest(inst.digest),
         request_summary(inst.req), client, ts, inst.prepares.size(), inst.commits.size(), inst.proof.size()));
   }
   if (!pending_.empty()) {

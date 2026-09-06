@@ -129,6 +129,27 @@ struct PrepareCert {
 };
 using PrepareCertPtr = std::shared_ptr<const PrepareCert>;
 
+// FullPrepareCert is the optimistic fast path's certificate: it carries the
+// prepares of *all* 3f+1 replicas rather than a quorum's 2f+1. A replica that
+// verifies one commits directly, without the commit phase, because a request
+// every correct replica has prepared cannot be lost by any later view change.
+// The count is in the signed body so that a collector cannot re-label a plain
+// quorum certificate as a full one.
+struct FullPrepareCert {
+  int epoch = 0;
+  int view = 0;
+  int seq = 0;
+  std::string digest;
+  PrePreparePtr pre_prep;
+  std::vector<PreparePtr> prepares;
+  std::string from;
+  Sig sig;
+
+  std::vector<std::uint8_t> sign_bytes() const;
+  const std::string& signer() const { return from; }
+};
+using FullPrepareCertPtr = std::shared_ptr<const FullPrepareCert>;
+
 struct Commit {
   int epoch = 0;
   int view = 0;
@@ -320,6 +341,7 @@ enum class Kind : std::uint8_t {
   kCheckpoint,
   kStateRequest,
   kStateResponse,
+  kFullPrepareCert,
 };
 
 std::string kind_name(Kind k);
@@ -340,6 +362,7 @@ struct Envelope {
   CheckpointPtr checkpoint;
   StateRequestPtr state_request;
   StateResponsePtr state_response;
+  FullPrepareCertPtr full_prepare_cert;
 };
 using EnvelopePtr = std::shared_ptr<const Envelope>;
 
@@ -363,6 +386,7 @@ void encode(common::Writer& w, const NewView& m);
 void encode(common::Writer& w, const Checkpoint& m);
 void encode(common::Writer& w, const StateRequest& m);
 void encode(common::Writer& w, const StateResponse& m);
+void encode(common::Writer& w, const FullPrepareCert& m);
 
 common::Result<Request> decode_request(common::Reader& r);
 common::Result<PrePrepare> decode_pre_prepare(common::Reader& r);
@@ -376,5 +400,6 @@ common::Result<NewView> decode_new_view(common::Reader& r);
 common::Result<Checkpoint> decode_checkpoint(common::Reader& r);
 common::Result<StateRequest> decode_state_request(common::Reader& r);
 common::Result<StateResponse> decode_state_response(common::Reader& r);
+common::Result<FullPrepareCert> decode_full_prepare_cert(common::Reader& r);
 
 }  // namespace msg

@@ -62,6 +62,7 @@ void Node::reset() {
   // Checkpointing is off until a flush installs a period, so a replica that was
   // never configured produces nothing.
   chk_ = CheckpointState{};
+  fast_wait_ = std::chrono::milliseconds{0};
   pending_.clear();
   pending_order_.clear();
   view_changing_ = false;
@@ -105,6 +106,7 @@ msg::ControlResp Node::control(const msg::ControlReq& req) {
       if (stall_run_for_.count() <= 0) stall_run_for_ = stall_for_;
       stall_after_ = req.cfg.stall_after_sends;
       chk_.period = req.cfg.checkpoint_period;
+      if (req.cfg.fast_path_wait_ms > 0) fast_wait_ = std::chrono::milliseconds(req.cfg.fast_path_wait_ms);
       stall_left_ = req.cfg.stall_cycles;
       if (stall_left_ <= 0) stall_left_ = -1;  // keep cycling for the rest of the set
       verbose_ = req.cfg.verbose;
@@ -251,6 +253,7 @@ bool Node::in_epoch(const msg::Envelope& env) {
     case msg::Kind::kCheckpoint: return env.checkpoint && env.checkpoint->epoch == set_epoch_;
     case msg::Kind::kStateRequest: return env.state_request && env.state_request->epoch == set_epoch_;
     case msg::Kind::kStateResponse: return env.state_response && env.state_response->epoch == set_epoch_;
+    case msg::Kind::kFullPrepareCert: return env.full_prepare_cert && env.full_prepare_cert->epoch == set_epoch_;
     case msg::Kind::kReply:
     case msg::Kind::kNone: break;
   }
@@ -270,6 +273,7 @@ void Node::handle(const msg::Envelope& env) {
     case msg::Kind::kPrePrepare: handle_pre_prepare(env.pre_prepare); break;
     case msg::Kind::kPrepare: handle_prepare(env.prepare); break;
     case msg::Kind::kPrepareCert: handle_prepare_cert(env.prepare_cert); break;
+    case msg::Kind::kFullPrepareCert: handle_full_prepare_cert(env.full_prepare_cert); break;
     case msg::Kind::kCommit: handle_commit(env.commit); break;
     case msg::Kind::kCommitCert: handle_commit_cert(env.commit_cert); break;
     case msg::Kind::kViewChange: handle_view_change(env.view_change); break;
@@ -519,6 +523,8 @@ Instance* Node::instance_for(const msg::PrePreparePtr& pp) {
     inst.sent_commit = false;
     inst.cert_sent = false;
     inst.ccert_sent = false;
+    inst.fast_armed = false;
+    inst.fast_path = false;
     if (inst.status != Status::kE) inst.status = Status::kPP;
     return &inst;
   }
@@ -646,6 +652,24 @@ void Node::check_prepare_cert(Instance& inst) {
     }
     return;
   }
+  if (fast_wait_.count() > 0) {
+    if (static_cast<int>(inst.prepares.size()) >= msg::kN) {
+      // Everybody prepared: one more linear hop and the request is committed,
+      // with no commit phase at all.
+      send_full_prepare_cert(inst);
+      return;
+    }
+    // Give the stragglers a moment. The wait is well under the view-change
+    // timer, so a fallback costs latency and nothing else.
+    arm_fast_path(inst);
+    return;
+  }
+  send_prepare_cert(inst);
+}
+
+// send_prepare_cert announces the ordinary 2f+1 prepare certificate and enters
+// the commit phase.
+void Node::send_prepare_cert(Instance& inst) {
   auto prepares = first_quorum(inst.prepares);
   auto cert = std::make_shared<msg::PrepareCert>();
   cert->epoch = set_epoch_;
@@ -842,8 +866,20 @@ void Node::handle_commit_cert(const msg::CommitCertPtr& cert) {
 
 void Node::apply_committed(Instance& inst) {
   if (byz_.crash) return;
-  if (inst.status < Status::kC) inst.status = Status::kC;
+  if (inst.status < Status::kC) {
+    inst.status = Status::kC;
+    if (inst.fast_path) {
+      ++stats_.fast_path_commits;
+    } else {
+      ++stats_.slow_path_commits;
+    }
+  }
   try_execute();
+}
+
+bool Node::fast_path_of(int seq) const {
+  const auto it = log_.find(seq);
+  return it != log_.end() && it->second.fast_path;
 }
 
 // ---------------------------------------------------------------------------

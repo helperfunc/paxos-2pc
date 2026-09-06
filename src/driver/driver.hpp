@@ -44,7 +44,11 @@ struct Config {
   // every replica; zero disables checkpointing altogether. A bonus feature may
   // not change the output of a plain run, so it waits for --checkpoint-period
   // and for nothing else.
+  // fast_path_wait is how long the collector waits for all 3f+1 prepares
+  // before falling back to the commit phase; zero turns the optimistic fast
+  // path off and runs the original two-phase protocol, which is the default.
   int checkpoint_period = node::kDefaultCheckpointPeriod;
+  Millis fast_path_wait{0};
   // first_epoch, when positive, makes this driver number its own flushes from
   // it rather than drawing from the process-wide counter. The flush epoch is
   // inside every signed body and therefore inside every request digest, so a

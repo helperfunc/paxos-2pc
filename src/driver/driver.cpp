@@ -60,6 +60,7 @@ std::expected<void, std::string> Driver::flush(const testcase::Set& s) {
     req.cfg.replica_timeout_ms = static_cast<int>(cfg_.replica_timeout.count());
     req.cfg.delay_ms = static_cast<int>(cfg_.delay.count());
     req.cfg.checkpoint_period = cfg_.checkpoint_period;
+    req.cfg.fast_path_wait_ms = static_cast<int>(cfg_.fast_path_wait.count());
     req.cfg.verbose = cfg_.verbose;
     if (s.is_byzantine(id)) req.cfg.attacks = s.attacks;
     if (cfg_.stall_for.count() > 0 &&

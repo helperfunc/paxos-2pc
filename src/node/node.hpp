@@ -48,6 +48,13 @@ inline constexpr std::chrono::milliseconds kMaxTimeout{8000};
 // it further, because the longest supplied set executes only fifty requests.
 inline constexpr int kDefaultCheckpointPeriod = 0;
 
+// kDefaultFastPathWait is how long the collector waits for the last prepares
+// before giving up on the optimistic fast path, when --fast-path asks for it.
+// It has to be well below the view-change timer, because a fallback spends it
+// before the commit phase even starts; a twelfth of the 1200 ms replica timer
+// leaves ample room.
+inline constexpr std::chrono::milliseconds kDefaultFastPathWait{100};
+
 // Instance is the replica's log entry for one sequence number.
 struct Instance {
   int seq = 0;
@@ -77,7 +84,16 @@ struct Instance {
   bool cert_sent = false;
   bool ccert_sent = false;
   bool crash_noted = false;
+
+  // The optimistic fast path. fast_armed says the collector is waiting for the
+  // last prepares; fast_path says this instance was committed on a full
+  // certificate, without a commit phase, which is what PrintLog reports.
+  bool fast_armed = false;
+  bool fast_path = false;
 };
+
+// path_of says which of the two ordering paths an instance took.
+std::string path_of(const Instance& inst);
 
 // StalledSend is one message the stall hook is holding back.
 struct StalledSend {
@@ -175,6 +191,12 @@ class Node {
   // any view-change message in v.
   static int min_s_of(const std::vector<msg::ViewChangePtr>& v);
 
+  // fast_path_of reports whether an instance committed on a full certificate.
+  // Used by the fast-path unit tests.
+  bool fast_path_of(int seq) const;
+  // prepared_certificates is the P set a VIEW-CHANGE above min_s would carry.
+  std::vector<msg::Prepared> prepared_certificates(int min_s) const { return prepared_set(min_s); }
+
   // Checkpointing accessors used by the tests, all from run_on.
   int last_executed() const { return last_exec_; }
   int stable_checkpoint() const { return chk_.stable_seq; }
@@ -225,6 +247,7 @@ class Node {
   void send_prepare(Instance& inst);
   void handle_prepare(const msg::PreparePtr& pr);
   void check_prepare_cert(Instance& inst);
+  void send_prepare_cert(Instance& inst);
   void apply_prepared(Instance& inst, std::vector<msg::PreparePtr> proof);
   void handle_prepare_cert(const msg::PrepareCertPtr& cert);
   bool valid_prepare_proof(int view, int seq, const std::string& digest,
@@ -237,6 +260,14 @@ class Node {
   // --- execution
   void try_execute();
   void execute(Instance& inst);
+
+  // --- the optimistic fast path (node/fastpath.cpp)
+  static std::vector<msg::PreparePtr> all_prepares_of(const std::map<std::string, msg::PreparePtr>& m);
+  void send_full_prepare_cert(Instance& inst);
+  void arm_fast_path(Instance& inst);
+  void fast_path_expired(int epoch, int view, int seq);
+  void apply_full_prepared(Instance& inst, std::vector<msg::PreparePtr> proof);
+  void handle_full_prepare_cert(const msg::FullPrepareCertPtr& cert);
 
   // --- checkpointing (node/checkpoint.cpp)
   bool checkpointing() const;
@@ -314,6 +345,11 @@ class Node {
 
   // chk_ is the checkpointing sub-state; see node/checkpoint.cpp.
   CheckpointState chk_;
+
+  // fast_wait_ is how long the collector waits for all 3f+1 prepares before
+  // falling back to the commit phase. Zero turns the fast path off; see
+  // node/fastpath.cpp.
+  std::chrono::milliseconds fast_wait_{0};
 
   std::map<std::string, msg::RequestPtr> pending_;
   std::vector<std::string> pending_order_;

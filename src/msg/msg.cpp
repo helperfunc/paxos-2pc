@@ -46,6 +46,7 @@ std::string kind_name(Kind k) {
     case Kind::kCheckpoint: return "CHECKPOINT";
     case Kind::kStateRequest: return "STATE-REQUEST";
     case Kind::kStateResponse: return "STATE-RESPONSE";
+    case Kind::kFullPrepareCert: return "FULL-PREPARE-CERT";
     case Kind::kNone: break;
   }
   return "UNKNOWN";
@@ -112,6 +113,18 @@ std::vector<std::uint8_t> Prepare::sign_bytes() const {
 std::vector<std::uint8_t> PrepareCert::sign_bytes() const {
   common::SignEnc e;
   e.s("PREPARE-CERT");
+  e.i(epoch);
+  e.i(view);
+  e.i(seq);
+  e.s(digest);
+  e.s(from);
+  e.i(static_cast<std::int64_t>(prepares.size()));
+  return e.take();
+}
+
+std::vector<std::uint8_t> FullPrepareCert::sign_bytes() const {
+  common::SignEnc e;
+  e.s("FULL-PREPARE-CERT");
   e.i(epoch);
   e.i(view);
   e.i(seq);
@@ -388,6 +401,31 @@ common::Result<PrepareCert> decode_prepare_cert(common::Reader& r) {
   return common::finish(r, "PREPARE-CERT", std::move(m));
 }
 
+void encode(common::Writer& w, const FullPrepareCert& m) {
+  w.i32(m.epoch);
+  w.i32(m.view);
+  w.i32(m.seq);
+  w.str(m.digest);
+  encode_ptr<PrePrepare>(w, m.pre_prep, &encode);
+  w.count(m.prepares.size());
+  for (const auto& p : m.prepares) encode(w, *p);
+  w.str(m.from);
+  w.bytes(m.sig);
+}
+
+common::Result<FullPrepareCert> decode_full_prepare_cert(common::Reader& r) {
+  FullPrepareCert m;
+  m.epoch = r.i32();
+  m.view = r.i32();
+  m.seq = r.i32();
+  m.digest = r.str();
+  m.pre_prep = decode_ptr<PrePrepare>(r, &decode_pre_prepare);
+  m.prepares = decode_vec<Prepare>(r, &decode_prepare);
+  m.from = r.str();
+  m.sig = r.bytes();
+  return common::finish(r, "FULL-PREPARE-CERT", std::move(m));
+}
+
 void encode(common::Writer& w, const Commit& m) {
   w.i32(m.epoch);
   w.i32(m.view);
@@ -634,6 +672,7 @@ void encode(common::Writer& w, const Envelope& e) {
     case Kind::kCheckpoint: encode_ptr<Checkpoint>(w, e.checkpoint, &encode); break;
     case Kind::kStateRequest: encode_ptr<StateRequest>(w, e.state_request, &encode); break;
     case Kind::kStateResponse: encode_ptr<StateResponse>(w, e.state_response, &encode); break;
+    case Kind::kFullPrepareCert: encode_ptr<FullPrepareCert>(w, e.full_prepare_cert, &encode); break;
     case Kind::kNone: break;
   }
 }
@@ -641,7 +680,7 @@ void encode(common::Writer& w, const Envelope& e) {
 common::Result<Envelope> decode_envelope(common::Reader& r) {
   Envelope e;
   const std::uint8_t tag = r.u8();
-  if (tag > static_cast<std::uint8_t>(Kind::kStateResponse)) r.fail();
+  if (tag > static_cast<std::uint8_t>(Kind::kFullPrepareCert)) r.fail();
   e.kind = static_cast<Kind>(tag);
   e.from = r.str();
   switch (e.kind) {
@@ -658,6 +697,9 @@ common::Result<Envelope> decode_envelope(common::Reader& r) {
     case Kind::kCheckpoint: e.checkpoint = decode_ptr<Checkpoint>(r, &decode_checkpoint); break;
     case Kind::kStateRequest: e.state_request = decode_ptr<StateRequest>(r, &decode_state_request); break;
     case Kind::kStateResponse: e.state_response = decode_ptr<StateResponse>(r, &decode_state_response); break;
+    case Kind::kFullPrepareCert:
+      e.full_prepare_cert = decode_ptr<FullPrepareCert>(r, &decode_full_prepare_cert);
+      break;
     case Kind::kNone: break;
   }
   return common::finish(r, "ENVELOPE", std::move(e));

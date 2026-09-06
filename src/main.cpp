@@ -51,7 +51,8 @@ void usage() {
       "\n"
       "The bonus features are off unless they are asked for, so that a plain run produces\n"
       "the output the plain protocol produces:\n"
-      "  --checkpoint-period <n>   checkpoint every nth executed request\n",
+      "  --checkpoint-period <n>   checkpoint every nth executed request\n"
+      "  --fast-path               skip the commit phase when all 3f+1 replicas prepared\n",
       stderr);
 }
 
@@ -281,6 +282,9 @@ int run_driver(int argc, char** argv) {
   cfg.client_stall_window = f.duration("stall-window", cfg.client_stall_window);
   cfg.max_attempts = f.integer("max-attempts", cfg.max_attempts);
   cfg.checkpoint_period = f.integer("checkpoint-period", cfg.checkpoint_period);
+  // A zero wait is what turns the fast path off inside the replica, so the wait
+  // is installed only when the fast path was asked for.
+  if (f.flag("fast-path")) cfg.fast_path_wait = f.duration("fast-path-wait", node::kDefaultFastPathWait);
   cfg.stagger = f.duration("stagger", cfg.stagger);
   const std::string sets_flag = f.str("sets", "");
   if (!sets_flag.empty()) {

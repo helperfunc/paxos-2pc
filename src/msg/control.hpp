@@ -53,6 +53,10 @@ struct SetConfig {
   // checkpoints. Zero or less disables checkpointing entirely, which is what a
   // replica flushed without one gets.
   int checkpoint_period = 0;
+  // fast_path_wait_ms is how long the collector waits for the last prepares
+  // before falling back to the commit phase. Zero or less turns the optimistic
+  // fast path off.
+  int fast_path_wait_ms = 0;
   bool verbose = false;
 };
 
@@ -149,6 +153,11 @@ struct NodeStats {
   int stable_checkpoint = 0;  // the highest stable checkpoint this replica holds
   int state_transfers = 0;    // states fetched from a peer and installed
   int states_served = 0;      // state responses sent to a peer that was behind
+  // Fast path counters.
+  int fast_path_certs = 0;     // full certificates this replica issued as collector
+  int fast_path_commits = 0;   // instances it committed without a commit phase
+  int slow_path_commits = 0;   // instances it committed through the commit phase
+  int fast_path_fallback = 0;  // times the collector's wait expired short of 3f+1
 };
 
 struct ControlResp {
