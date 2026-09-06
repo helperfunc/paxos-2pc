@@ -39,6 +39,24 @@ struct Options {
     Millis converge_timeout{20000};
 };
 
+// Sections selects the parts of a set's report that follow the transaction
+// results. The results themselves and the late outcomes are always printed, so
+// Sections{} - nothing selected - is the report the interactive prompt makes,
+// where printall is what asks for the rest.
+struct Sections {
+    bool db = false;
+    bool checkpoints = false;
+    bool view = false;
+    bool status = false;
+    bool logs = false;
+
+    // full is everything --auto dumps after a set, which is also what printall
+    // reprints.
+    [[nodiscard]] static Sections full() {
+        return {.db = true, .checkpoints = true, .view = true, .status = true, .logs = true};
+    }
+};
+
 class Runner {
 public:
     explicit Runner(Options opts);
@@ -65,6 +83,12 @@ public:
     void print_checkpoints();
     void print_state();
 
+    // print_all reprints the report of the most recently completed set: every
+    // section --auto prints for a set, in the same order and format, because it
+    // is the same report function that prints them. This is the printall
+    // command.
+    void print_all();
+
     // final_report closes the run: any late outcome that arrived after the last
     // set was reported, and then every request whose fate is still unknown.
     void final_report();
@@ -82,8 +106,10 @@ private:
     // snapshot_live returns a fingerprint of the connected replicas plus whether
     // they currently agree.
     std::pair<std::string, bool> snapshot_live();
-    void report_set(const testcase::Set& s, double elapsed_seconds);
-    void report_late();
+    // report_sections is what a set's report shows when the set has just run.
+    [[nodiscard]] Sections report_sections() const;
+    void report_set(double elapsed_seconds, Sections secs, bool replay = false);
+    void report_late(bool take);
     void print_view_record(const msg::ViewRecord& v);
     int run_bench_ops(const std::vector<std::string>& ids, const std::vector<msg::Txn>& ops,
                       const std::function<void(const client::Outcome&)>& each);
@@ -97,6 +123,12 @@ private:
     std::map<std::string, bool> live_;
     std::vector<client::Outcome> outcomes_;
     int last_set_ = 0;
+    // What the last set's report was made of, kept so that printall can reprint
+    // it. The late outcomes are kept rather than taken from the hub again: a
+    // second take would report a different (usually empty) list.
+    double last_elapsed_ = 0;
+    std::vector<client::LateOutcome> last_late_;
+    bool reported_ = false;
 };
 
 }  // namespace pb::driver

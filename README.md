@@ -79,6 +79,7 @@ printstatus <s>   status of sequence number s at every node  (PrintStatus)
 printstatus all   status of every sequence number
 printview         the new-view messages exchanged            (PrintView)
 printcheckpoints  the checkpoints every node holds          (PrintCheckpoints)
+printall          everything --auto prints for a set         (§6)
 bench [k=v ...]   run the SmallBank benchmark               (§9)
 state             compact per-node status table
 help              show the command list
@@ -142,18 +143,19 @@ ctest --test-dir build --output-on-failure
 One CTest entry per doctest suite. Measured on the development machine:
 
 ```
- 1/11 codec ..........  0.06 s
- 2/11 clock ..........  0.10 s
- 3/11 testcase .......  0.10 s
- 4/11 replica ........  0.09 s
- 5/11 client .........  0.41 s
- 6/11 integration .... 21.89 s
- 7/11 abandoned ...... 10.83 s
- 8/11 checkpoint ..... 18.61 s
- 9/11 smallbank ......  0.93 s
-10/11 baseline ....... 19.37 s
-11/11 smoke ..........  2.26 s
-100% tests passed out of 11
+ 1/12 codec ..........  0.07 s
+ 2/12 clock ..........  0.14 s
+ 3/12 testcase .......  0.10 s
+ 4/12 replica ........  0.11 s
+ 5/12 client .........  0.42 s
+ 6/12 integration .... 21.17 s
+ 7/12 abandoned ...... 10.85 s
+ 8/12 checkpoint ..... 18.46 s
+ 9/12 smallbank ......  1.08 s
+10/12 baseline ....... 19.13 s
+11/12 report .........  2.15 s
+12/12 smoke ..........  2.92 s
+100% tests passed out of 12
 ```
 
 A Release build with `-Wall -Wextra -Wpedantic -Wshadow -Wconversion` on all
@@ -560,6 +562,13 @@ latency and send count and by the reply-count/throughput line, and followed by
 the late outcomes if there are any (§5.12). `PrintCheckpoints` joins that dump,
 after PrintDB, only when `--checkpoint-period` was given; the command itself is
 always available at the prompt.
+
+**`printall`** prints that whole block at the prompt, for the most recently
+completed set: the same sections, in the same order, with the same late outcomes
+appended. It is not a second copy of the formatting — it calls the one function
+that prints a set's report, asking for every section — so the prompt and `--auto`
+cannot come to print different things. Before any set has completed it says so
+in one line.
 
 ---
 
