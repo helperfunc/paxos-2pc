@@ -61,6 +61,13 @@ struct SetConfig {
   // signature shares instead of ed25519 signatures, and certificates carry one
   // combined signature instead of 2f+1 votes.
   bool threshold_signatures = false;
+  // The SmallBank benchmark's account population. A flush seeds bench_accounts
+  // accounts, named acct0..acctN-1, with bench_checking and bench_savings in
+  // their two balances; zero accounts means an ordinary CSV set with no
+  // benchmark state at all.
+  int bench_accounts = 0;
+  int bench_checking = 0;
+  int bench_savings = 0;
   bool verbose = false;
 };
 
@@ -71,6 +78,7 @@ inline constexpr const char* kOpPrintDB = "printdb";
 inline constexpr const char* kOpPrintStatus = "printstatus";
 inline constexpr const char* kOpPrintView = "printview";
 inline constexpr const char* kOpPrintCheckpoints = "printcheckpoints";
+inline constexpr const char* kOpPrintBench = "printbench";
 inline constexpr const char* kOpQuiesce = "quiesce";
 inline constexpr const char* kOpShutdown = "shutdown";
 
@@ -181,6 +189,10 @@ struct ControlResp {
   std::vector<int> seqs;
   NodeStats stats;
   CheckpointReport checkpoints;
+  // The SmallBank accounts' two balances, in account order. Only kOpPrintBench
+  // fills them.
+  std::vector<int> bench_checking;
+  std::vector<int> bench_savings;
 };
 
 void encode(common::Writer& w, const ControlReq& m);

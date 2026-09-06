@@ -64,6 +64,7 @@ void Node::reset() {
   chk_ = CheckpointState{};
   fast_wait_ = std::chrono::milliseconds{0};
   threshold_ = false;
+  bench_accounts_ = 0;
   pending_.clear();
   pending_order_.clear();
   view_changing_ = false;
@@ -109,6 +110,8 @@ msg::ControlResp Node::control(const msg::ControlReq& req) {
       chk_.period = req.cfg.checkpoint_period;
       if (req.cfg.fast_path_wait_ms > 0) fast_wait_ = std::chrono::milliseconds(req.cfg.fast_path_wait_ms);
       threshold_ = req.cfg.threshold_signatures;
+      if (req.cfg.bench_accounts > 0)
+        seed_benchmark(req.cfg.bench_accounts, req.cfg.bench_checking, req.cfg.bench_savings);
       stall_left_ = req.cfg.stall_cycles;
       if (stall_left_ <= 0) stall_left_ = -1;  // keep cycling for the rest of the set
       verbose_ = req.cfg.verbose;
@@ -126,6 +129,10 @@ msg::ControlResp Node::control(const msg::ControlReq& req) {
       resp.lines = view_change_round_lines();
     } else if (req.op == msg::kOpPrintCheckpoints) {
       resp.checkpoints = checkpoint_report();
+    } else if (req.op == msg::kOpPrintBench) {
+      auto [checking, savings] = bench_state();
+      resp.bench_checking = std::move(checking);
+      resp.bench_savings = std::move(savings);
     }
     resp.view = view_;
     resp.alive = alive_;
@@ -328,7 +335,7 @@ void Node::handle_request(const msg::RequestPtr& req) {
 }
 
 void Node::handle_read_request(const msg::RequestPtr& req) {
-  if (!req || req->type != msg::ReqType::kRead) return;
+  if (!req || !msg::is_read_only(req->type)) return;
   if (!keys::check(*req)) {
     bad_sig("READ-REQUEST");
     return;
@@ -343,6 +350,10 @@ void Node::handle_read_request(const msg::RequestPtr& req) {
   res.timestamp = req->timestamp;
   res.result = "SUCCESS";
   res.balance = balances_[req->sender];
+  if (req->type == msg::ReqType::kBalance) {
+    // SmallBank's Balance reads the customer's total holdings.
+    res.balance = balances_[msg::checking_key(req->sender)] + balances_[msg::savings_key(req->sender)];
+  }
   send_reply(res, true);
 }
 
@@ -993,22 +1004,26 @@ void Node::execute(Instance& inst) {
   ExecResult res;
   res.client = req->client;
   res.timestamp = req->timestamp;
-  switch (req->type) {
-    case msg::ReqType::kTransfer:
-      if (balances_[req->sender] >= req->amount && req->amount >= 0) {
-        balances_[req->sender] -= req->amount;
-        balances_[req->receiver] += req->amount;
+  if (msg::is_small_bank(req->type)) {
+    res = execute_small_bank(*req);
+  } else {
+    switch (req->type) {
+      case msg::ReqType::kTransfer:
+        if (balances_[req->sender] >= req->amount && req->amount >= 0) {
+          balances_[req->sender] -= req->amount;
+          balances_[req->receiver] += req->amount;
+          res.result = "SUCCESS";
+        } else {
+          res.result = "FAILED (insufficient balance)";
+        }
+        res.balance = balances_[req->sender];
+        break;
+      case msg::ReqType::kRead:
         res.result = "SUCCESS";
-      } else {
-        res.result = "FAILED (insufficient balance)";
-      }
-      res.balance = balances_[req->sender];
-      break;
-    case msg::ReqType::kRead:
-      res.result = "SUCCESS";
-      res.balance = balances_[req->sender];
-      break;
-    case msg::ReqType::kNoOp: break;
+        res.balance = balances_[req->sender];
+        break;
+      default: break;
+    }
   }
   applied_[d] = res;
   last_ts_[req->client] = req->timestamp;

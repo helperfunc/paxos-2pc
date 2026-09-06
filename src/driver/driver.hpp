@@ -11,6 +11,7 @@
 #include <string>
 #include <vector>
 
+#include "bench/bench.hpp"
 #include "client/client.hpp"
 #include "driver/cluster.hpp"
 #include "node/node.hpp"
@@ -53,6 +54,11 @@ struct Config {
   // signature shares and the certificates one combined signature instead of a
   // quorum of ed25519 votes.
   bool threshold_signatures = false;
+  // The SmallBank account population a flush seeds. run_bench sets these for
+  // the duration of a benchmark; a CSV set leaves them at zero.
+  int bench_accounts = 0;
+  int bench_checking = 0;
+  int bench_savings = 0;
   // first_epoch, when positive, makes this driver number its own flushes from
   // it rather than drawing from the process-wide counter. The flush epoch is
   // inside every signed body and therefore inside every request digest, so a
@@ -131,6 +137,14 @@ class Driver {
   void print_checkpoints();
   std::vector<int> all_seqs();
 
+  // run_bench funds the accounts, runs the SmallBank workload through the
+  // ordinary client hub and returns the measurement (driver/bench.cpp).
+  std::expected<bench::Result, std::string> run_bench(bench::Config cfg);
+  // bench_totals sums the checking and savings balances of every benchmark
+  // account at one replica.
+  std::expected<std::pair<int, int>, std::string> bench_totals(const std::string& id);
+  void print_bench(const bench::Result& res);
+
   // segments splits the transaction list into maximal runs of the same kind so
   // that a read-only row is issued only after the transfers listed before it.
   static std::vector<std::vector<std::size_t>> segments(const std::vector<testcase::Txn>& txns);
@@ -141,6 +155,10 @@ class Driver {
     out_(std::format(fmt, std::forward<A>(a)...));
   }
   int next_flush_epoch();
+  // await_quiescence waits until no replica has executed anything for a short
+  // while, so that the datastores compared afterwards are the ones the set
+  // finished with.
+  void await_quiescence();
   std::pair<int, int> view_stats();
   std::pair<bool, bool> invariants(const testcase::Set& s, const SetResult& res);
   bool prompt(std::istream& in, const testcase::Set& s);

@@ -232,7 +232,7 @@ TEST_CASE("a reply held back from the previous set does not answer the new reque
   client::Hub hub(client_ep, Millis(2000), 3);
   hub.start();
 
-  const std::vector<client::Row> rows{client::Row{0, msg::ReqType::kTransfer, "A", "B", 1}};
+  const std::vector<client::Row> rows{client::Row{0, msg::ReqType::kTransfer, "A", "B", 1, ""}};
   auto deliver = [&](const std::vector<msg::ReplyPtr>& rs) {
     for (const auto& r : rs)
       client_ep->deliver(wrap(msg::Kind::kReply, [&](msg::Envelope& e) {

@@ -77,10 +77,35 @@ using Sig = std::vector<std::uint8_t>;
 // ---------------------------------------------------------------------------
 
 enum class ReqType : std::int32_t {
-  kTransfer = 1,  // move Amount units from sender to receiver
+  kTransfer = 1,  // move amount units from sender to receiver
   kRead = 2,      // return the balance of sender
   kNoOp = 3,      // the null request a new leader uses to fill sequence gaps
+
+  // The six SmallBank transaction types. sender and receiver name benchmark
+  // accounts rather than the ten CSV clients, and every account has a checking
+  // and a savings balance in the same datastore under the keys checking_key and
+  // savings_key. See src/bench.
+  //
+  // kBalance is the only read-only one and takes the read-only path.
+  kBalance = 4,
+  kDepositChecking = 5,   // add amount to sender's checking balance
+  kTransactSavings = 6,   // add amount to sender's savings balance, refusing to overdraw it
+  kAmalgamate = 7,        // move everything sender holds into receiver's checking balance
+  kSendPayment = 8,       // move amount from sender's checking balance to receiver's
+  kWriteCheck = 9,        // take amount out of sender's checking balance, with a penalty if it overdraws
 };
+
+// checking_key and savings_key are the datastore keys of a SmallBank account's
+// two balances. They are ordinary keys in the same key-value store as the ten
+// clients' balances, which is what makes the benchmark run through exactly the
+// same consensus and execution path.
+std::string checking_key(const std::string& account);
+std::string savings_key(const std::string& account);
+
+// is_read_only reports whether a request type takes the read-only fast path.
+bool is_read_only(ReqType t);
+// is_small_bank reports whether a request type belongs to the benchmark.
+bool is_small_bank(ReqType t);
 
 struct Request {
   // epoch is the flush epoch of the test set this message belongs to. Every

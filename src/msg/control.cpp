@@ -63,6 +63,9 @@ void encode(common::Writer& w, const ControlReq& m) {
   w.i32(m.cfg.checkpoint_period);
   w.i32(m.cfg.fast_path_wait_ms);
   w.boolean(m.cfg.threshold_signatures);
+  w.i32(m.cfg.bench_accounts);
+  w.i32(m.cfg.bench_checking);
+  w.i32(m.cfg.bench_savings);
   w.boolean(m.cfg.verbose);
   w.i32(m.seq);
 }
@@ -87,6 +90,9 @@ common::Result<ControlReq> decode_control_req(common::Reader& r) {
   m.cfg.checkpoint_period = r.i32();
   m.cfg.fast_path_wait_ms = r.i32();
   m.cfg.threshold_signatures = r.boolean();
+  m.cfg.bench_accounts = r.i32();
+  m.cfg.bench_checking = r.i32();
+  m.cfg.bench_savings = r.i32();
   m.cfg.verbose = r.boolean();
   m.seq = r.i32();
   return common::finish(r, "CONTROL-REQ", std::move(m));
@@ -163,6 +169,8 @@ void encode(common::Writer& w, const ControlResp& m) {
     write_strings(w, p.signers);
   }
   write_strings(w, m.checkpoints.transfers);
+  write_ints(w, m.bench_checking);
+  write_ints(w, m.bench_savings);
 }
 
 common::Result<ControlResp> decode_control_resp(common::Reader& r) {
@@ -252,6 +260,8 @@ common::Result<ControlResp> decode_control_resp(common::Reader& r) {
     m.checkpoints.points.push_back(std::move(p));
   }
   m.checkpoints.transfers = read_strings(r);
+  m.bench_checking = read_ints(r);
+  m.bench_savings = read_ints(r);
   return common::finish(r, "CONTROL-RESP", std::move(m));
 }
 

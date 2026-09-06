@@ -105,10 +105,23 @@ std::vector<std::uint8_t> Request::sign_bytes() const {
 
 void Request::seal() { digest = common::digest_hex(sign_bytes()); }
 
+std::string checking_key(const std::string& account) { return account + ":checking"; }
+std::string savings_key(const std::string& account) { return account + ":savings"; }
+
+bool is_read_only(ReqType t) { return t == ReqType::kRead || t == ReqType::kBalance; }
+
+bool is_small_bank(ReqType t) { return t >= ReqType::kBalance && t <= ReqType::kWriteCheck; }
+
 std::string Request::str() const {
   switch (type) {
     case ReqType::kTransfer: return std::format("({}, {}, {})", sender, receiver, amount);
     case ReqType::kRead: return std::format("({})", sender);
+    case ReqType::kBalance: return std::format("Balance({})", sender);
+    case ReqType::kDepositChecking: return std::format("DepositChecking({}, {})", sender, amount);
+    case ReqType::kTransactSavings: return std::format("TransactSavings({}, {})", sender, amount);
+    case ReqType::kAmalgamate: return std::format("Amalgamate({}, {})", sender, receiver);
+    case ReqType::kSendPayment: return std::format("SendPayment({}, {}, {})", sender, receiver, amount);
+    case ReqType::kWriteCheck: return std::format("WriteCheck({}, {})", sender, amount);
     case ReqType::kNoOp: break;
   }
   return "<no-op>";

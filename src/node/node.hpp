@@ -138,6 +138,11 @@ struct ExecResult {
   int balance = 0;
 };
 
+// bench_account_name is the name of the i'th SmallBank account. It has to agree
+// with bench::account_name; the test "the account names agree" pins them
+// together.
+std::string bench_account_name(int i);
+
 class Node {
  public:
   Node(std::string id, transport::TransportPtr tr, bool verbose);
@@ -263,6 +268,11 @@ class Node {
   void try_execute();
   void execute(Instance& inst);
 
+  // --- the SmallBank state machine (node/smallbank.cpp)
+  void seed_benchmark(int accounts, int checking, int savings);
+  ExecResult execute_small_bank(const msg::Request& req);
+  std::pair<std::vector<int>, std::vector<int>> bench_state() const;
+
   // --- threshold signatures (node/threshold.cpp)
   int party() const;
   std::pair<tsig::SharePtr, tsig::SharePtr> prepare_shares(int view, int seq, const std::string& digest);
@@ -375,6 +385,10 @@ class Node {
   // threshold_ makes the vote messages carry Shoup threshold signature shares
   // and the certificates a single combined signature; see node/threshold.cpp.
   bool threshold_ = false;
+
+  // bench_accounts_ is how many SmallBank accounts the flush seeded; see
+  // node/smallbank.cpp. Zero for an ordinary CSV set.
+  int bench_accounts_ = 0;
 
   std::map<std::string, msg::RequestPtr> pending_;
   std::vector<std::string> pending_order_;

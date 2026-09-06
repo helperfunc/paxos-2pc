@@ -62,6 +62,9 @@ std::expected<void, std::string> Driver::flush(const testcase::Set& s) {
     req.cfg.checkpoint_period = cfg_.checkpoint_period;
     req.cfg.fast_path_wait_ms = static_cast<int>(cfg_.fast_path_wait.count());
     req.cfg.threshold_signatures = cfg_.threshold_signatures;
+    req.cfg.bench_accounts = cfg_.bench_accounts;
+    req.cfg.bench_checking = cfg_.bench_checking;
+    req.cfg.bench_savings = cfg_.bench_savings;
     req.cfg.verbose = cfg_.verbose;
     if (s.is_byzantine(id)) req.cfg.attacks = s.attacks;
     if (cfg_.stall_for.count() > 0 &&
@@ -115,16 +118,16 @@ std::expected<SetResult, std::string> Driver::run_set(const testcase::Set& s) {
     rows.reserve(seg.size());
     for (std::size_t idx : seg) {
       const auto& t = s.txns[idx];
-      rows.push_back(client::Row{static_cast<int>(idx), t.type, t.sender, t.receiver, t.amount});
+      rows.push_back(client::Row{static_cast<int>(idx), t.type, t.sender, t.receiver, t.amount, ""});
     }
     auto outcomes = hub_->run_segment(rows, cfg_.stagger, cfg_.set_deadline);
     for (std::size_t k = 0; k < seg.size() && k < outcomes.size(); ++k) res.outcomes[seg[k]] = std::move(outcomes[k]);
   }
   res.elapsed = std::chrono::duration_cast<Millis>(std::chrono::steady_clock::now() - start);
 
-  // Let any last replies and certificates settle, then stop the replicas so the
-  // inspection commands see a stable state.
-  std::this_thread::sleep_for(std::chrono::milliseconds(250));
+  // Wait for the replicas to stop executing, then stop them so the inspection
+  // commands see a stable state.
+  await_quiescence();
   for (const auto& id : msg::node_ids()) {
     msg::ControlReq q;
     q.op = msg::kOpQuiesce;
@@ -158,6 +161,45 @@ std::expected<SetResult, std::string> Driver::run_set(const testcase::Set& s) {
   res.consistent = consistent;
   res.conserved = conserved;
   return res;
+}
+
+// await_quiescence waits until no replica has executed anything for a short
+// while, so that the datastores compared afterwards are the ones the set
+// finished with.
+//
+// A fixed pause was not enough. The clients need only f+1 replies, so a set can
+// complete while a straggler is still working through its backlog -- and on a
+// busy machine that straggler is still behind when the comparison runs, which
+// the report then calls a disagreement. It is not one: the replica had not
+// disagreed, it had not finished. So the driver watches the replicas' execution
+// counters instead of guessing, and gives up after a bounded wait so a replica
+// that is genuinely stuck cannot hang the run. The wait is generous because the
+// only cost of waiting is the report arriving later.
+void Driver::await_quiescence() {
+  constexpr auto kPoll = std::chrono::milliseconds(100);
+  constexpr int kStable = 3;  // consecutive polls with no execution anywhere
+  constexpr auto kLimit = std::chrono::seconds(10);
+  const auto deadline = std::chrono::steady_clock::now() + kLimit;
+  std::map<std::string, int> last;
+  int quiet = 0;
+  while (std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(kPoll);
+    bool moved = false;
+    for (const auto& id : msg::node_ids()) {
+      msg::ControlReq q;
+      q.op = msg::kOpPrintDB;
+      auto r = cluster_->control(id, q);
+      if (!r) continue;
+      const auto prev = last.find(id);
+      if (prev == last.end() || prev->second != r->stats.executed) moved = true;
+      last[id] = r->stats.executed;
+    }
+    if (moved) {
+      quiet = 0;
+      continue;
+    }
+    if (++quiet >= kStable) return;
+  }
 }
 
 // view_stats counts the views a quorum of replicas actually installed and the
@@ -514,6 +556,29 @@ bool Driver::prompt(std::istream& in, const testcase::Set& s) {
       print_view();
     } else if (cmd == "printcheckpoints" || cmd == "checkpoints" || cmd == "cp") {
       print_checkpoints();
+    } else if (cmd == "bench" || cmd == "smallbank") {
+      bench::Config bcfg;
+      if (fields.size() > 1) {
+        int n = 0;
+        try {
+          n = std::stoi(fields[1]);
+        } catch (const std::exception&) {
+          n = 0;
+        }
+        if (n <= 0) {
+          printf_("usage: bench [operations]\n");
+          continue;
+        }
+        bcfg.ops = n;
+      }
+      auto res = run_bench(bcfg);
+      if (!res) {
+        printf_("bench: {}\n", res.error());
+        continue;
+      }
+      print_bench(*res);
+      printf_("\nThe cluster has been flushed for the benchmark; 'next' starts the following set from a clean "
+              "state.\n");
     } else if (cmd == "printstatus" || cmd == "status") {
       if (fields.size() < 2) {
         print_all_status();
@@ -538,6 +603,7 @@ bool Driver::prompt(std::istream& in, const testcase::Set& s) {
       printf_("  printlog [node]   log of one replica (or all)\n");
       printf_("  printview         every NEW-VIEW message of this set\n");
       printf_("  printcheckpoints  the checkpoints and state transfers of this set\n");
+      printf_("  bench [ops]       run the SmallBank benchmark (default {} operations)\n", bench::Config{}.ops);
       printf_("  quit              stop\n");
     } else {
       printf_("unknown command \"{}\"; type 'help'\n", fields[0]);

@@ -73,7 +73,7 @@ void Hub::set_timings(Millis timeout, int min_attempts, Millis stall_window, int
 }
 
 std::string Hub::read_path(const Inflight& fl) {
-  if (!fl.req || fl.req->type != msg::ReqType::kRead) return "consensus";
+  if (!fl.req || !msg::is_read_only(fl.req->type)) return "consensus";
   if (fl.fell_back) return "read-only -> consensus";
   return "read-only";
 }
@@ -145,7 +145,7 @@ void Hub::begin_row(const std::string& id) {
 
   Inflight fl;
   fl.req = req;
-  fl.read_only = row.type == msg::ReqType::kRead;
+  fl.read_only = msg::is_read_only(row.type);
   fl.attempts = 1;  // the dispatch below is the first attempt
   fl.start = common::Loop::Clock::now();
   fl.row = pos;
@@ -300,7 +300,7 @@ void Hub::abandon(const std::string& why) {
       req->seal();
       o.req = req;
       o.ok = false;
-      o.read_path = req->type == msg::ReqType::kRead ? "read-only" : "consensus";
+      o.read_path = msg::is_read_only(req->type) ? "read-only" : "consensus";
       seg_.outcomes[pos] = std::move(o);
     }
   }

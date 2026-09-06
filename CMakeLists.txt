@@ -57,6 +57,9 @@ add_library(pbft_core STATIC
   src/node/checkpoint.cpp
   src/node/fastpath.cpp
   src/node/threshold.cpp
+  src/node/smallbank.cpp
+  src/bench/bench.cpp
+  src/driver/bench.cpp
   src/node/print.cpp
   src/client/client.cpp
   src/testcase/testcase.cpp
@@ -100,6 +103,7 @@ add_executable(pbft_tests
   test/test_fastpath.cpp
   test/test_tsig.cpp
   test/test_threshold.cpp
+  test/test_bench.cpp
   test/test_flush.cpp
   test/test_integration.cpp
   test/test_viewchange.cpp
@@ -127,9 +131,10 @@ add_test(NAME checkpoint COMMAND pbft_tests --test-suite=checkpoint)
 add_test(NAME fastpath COMMAND pbft_tests --test-suite=fastpath)
 add_test(NAME tsig COMMAND pbft_tests --test-suite=tsig)
 add_test(NAME threshold COMMAND pbft_tests --test-suite=threshold)
+add_test(NAME bench COMMAND pbft_tests --test-suite=bench)
 add_test(NAME process COMMAND pbft_tests --test-suite=process)
 set_tests_properties(unit protocol retry PROPERTIES TIMEOUT 120)
-set_tests_properties(tsig threshold PROPERTIES TIMEOUT 900)
+set_tests_properties(tsig threshold bench PROPERTIES TIMEOUT 900)
 set_tests_properties(flush PROPERTIES TIMEOUT 300)
 set_tests_properties(integration viewchange baseline checkpoint fastpath PROPERTIES TIMEOUT 900)
 set_tests_properties(process PROPERTIES TIMEOUT 600)

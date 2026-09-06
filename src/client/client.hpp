@@ -64,7 +64,12 @@ struct Row {
   std::string sender;
   std::string receiver;
   int amount = 0;
-  const std::string& client_id() const { return sender; }
+  // client names the client identity that issues the row. A CSV set leaves it
+  // empty, because there the sender *is* the client; a benchmark operation sets
+  // it, because there the sender is an account and any of the ten clients may
+  // issue it.
+  std::string client;
+  const std::string& client_id() const { return client.empty() ? sender : client; }
 };
 
 class Hub {
@@ -154,7 +159,7 @@ class Hub {
   //   * min_attempts_ is the floor. A request is never abandoned before it has
   //     been transmitted this many times.
   //   * stall_window_ is the evidence. The hub remembers when it last saw a
-  //     valid reply — for any client, from any replica — and a request may only
+  //     valid reply â€” for any client, from any replica â€” and a request may only
   //     be abandoned once the whole hub has been silent for that long. A
   //     cluster that is answering somebody is a cluster that is working, and a
   //     request that is merely queued behind that work must keep waiting.

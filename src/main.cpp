@@ -1,7 +1,8 @@
 // pbftbank_cpp is the entry point for the linear-PBFT banking application.
 //
-//   pbftbank_cpp node --id n3 --listen 127.0.0.1:9403 --peers n1=...,n7=... --client 127.0.0.1:9400
-//   pbftbank_cpp run  --tests tests/testcases.csv [--auto] [--sets 1,5] [--verbose]
+//   pbftbank_cpp node  --id n3 --listen 127.0.0.1:9403 --peers n1=...,n7=... --client 127.0.0.1:9400
+//   pbftbank_cpp run   --tests tests/testcases.csv [--auto] [--sets 1,5] [--verbose]
+//   pbftbank_cpp bench [--ops 200] [--accounts 100] [--hot 10] [--skew 0.9] [--clients 10]
 //
 // 'run' spawns the seven replica processes itself, hosts the ten clients in its
 // own process, and drops into a prompt after each set unless --auto was given.
@@ -20,6 +21,7 @@
 #include <thread>
 #include <vector>
 
+#include "bench/bench.hpp"
 #include "client/client.hpp"
 #include "common/net.hpp"
 #include "common/proc.hpp"
@@ -45,9 +47,12 @@ void usage() {
       "  pbftbank_cpp node --id <nX> --listen <addr> --peers n1=addr,...,n7=addr --client <addr>\n"
       "                    [--verbose] [--exit-with-parent]\n"
       "  pbftbank_cpp run  --tests <file.csv> [--auto] [--sets 1,5] [--verbose] [--in-process]\n"
+      "  pbftbank_cpp bench [--ops 200] [--accounts 100] [--hot 10] [--skew 0.9] [--clients 10]\n"
       "\n"
       "'pbftbank_cpp run' spawns the seven replica processes itself; 'pbftbank_cpp node' is\n"
-      "what it spawns and is rarely started by hand.\n"
+      "what it spawns and is rarely started by hand. 'pbftbank_cpp bench' runs the SmallBank\n"
+      "workload through the same seven replicas and the same consensus path; it is also\n"
+      "available as the 'bench' command at the per-set prompt.\n"
       "\n"
       "The bonus features are off unless they are asked for, so that a plain run produces\n"
       "the output the plain protocol produces:\n"
@@ -93,6 +98,15 @@ class Flags {
     if (it == values_.end()) return def;
     try {
       return std::stoi(it->second);
+    } catch (const std::exception&) {
+      return def;
+    }
+  }
+  double number(const std::string& name, double def) const {
+    const auto it = values_.find(name);
+    if (it == values_.end()) return def;
+    try {
+      return std::stod(it->second);
     } catch (const std::exception&) {
       return def;
     }
@@ -335,6 +349,71 @@ int run_driver(int argc, char** argv) {
   return 0;
 }
 
+// ---------------------------------------------------------------------------
+// pbftbank_cpp bench
+// ---------------------------------------------------------------------------
+
+int run_bench(int argc, char** argv) {
+  const Flags f(argc, argv, 2);
+  bench::Config bcfg;
+  bcfg.ops = f.integer("ops", bcfg.ops);
+  bcfg.accounts = f.integer("accounts", bcfg.accounts);
+  bcfg.hot = f.integer("hot", bcfg.hot);
+  bcfg.hot_fraction = f.number("skew", bcfg.hot_fraction);
+  bcfg.clients = f.integer("clients", bcfg.clients);
+  bcfg.checking = f.integer("checking", bcfg.checking);
+  bcfg.savings = f.integer("savings", bcfg.savings);
+  bcfg.max_amount = f.integer("max-amount", bcfg.max_amount);
+  bcfg.seed = static_cast<std::uint64_t>(f.integer("seed", static_cast<int>(bcfg.seed)));
+  bcfg.mix.amalgamate = f.integer("mix-amalgamate", bcfg.mix.amalgamate);
+  bcfg.mix.balance = f.integer("mix-balance", bcfg.mix.balance);
+  bcfg.mix.deposit_checking = f.integer("mix-deposit", bcfg.mix.deposit_checking);
+  bcfg.mix.send_payment = f.integer("mix-payment", bcfg.mix.send_payment);
+  bcfg.mix.transact_savings = f.integer("mix-savings", bcfg.mix.transact_savings);
+  bcfg.mix.write_check = f.integer("mix-check", bcfg.mix.write_check);
+
+  driver::Config cfg = driver::default_config();
+  cfg.verbose = f.flag("verbose");
+  cfg.replica_timeout = f.duration("replica-timeout", cfg.replica_timeout);
+  cfg.client_timeout = f.duration("client-timeout", cfg.client_timeout);
+  cfg.threshold_signatures = f.flag("threshold-signatures");
+  if (f.flag("fast-path")) cfg.fast_path_wait = f.duration("fast-path-wait", node::kDefaultFastPathWait);
+
+  std::unique_ptr<driver::Cluster> cluster;
+  if (f.flag("in-process")) {
+    cluster = std::make_unique<driver::MemCluster>(cfg.verbose);
+  } else {
+    auto exe = common::executable_path();
+    if (!exe) {
+      std::println(stderr, "locating this binary: {}", exe.error());
+      return 1;
+    }
+    auto pc = driver::ProcCluster::start(*exe, cfg.verbose);
+    if (!pc) {
+      std::println(stderr, "starting the replicas: {}", pc.error());
+      return 1;
+    }
+    cluster = std::move(*pc);
+  }
+  g_cluster.store(cluster.get());
+  install_interrupt_handler();
+
+  client::Hub hub(cluster->client_transport(), cfg.client_timeout, cfg.min_attempts);
+  hub.start();
+  driver::Driver d(cfg, cluster.get(), &hub, driver::stdout_sink());
+  auto res = d.run_bench(bcfg);
+  if (res) d.print_bench(*res);
+
+  hub.stop();
+  g_cluster.store(nullptr);
+  cluster->close();
+  if (!res) {
+    std::println(stderr, "pbftbank_cpp bench: {}", res.error());
+    return 1;
+  }
+  return 0;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -346,6 +425,7 @@ int main(int argc, char** argv) {
   const std::string sub = argv[1];
   if (sub == "node") return run_node(argc, argv);
   if (sub == "run") return run_driver(argc, argv);
+  if (sub == "bench") return run_bench(argc, argv);
   if (sub == "-h" || sub == "--help" || sub == "help") {
     usage();
     return 0;
