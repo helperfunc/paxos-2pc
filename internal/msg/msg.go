@@ -8,7 +8,56 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+
+	"pbftbank/internal/tsig"
 )
+
+// The threshold-signature access structure has to be the one this protocol
+// runs: 2f+1 of 3f+1. internal/tsig cannot import this package -- the wire
+// messages below carry its Share type -- so it declares the two numbers itself
+// and these two lines fail to compile if they ever drift apart.
+const (
+	_ = uint(tsig.Parties - N)
+	_ = uint(N - tsig.Parties)
+	_ = uint(tsig.Threshold - Quorum)
+	_ = uint(Quorum - tsig.Threshold)
+)
+
+// PartyIndex is the 1-based threshold-signature party number of a replica: n1
+// is party 1. It returns 0 for anything that is not a replica.
+func PartyIndex(id string) int {
+	for i, n := range NodeIDs() {
+		if n == id {
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// PreparedStatement is what a PREPARE asserts, as a digest for the threshold
+// signature to sign: this replica is prepared for (seq, digest) in (epoch,
+// view). It deliberately does not name the signer -- every replica signs the
+// identical statement, which is what lets 2f+1 shares of it combine into one
+// signature.
+func PreparedStatement(epoch, view, seq int, digest string) []byte {
+	return statement("PREPARED", epoch, view, seq, digest)
+}
+
+// CommittedStatement is the same for a COMMIT.
+func CommittedStatement(epoch, view, seq int, digest string) []byte {
+	return statement("COMMITTED", epoch, view, seq, digest)
+}
+
+func statement(kind string, epoch, view, seq int, digest string) []byte {
+	e := &Enc{}
+	e.S(kind)
+	e.I(int64(epoch))
+	e.I(int64(view))
+	e.I(int64(seq))
+	e.S(digest)
+	h := sha256.Sum256(e.Bytes())
+	return h[:]
+}
 
 // System parameters. f = 2 so n = 3f+1 = 7 and a quorum is 2f+1 = 5.
 const (
@@ -212,6 +261,14 @@ type Prepare struct {
 	Digest string
 	From   string
 	Sig    []byte
+	// With threshold signatures on, the vote is carried by these two shares of
+	// PreparedStatement instead of by Sig: QShare of the 2f+1 key, which the
+	// collector combines into a PREPARE-CERTIFICATE, and FShare of the n-of-n
+	// key, which it can only combine if every replica voted and which is
+	// therefore what a FULL-PREPARE-CERTIFICATE is made of. Sig is nil then;
+	// the share's own correctness proof is what binds it to From.
+	QShare *tsig.Share
+	FShare *tsig.Share
 }
 
 // SignBytes implements Signable.
@@ -233,14 +290,19 @@ func (m *Prepare) Signer() string { return m.From }
 // originating pre-prepare travels with it so that a replica which missed the
 // pre-prepare can still adopt the request.
 type PrepareCert struct {
-	Epoch    int
-	View     int
-	Seq      int
-	Digest   string
-	PrePrep  *PrePrepare
-	Prepares []*Prepare
-	From     string
-	Sig      []byte
+	Epoch   int
+	View    int
+	Seq     int
+	Digest  string
+	PrePrep *PrePrepare
+	// Exactly one of these carries the proof. With threshold signatures off,
+	// Prepares holds the 2f+1 individual votes and the certificate is O(n)
+	// bytes; with them on, ThreshSig is one combined RSA signature over
+	// PreparedStatement and the certificate is constant size.
+	Prepares  []*Prepare
+	ThreshSig []byte
+	From      string
+	Sig       []byte
 }
 
 // SignBytes implements Signable.
@@ -266,14 +328,18 @@ func (m *PrepareCert) Signer() string { return m.From }
 // The count is in the signed body so that a collector cannot re-label a plain
 // quorum certificate as a full one.
 type FullPrepareCert struct {
-	Epoch    int
-	View     int
-	Seq      int
-	Digest   string
-	PrePrep  *PrePrepare
-	Prepares []*Prepare
-	From     string
-	Sig      []byte
+	Epoch   int
+	View    int
+	Seq     int
+	Digest  string
+	PrePrep *PrePrepare
+	// The individual prepares of all 3f+1 replicas, or one signature under the
+	// n-of-n threshold key -- which cannot be produced at all unless every
+	// replica contributed a share, and so proves the same thing in 256 bytes.
+	Prepares  []*Prepare
+	ThreshSig []byte
+	From      string
+	Sig       []byte
 }
 
 // SignBytes implements Signable.
@@ -300,6 +366,8 @@ type Commit struct {
 	Digest string
 	From   string
 	Sig    []byte
+	// QShare carries the vote when threshold signatures are on; see Prepare.
+	QShare *tsig.Share
 }
 
 // SignBytes implements Signable.
@@ -319,13 +387,16 @@ func (m *Commit) Signer() string { return m.From }
 
 // CommitCert carries 2f+1 matching commits back to every replica.
 type CommitCert struct {
-	Epoch   int
-	View    int
-	Seq     int
-	Digest  string
-	Commits []*Commit
-	From    string
-	Sig     []byte
+	Epoch  int
+	View   int
+	Seq    int
+	Digest string
+	// As in PrepareCert: the individual commits, or one combined signature over
+	// CommittedStatement.
+	Commits   []*Commit
+	ThreshSig []byte
+	From      string
+	Sig       []byte
 }
 
 // SignBytes implements Signable.
@@ -524,6 +595,9 @@ type Prepared struct {
 	Digest   string
 	PrePrep  *PrePrepare
 	Prepares []*Prepare
+	// ThreshSig is the combined signature that made this replica prepared when
+	// threshold signatures are on, and stands in for Prepares.
+	ThreshSig []byte
 }
 
 // ViewChange asks to move to view NewView. MinS is the sequence number of the

@@ -38,13 +38,29 @@ import (
 func (n *Node) sendFullPrepareCertLocked(inst *instance) {
 	prepares := allPreparesOf(inst.prepares)
 	cert := &msg.FullPrepareCert{
-		Epoch:    n.setEpoch,
-		View:     inst.view,
-		Seq:      inst.seq,
-		Digest:   inst.digest,
-		PrePrep:  inst.prePrep,
-		Prepares: prepares,
-		From:     n.id,
+		Epoch:   n.setEpoch,
+		View:    inst.view,
+		Seq:     inst.seq,
+		Digest:  inst.digest,
+		PrePrep: inst.prePrep,
+		From:    n.id,
+	}
+	if n.threshold {
+		// Under the n-of-n key: a signature that cannot exist unless every one
+		// of the 3f+1 replicas contributed a share, which is exactly the claim
+		// a full certificate makes, in 256 bytes.
+		cert.ThreshSig = n.combineFull(inst.view, inst.seq, inst.digest, prepares)
+		if cert.ThreshSig == nil {
+			// A share is missing or bad, so the fast path is not available
+			// after all; fall back rather than issue nothing.
+			n.stats.FastPathFallback++
+			n.event("cannot combine the full certificate for seq=%d; falling back", inst.seq)
+			n.sendPrepareCertLocked(inst)
+			return
+		}
+		n.stats.ThreshCerts++
+	} else {
+		cert.Prepares = prepares
 	}
 	cert.Sig = n.sign(cert)
 	inst.certSent = true
@@ -52,8 +68,9 @@ func (n *Node) sendFullPrepareCertLocked(inst *instance) {
 	n.stats.FastPathCerts++
 	n.event("FULL-PREPARE-CERTIFICATE seq=%d with all %d prepares; skipping the commit phase",
 		inst.seq, len(prepares))
+	n.measureCert(cert)
 	n.broadcast(&msg.Envelope{Kind: msg.KindFullPrepareCert, From: n.id, FullPrepareCert: cert})
-	n.applyFullPrepared(inst, prepares)
+	n.applyFullPrepared(inst, prepares, cert.ThreshSig)
 }
 
 // allPreparesOf returns every prepare the collector holds, sorted by sender.
@@ -109,11 +126,12 @@ func (n *Node) fastPathExpired(epoch, view, seq int) {
 // now on, because that is how the next leader learns the request was agreed;
 // the 3f+1 prepares that came with the certificate are a proof a quorum of
 // 2f+1, so validPrepareProof accepts them unchanged.
-func (n *Node) applyFullPrepared(inst *instance, proof []*msg.Prepare) {
+func (n *Node) applyFullPrepared(inst *instance, proof []*msg.Prepare, sig []byte) {
 	if n.byz.Crash {
 		return
 	}
 	inst.proof = proof
+	inst.proofSig = sig
 	inst.fastPath = true
 	if inst.status < StatusP {
 		inst.status = StatusP
@@ -123,6 +141,7 @@ func (n *Node) applyFullPrepared(inst *instance, proof []*msg.Prepare) {
 		inst.preparedDigest = inst.digest
 		inst.preparedPrePrep = inst.prePrep
 		inst.preparedProof = proof
+		inst.preparedSig = sig
 	}
 	// Nothing will ever send a COMMIT for this instance.
 	inst.sentCommit = true
@@ -145,16 +164,27 @@ func (n *Node) handleFullPrepareCert(cert *msg.FullPrepareCert) {
 	if n.viewChanging || cert.View != n.view {
 		return
 	}
-	// The whole claim of a full certificate is that *every* replica prepared,
-	// so anything short of 3f+1 distinct valid prepares is not one.
-	if len(cert.Prepares) < msg.N {
-		n.stats.Rejected++
-		n.event("rejected FULL-PREPARE-CERT seq=%d: %d prepares, want %d",
-			cert.Seq, len(cert.Prepares), msg.N)
-		return
-	}
-	if !n.validPrepareProof(cert.View, cert.Seq, cert.Digest, cert.Prepares) {
-		return
+	// The whole claim of a full certificate is that *every* replica prepared.
+	// With threshold signatures that is the n-of-n key's signature, which cannot
+	// be produced without a share from all 3f+1; without them it is 3f+1
+	// distinct valid prepares, and anything short of that is not a full
+	// certificate whatever the collector calls it.
+	if cert.ThreshSig != nil {
+		if !n.verifyFullSig(cert.View, cert.Seq, cert.Digest, cert.ThreshSig) {
+			n.stats.InvalidSigs++
+			n.event("rejected FULL-PREPARE-CERT seq=%d: the n-of-n signature does not verify", cert.Seq)
+			return
+		}
+	} else {
+		if len(cert.Prepares) < msg.N {
+			n.stats.Rejected++
+			n.event("rejected FULL-PREPARE-CERT seq=%d: %d prepares, want %d",
+				cert.Seq, len(cert.Prepares), msg.N)
+			return
+		}
+		if !n.validPrepareProof(cert.View, cert.Seq, cert.Digest, cert.Prepares, nil) {
+			return
+		}
 	}
 	inst, ok := n.log[cert.Seq]
 	if !ok || inst.view != cert.View || inst.digest != cert.Digest {
@@ -172,5 +202,5 @@ func (n *Node) handleFullPrepareCert(cert *msg.FullPrepareCert) {
 		n.event("adopted PRE-PREPARE seq=%d from a full certificate", cert.Seq)
 	}
 	n.event("FULL-PREPARE-CERTIFICATE seq=%d verified; committing without a commit phase", cert.Seq)
-	n.applyFullPrepared(inst, cert.Prepares)
+	n.applyFullPrepared(inst, cert.Prepares, cert.ThreshSig)
 }

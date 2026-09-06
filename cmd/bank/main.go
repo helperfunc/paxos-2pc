@@ -152,6 +152,9 @@ func runDriver(args []string) {
 		"how long the collector waits for all 3f+1 prepares before falling back to the commit phase")
 	noFastPath := fs.Bool("no-fast-path", false,
 		"turn the optimistic phase reduction off and always run the commit phase")
+	thresholdSigs := fs.Bool("threshold-signatures", true,
+		"carry Shoup threshold signature shares on the votes and one combined signature in each "+
+			"certificate; --threshold-signatures=false uses 2f+1 ed25519 votes instead")
 	stagger := fs.Duration("stagger", 10*time.Millisecond, "delay between successive request submissions")
 	_ = fs.Parse(args)
 
@@ -171,6 +174,7 @@ func runDriver(args []string) {
 	cfg.MaxAttempts = *maxAttempts
 	cfg.CheckpointPeriod = *checkpointPeriod
 	cfg.FastPathWait = *fastPathWait
+	cfg.ThresholdSignatures = *thresholdSigs
 	if *noFastPath {
 		cfg.FastPathWait = 0
 	}

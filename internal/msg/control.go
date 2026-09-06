@@ -74,7 +74,11 @@ type SetConfig struct {
 	// before falling back to the commit phase. Zero or less turns the
 	// optimistic fast path off.
 	FastPathWaitMs int
-	Verbose        bool
+	// ThresholdSignatures makes PREPARE and COMMIT carry Shoup threshold
+	// signature shares instead of ed25519 signatures, and certificates carry
+	// one combined signature instead of 2f+1 votes.
+	ThresholdSignatures bool
+	Verbose             bool
 }
 
 // Control operation names.
@@ -180,6 +184,11 @@ type NodeStats struct {
 	FastPathCommits  int // instances it committed without a commit phase
 	SlowPathCommits  int // instances it committed through the commit phase
 	FastPathFallback int // times the collector's wait expired short of 3f+1
+	// Threshold signature counters.
+	BadShares    int // signature shares dropped because their proof failed
+	ThreshCerts  int // certificates issued carrying a combined signature
+	CertBytesSum int // total encoded size of the certificates this replica issued
+	CertCount    int // how many certificates that sum covers
 }
 
 // ControlResp is a replica's answer to a ControlReq.

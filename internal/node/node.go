@@ -69,6 +69,7 @@ type instance struct {
 	prepares map[string]*msg.Prepare
 	commits  map[string]*msg.Commit
 	proof    []*msg.Prepare // the 2f+1 prepares that made this replica prepared
+	proofSig []byte         // or the one combined signature that did
 	status   Status
 
 	// The highest view in which this replica became prepared for this
@@ -82,6 +83,7 @@ type instance struct {
 	preparedDigest  string
 	preparedPrePrep *msg.PrePrepare
 	preparedProof   []*msg.Prepare
+	preparedSig     []byte
 
 	sentPrepare bool
 	sentCommit  bool
@@ -158,6 +160,10 @@ type Node struct {
 	// fastpath.go.
 	fastWait time.Duration
 
+	// threshold makes the vote messages carry Shoup threshold signature shares
+	// and the certificates a single combined signature; see threshold.go.
+	threshold bool
+
 	pending      map[string]*pendingReq
 	pendingOrder []string
 
@@ -232,6 +238,7 @@ func (n *Node) resetLocked() {
 	// was never configured produces nothing.
 	n.chk = newCheckpointState(0)
 	n.fastWait = 0
+	n.threshold = false
 	n.pending = map[string]*pendingReq{}
 	n.pendingOrder = nil
 	n.viewChanging = false
@@ -285,6 +292,7 @@ func (n *Node) Control(req msg.ControlReq) msg.ControlResp {
 		if req.Cfg.FastPathWaitMs > 0 {
 			n.fastWait = time.Duration(req.Cfg.FastPathWaitMs) * time.Millisecond
 		}
+		n.threshold = req.Cfg.ThresholdSignatures
 		if n.stallLeft <= 0 {
 			n.stallLeft = -1 // keep cycling for the rest of the set
 		}
@@ -706,9 +714,13 @@ func (n *Node) adoptOwnPrePrepare(pp *msg.PrePrepare) {
 		inst.status = StatusPP
 	}
 	pr := &msg.Prepare{Epoch: n.setEpoch, View: pp.View, Seq: pp.Seq, Digest: pp.Digest, From: n.id}
-	pr.Sig = keys.SignAs(n.id, pr) // the leader's own vote is always well formed locally
-	if n.byz.Sign {
-		pr.Sig = keys.Corrupt(pr.Sig)
+	if n.threshold {
+		pr.QShare, pr.FShare = n.prepareShares(pp.View, pp.Seq, pp.Digest)
+	} else {
+		pr.Sig = keys.SignAs(n.id, pr) // the leader's own vote is always well formed locally
+		if n.byz.Sign {
+			pr.Sig = keys.Corrupt(pr.Sig)
+		}
 	}
 	inst.prepares[n.id] = pr
 	inst.sentPrepare = true
@@ -827,7 +839,11 @@ func (n *Node) sendPrepare(inst *instance) {
 		return
 	}
 	pr := &msg.Prepare{Epoch: n.setEpoch, View: inst.view, Seq: inst.seq, Digest: inst.digest, From: n.id}
-	pr.Sig = n.sign(pr)
+	if n.threshold {
+		pr.QShare, pr.FShare = n.prepareShares(inst.view, inst.seq, inst.digest)
+	} else {
+		pr.Sig = n.sign(pr)
+	}
 	inst.sentPrepare = true
 	n.send(msg.LeaderOf(inst.view), &msg.Envelope{Kind: msg.KindPrepare, From: n.id, Prepare: pr})
 }
@@ -840,8 +856,7 @@ func (n *Node) handlePrepare(pr *msg.Prepare) {
 	if pr == nil {
 		return
 	}
-	if !keys.Verify(pr, pr.Sig) {
-		n.badSig("PREPARE")
+	if !n.validPrepareVote(pr) {
 		return
 	}
 	if n.viewChanging || pr.View != n.view || !n.isLeader() {
@@ -893,18 +908,32 @@ func (n *Node) checkPrepareCert(inst *instance) {
 func (n *Node) sendPrepareCertLocked(inst *instance) {
 	prepares := quorumOf(inst.prepares)
 	cert := &msg.PrepareCert{
-		Epoch:    n.setEpoch,
-		View:     inst.view,
-		Seq:      inst.seq,
-		Digest:   inst.digest,
-		PrePrep:  inst.prePrep,
-		Prepares: prepares,
-		From:     n.id,
+		Epoch:   n.setEpoch,
+		View:    inst.view,
+		Seq:     inst.seq,
+		Digest:  inst.digest,
+		PrePrep: inst.prePrep,
+		From:    n.id,
+	}
+	if n.threshold {
+		// One combined signature stands in for the 2f+1 votes. A sign attacker
+		// among them is dropped share by share, so the certificate can still be
+		// built out of the shares that verify -- which is why the collector
+		// hands every share it holds to the combiner, not just a quorum's
+		// worth.
+		cert.ThreshSig = n.combinePrepared(inst.view, inst.seq, inst.digest, allPreparesOf(inst.prepares))
+		if cert.ThreshSig == nil {
+			return
+		}
+		n.stats.ThreshCerts++
+	} else {
+		cert.Prepares = prepares
 	}
 	cert.Sig = n.sign(cert)
 	inst.certSent = true
+	n.measureCert(cert)
 	n.broadcast(&msg.Envelope{Kind: msg.KindPrepareCert, From: n.id, PrepareCert: cert})
-	n.applyPrepared(inst, prepares)
+	n.applyPrepared(inst, prepares, cert.ThreshSig)
 }
 
 func quorumOf(m map[string]*msg.Prepare) []*msg.Prepare {
@@ -923,13 +952,17 @@ func quorumOf(m map[string]*msg.Prepare) []*msg.Prepare {
 	return out
 }
 
-// applyPrepared moves the instance to prepared and votes commit.
-func (n *Node) applyPrepared(inst *instance, proof []*msg.Prepare) {
+// applyPrepared moves the instance to prepared and votes commit. Exactly one of
+// proof and sig is the evidence, depending on whether threshold signatures are
+// on; whichever it is has to be kept, because it is what the P set of every
+// later VIEW-CHANGE carries.
+func (n *Node) applyPrepared(inst *instance, proof []*msg.Prepare, sig []byte) {
 	if n.byz.Crash {
 		n.event("crash attack: did not become prepared for seq=%d", inst.seq)
 		return
 	}
 	inst.proof = proof
+	inst.proofSig = sig
 	if inst.status < StatusP {
 		inst.status = StatusP
 	}
@@ -943,12 +976,17 @@ func (n *Node) applyPrepared(inst *instance, proof []*msg.Prepare) {
 		inst.preparedDigest = inst.digest
 		inst.preparedPrePrep = inst.prePrep
 		inst.preparedProof = proof
+		inst.preparedSig = sig
 	}
 	if inst.sentCommit {
 		return
 	}
 	cm := &msg.Commit{Epoch: n.setEpoch, View: inst.view, Seq: inst.seq, Digest: inst.digest, From: n.id}
-	cm.Sig = n.sign(cm)
+	if n.threshold {
+		cm.QShare = n.commitShare(inst.view, inst.seq, inst.digest)
+	} else {
+		cm.Sig = n.sign(cm)
+	}
 	inst.sentCommit = true
 	n.send(msg.LeaderOf(inst.view), &msg.Envelope{Kind: msg.KindCommit, From: n.id, Commit: cm})
 	// The collector counts its own commit locally.
@@ -973,7 +1011,7 @@ func (n *Node) handlePrepareCert(cert *msg.PrepareCert) {
 	if n.viewChanging || cert.View != n.view {
 		return
 	}
-	if !n.validPrepareProof(cert.View, cert.Seq, cert.Digest, cert.Prepares) {
+	if !n.validPrepareProof(cert.View, cert.Seq, cert.Digest, cert.Prepares, cert.ThreshSig) {
 		return
 	}
 	inst, ok := n.log[cert.Seq]
@@ -993,11 +1031,23 @@ func (n *Node) handlePrepareCert(cert *msg.PrepareCert) {
 		n.event("adopted PRE-PREPARE seq=%d from certificate", cert.Seq)
 		n.sendPrepare(inst)
 	}
-	n.applyPrepared(inst, cert.Prepares)
+	n.applyPrepared(inst, cert.Prepares, cert.ThreshSig)
 }
 
-// validPrepareProof checks that the prepares form a genuine quorum.
-func (n *Node) validPrepareProof(view, seq int, digest string, prepares []*msg.Prepare) bool {
+// validPrepareProof checks the evidence that a quorum prepared: either one
+// combined threshold signature over the prepare statement, or the 2f+1
+// individual votes. A replica accepts whichever it is sent, so a set can be run
+// either way and a certificate built under one rule is still readable under the
+// other.
+func (n *Node) validPrepareProof(view, seq int, digest string, prepares []*msg.Prepare, sig []byte) bool {
+	if sig != nil {
+		if !n.verifyPreparedSig(view, seq, digest, sig) {
+			n.stats.InvalidSigs++
+			n.event("rejected certificate seq=%d: the threshold signature does not verify", seq)
+			return false
+		}
+		return true
+	}
 	if len(prepares) < msg.Quorum {
 		n.stats.Rejected++
 		n.event("rejected certificate seq=%d: only %d prepares", seq, len(prepares))
@@ -1034,8 +1084,7 @@ func (n *Node) handleCommit(cm *msg.Commit) {
 	if cm == nil {
 		return
 	}
-	if !keys.Verify(cm, cm.Sig) {
-		n.badSig("COMMIT")
+	if !n.validCommitVote(cm) {
 		return
 	}
 	if n.viewChanging || cm.View != n.view || !n.isLeader() {
@@ -1070,15 +1119,28 @@ func (n *Node) checkCommitCert(inst *instance) {
 		}
 	}
 	cert := &msg.CommitCert{
-		Epoch:   n.setEpoch,
-		View:    inst.view,
-		Seq:     inst.seq,
-		Digest:  inst.digest,
-		Commits: commits,
-		From:    n.id,
+		Epoch:  n.setEpoch,
+		View:   inst.view,
+		Seq:    inst.seq,
+		Digest: inst.digest,
+		From:   n.id,
+	}
+	if n.threshold {
+		all := make([]*msg.Commit, 0, len(inst.commits))
+		for _, id := range ids {
+			all = append(all, inst.commits[id])
+		}
+		cert.ThreshSig = n.combineCommitted(inst.view, inst.seq, inst.digest, all)
+		if cert.ThreshSig == nil {
+			return
+		}
+		n.stats.ThreshCerts++
+	} else {
+		cert.Commits = commits
 	}
 	cert.Sig = n.sign(cert)
 	inst.ccertSent = true
+	n.measureCert(cert)
 	n.broadcast(&msg.Envelope{Kind: msg.KindCommitCert, From: n.id, CommitCert: cert})
 	n.applyCommitted(inst)
 }
@@ -1096,6 +1158,20 @@ func (n *Node) handleCommitCert(cert *msg.CommitCert) {
 		return
 	}
 	if n.viewChanging || cert.View != n.view {
+		return
+	}
+	if cert.ThreshSig != nil {
+		if !n.verifyCommittedSig(cert.View, cert.Seq, cert.Digest, cert.ThreshSig) {
+			n.stats.InvalidSigs++
+			n.event("rejected COMMIT-CERT seq=%d: the threshold signature does not verify", cert.Seq)
+			return
+		}
+		inst, ok := n.log[cert.Seq]
+		if !ok || inst.view != cert.View || inst.digest != cert.Digest {
+			n.stats.Rejected++
+			return
+		}
+		n.applyCommitted(inst)
 		return
 	}
 	if len(cert.Commits) < msg.Quorum {
@@ -1275,15 +1351,19 @@ func (n *Node) preparedSetLocked(minS int) []*msg.Prepared {
 		inst := n.log[s]
 		// The entry comes from what was prepared, not from the live status:
 		// see the comment on instance.preparedView.
-		if len(inst.preparedProof) < msg.Quorum || inst.preparedPrePrep == nil {
+		if inst.preparedPrePrep == nil {
+			continue
+		}
+		if len(inst.preparedProof) < msg.Quorum && inst.preparedSig == nil {
 			continue
 		}
 		out = append(out, &msg.Prepared{
-			Seq:      inst.seq,
-			View:     inst.preparedView,
-			Digest:   inst.preparedDigest,
-			PrePrep:  inst.preparedPrePrep,
-			Prepares: inst.preparedProof,
+			Seq:       inst.seq,
+			View:      inst.preparedView,
+			Digest:    inst.preparedDigest,
+			PrePrep:   inst.preparedPrePrep,
+			Prepares:  inst.preparedProof,
+			ThreshSig: inst.preparedSig,
 		})
 	}
 	return out
@@ -1362,7 +1442,7 @@ func (n *Node) validViewChange(vc *msg.ViewChange) bool {
 		if !n.validPrePrepare(p.PrePrep) {
 			return false
 		}
-		if !n.validPrepareProof(p.View, p.Seq, p.Digest, p.Prepares) {
+		if !n.validPrepareProof(p.View, p.Seq, p.Digest, p.Prepares, p.ThreshSig) {
 			return false
 		}
 	}

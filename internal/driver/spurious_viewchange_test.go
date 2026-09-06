@@ -189,10 +189,19 @@ func TestTheProgressRuleBeatsAFixedBudget(t *testing.T) {
 	// fixed budget -- the attempt floor times the client timer -- is shorter
 	// than the squeezed cluster takes to work through the fifty transfers.
 	// That inequality is the failure: the budget runs out while the replicas
-	// are still executing. The stall window is four client timers, and the
-	// squeeze never goes mute for that long, so the progress rule keeps
-	// waiting exactly where the fixed one stops.
-	timers := func(c *Config) { c.ClientTimeout = c.ReplicaTimeout / 2 }
+	// are still executing.
+	//
+	// The stall window is then pinned to the *replica* timer rather than left
+	// at its default of four client timers, which the line above would have
+	// halved along with everything else. The squeeze is mute for 1.2 replica
+	// timeouts at a stretch, so a window of eight of them cannot elapse in
+	// silence however slow the build is -- and that has to be true by
+	// construction, not by luck, or the test measures the wrong thing under the
+	// race detector.
+	timers := func(c *Config) {
+		c.ClientTimeout = c.ReplicaTimeout / 2
+		c.ClientStallWindow = 8 * c.ReplicaTimeout
+	}
 
 	fixed := runStalledSet10With(t, msg.NodeIDs(), sq, func(c *Config) {
 		timers(c)

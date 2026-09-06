@@ -38,6 +38,12 @@ var (
 		// detector all seven prepares take an order of magnitude longer to
 		// arrive, and an unscaled wait would make every instance fall back.
 		c.FastPathWait = timeScale * 100 * time.Millisecond
+		// The test suite runs on ed25519 votes. Threshold signatures are the
+		// shipped default and are exercised by the tests in
+		// threshold_test.go, but three modular exponentiations per vote across
+		// every set of every run would multiply the suite's cost by an order of
+		// magnitude for no extra coverage.
+		c.ThresholdSignatures = false
 		c.SetDeadline = timeScale * 60 * time.Second
 		return c
 	}

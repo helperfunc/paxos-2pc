@@ -6,7 +6,7 @@ banking application with seven replicas (`n1`..`n7`, so `f = 2`) and ten
 clients (`A`..`J`, each starting with 10 units).
 
 Only the Go standard library is used (`crypto/ed25519`, `crypto/sha256`,
-`net/rpc`, `encoding/gob`, `encoding/csv`).
+`crypto/rsa`, `math/big`, `net/rpc`, `encoding/gob`, `encoding/csv`).
 
 ---
 
@@ -76,6 +76,7 @@ seven replicas.
 | `--checkpoint-period` | `100` | executed requests between two checkpoints (§10.1); 0 or less turns checkpointing off |
 | `--fast-path-wait` | `100ms` | how long the collector waits for all `3f+1` prepares before falling back (§10.2) |
 | `--no-fast-path` | off | always run the commit phase |
+| `--threshold-signatures` | `true` | Shoup threshold signatures on the votes and certificates (§10.3); `=false` uses `2f+1` ed25519 votes |
 | `--stagger` | `10ms` | delay between successive request submissions |
 
 ### Starting a replica by hand
@@ -155,6 +156,7 @@ Single module `pbftbank`, single binary built from `cmd/bank` and installed as
 | `internal/transport` | the `Transport` interface plus two implementations: `RPCTransport` (net/rpc + gob over TCP) and `MemTransport` (in-process, used by the tests) |
 | `internal/node` | the replica state machine: normal case, view change, execution, Byzantine behaviours, the four print functions |
 | `internal/client` | the ten closed-loop clients, their timers and their reply-matching logic |
+| `internal/tsig` | Shoup's threshold RSA scheme: dealing, signing shares, Chaum-Pedersen proofs, combining |
 | `internal/testcase` | the CSV parser, including the attack grammar |
 | `internal/driver` | starts the cluster, flushes and configures it per set, dispatches the transactions, and renders the print functions |
 
@@ -206,9 +208,9 @@ the test set the message belongs to; see §9.1 for what that buys.
 | --- | --- |
 | `REQUEST` | `"REQUEST"`, epoch, client, type, sender, receiver, amount, timestamp |
 | `PRE-PREPARE` | `"PRE-PREPARE"`, epoch, view, seq, digest, from |
-| `PREPARE` | `"PREPARE"`, epoch, view, seq, digest, from |
+| `PREPARE` | `"PREPARE"`, epoch, view, seq, digest, from — replaced by two threshold shares over `PREPARED(epoch, view, seq, digest)` when §10.3 is on |
 | `PREPARE-CERT` | `"PREPARE-CERT"`, epoch, view, seq, digest, from, number of prepares |
-| `COMMIT` | `"COMMIT"`, epoch, view, seq, digest, from |
+| `COMMIT` | `"COMMIT"`, epoch, view, seq, digest, from — replaced by a threshold share over `COMMITTED(epoch, view, seq, digest)` when §10.3 is on |
 | `COMMIT-CERT` | `"COMMIT-CERT"`, epoch, view, seq, digest, from, number of commits |
 | `FULL-PREPARE-CERT` | `"FULL-PREPARE-CERT"`, epoch, view, seq, digest, from, number of prepares (§10.2) |
 | `CHECKPOINT` | `"CHECKPOINT"`, epoch, seq, state digest, from (§10.1) |
@@ -220,7 +222,9 @@ the test set the message belongs to; see §9.1 for what that buys.
 
 A certificate's own signature covers only its header; the messages it carries
 are verified individually, so a forged member of a certificate is caught even
-though the collector signed the envelope.
+though the collector signed the envelope. With threshold signatures (§10.3) the
+carried messages are replaced by one combined signature and it is that which is
+verified, against the group public key.
 
 The request **digest** is `SHA-256` of the request's signed body, so it is the
 request's identity independent of who relays it.
@@ -847,6 +851,122 @@ leaves ample room, and no set gains a view change from it.
 reports the per-replica counters `full-certificates-issued`, `committed-fast`,
 `committed-slow` and `fallbacks`.
 
+### 10.3 Threshold signatures
+
+Shoup's practical threshold RSA scheme (Eurocrypt 2000), implemented over
+`math/big` in `internal/tsig`, and **on by default**. With it, a `PREPARE` no
+longer carries the replica's ed25519 signature: it carries *shares* of a
+threshold signature over the statement the vote makes — "I am prepared for
+`(seq, digest)` in `(epoch, view)`". The collector combines `2f+1` of them into
+**one ordinary RSA signature** and puts that in the certificate instead of the
+`2f+1` individual votes. The ed25519 key is untouched and still signs everything
+else: requests, pre-prepares, the certificates' own envelopes, replies,
+view-changes, new-views, checkpoints and state transfers.
+
+**The scheme.** The dealer picks `N = pq` from two *safe* primes `p = 2p'+1`,
+`q = 2q'+1`, so the subgroup of squares mod `N` is cyclic of order `m = p'q'`;
+it shares `d = e⁻¹ mod m` with a degree `t-1` polynomial, `s_i = f(i)`. Party `i`
+signs `x` as `x_i = x^{2Δs_i}` with `Δ = n!`, and publishes verification keys
+`v`, `v_i = v^{Δs_i}`. Combining is Lagrange interpolation in the exponent,
+integral thanks to `Δ`:
+
+```
+λ_i = Δ · Π_{j∈S, j≠i} (0-j)/(i-j)          is an integer
+w   = Π_{i∈S} x_i^{2λ_i} = x^{4Δ²d},  so   w^e = x^{4Δ²} = x^{e'}
+a·e' + b·e = 1   (e is prime and > n)  ⟹   y = w^a x^b  satisfies  y^e = x
+```
+
+`y` is an ordinary RSA signature: anybody with `(N, e)` verifies it in one
+exponentiation. The message hash is squared before signing so that it lies in
+the group of squares, which is what the derivation above needs.
+
+**Correctness proofs.** Each share carries a non-interactive Chaum-Pedersen
+proof that `log_{x⁴}(x_i²) = log_v(v_i)` — that it was made with the exponent the
+verification key commits to. That is what lets a *single bad share* be
+identified and dropped rather than merely condemning the whole certificate, and
+it is exactly what the `sign` attacker produces. The collector does not pay for
+it on the happy path: verifying one proof costs a full-width exponentiation
+(10.0 ms measured) while verifying the *combined* signature costs one with the
+small public exponent (0.049 ms), so it combines optimistically, checks the
+result against the public key, and only then falls back to the proofs, drops
+what fails them and retries.
+
+**Two keys, and why.** The fast path (§10.2) needs to prove that **all** `3f+1`
+replicas prepared, and a combined `2f+1` signature proves five signers and no
+more — a faulty collector could present one as a full certificate and the
+replicas would skip the commit phase on the strength of a plain quorum. So the
+dealer deals a **second, `n`-of-`n` key**, and a `FULL-PREPARE-CERTIFICATE`
+carries a signature under that one: it cannot be produced at all without a share
+from every replica, which is precisely the statement the fast path has to make.
+A `PREPARE` therefore carries two shares, one per key, and a `COMMIT` carries
+the quorum share alone. (The specification offered the alternative of keeping
+one key and treating the extra shares' validity as the fast-path condition; that
+was rejected because the *certificate* then no longer carries the proof, only
+the collector's word for it.)
+
+**Certificate size**, mean gob-encoded bytes of the certificates `n1` issued in
+set 1:
+
+| certificate | ed25519 votes | threshold signature |
+| --- | --- | --- |
+| `PREPARE-CERT` / `COMMIT-CERT` (`2f+1`) | 1380 | **923** |
+| `FULL-PREPARE-CERT` (`3f+1`) | 1898 | **1155** |
+
+The signature part is constant — 256 bytes — however large the quorum; what
+remains is the header and the embedded pre-prepare, which carries the client's
+request and does not shrink. So the saving is 33% and 39% here and would grow
+with `n`, which is the specification's point.
+
+**Cost.** Measured on this machine, per operation on the 2048-bit modulus:
+
+| operation | time |
+| --- | --- |
+| produce one share (including its proof) | 11.7 ms |
+| verify one share's proof | 10.0 ms |
+| combine `2f+1` shares | 0.49 ms |
+| verify a combined signature | 0.049 ms |
+
+Producing shares dominates, and it is paid by every replica on every vote —
+three exponentiations, two of them for the proof. Set 10, fifty transfers, real
+binary, three runs each:
+
+| | throughput | average latency | set elapsed |
+| --- | --- | --- | --- |
+| `--threshold-signatures=false` | 81, 81, 81 replies/s | 106 ms | 0.62 s |
+| threshold signatures (default) | 8.8, 9.0, 8.7 replies/s | 1.08 s | 5.5 s |
+
+That is an order of magnitude, and it is the honest headline: **the certificate
+gets smaller and the protocol gets slower**, because RSA share generation is
+expensive and ed25519 is not. The whole `testcases.csv` run goes from 41 s to
+46 s and `demo.csv` from 7 s to 11 s.
+
+It is nevertheless on by default, because it is the protocol the specification
+asks for and because **nothing else changes**: every balance in both test files,
+every completed view change and every reply count is identical with it on and
+off. Only the durations move. `--threshold-signatures=false` restores ed25519
+votes, and a replica accepts whichever form it is sent, so the two are
+interoperable per certificate.
+
+The tests keep to ed25519 votes (`testTune` sets it off) because three
+exponentiations per vote across every set of every run would multiply the
+suite's cost by an order of magnitude for no extra coverage;
+`internal/driver/threshold_test.go` is where whole sets are run with it on.
+
+**Security caveat.** The dealer is *trusted*, as Shoup's scheme assumes: it knows
+`d` and hands out the shares. Worse, for this simulation the dealer is
+deterministic and **its two safe primes are compiled into the binary**
+(`internal/tsig/primes.go`), so that the driver and the seven replica processes
+derive identical keys without a key-distribution round and without spending
+minutes each on a safe-prime search — searching for these two took 13 s and
+2 m 25 s. That is the same shortcut `internal/keys` takes for the ed25519
+identities and it has the same consequence, stated plainly: **the factorisation
+of this modulus is in the source tree, so the private exponent is public and the
+scheme as deployed here provides no secrecy at all.** A real deployment would
+run distributed key generation, or use a dealer that is destroyed afterwards,
+and would never ship `p` and `q`. `crypto/rsa` is used for the key type and the
+public-key verification, but not for generation: it does not produce safe
+primes, which the scheme requires.
+
 ---
 
 ## 11. Known limitations
@@ -865,8 +985,12 @@ reports the per-replica counters `full-certificates-issued`, `committed-fast`,
   never received, because a checkpoint moves the state and cannot invent a log
   the replica never saw. It also sends no replies for those requests, which is
   harmless — the replicas that executed them normally already did.
-* **No threshold signatures.** Certificates carry `2f+1` individual signatures,
-  so a certificate is `O(n)` bytes rather than constant.
+* **Threshold signatures cost an order of magnitude in throughput.** They are
+  implemented and on by default (§10.3), and the certificate really does become
+  constant-size — but producing a 2048-bit share with its correctness proof
+  takes about 12 ms, and every replica pays it on every vote. Set 10 drops from
+  81 to 9 replies per second. `--threshold-signatures=false` is the way back,
+  and nothing but the timings differs between the two.
 * **A replica that misses a `FULL-PREPARE-CERTIFICATE` stalls until the view
   change.** On the fast path the certificate is the only message that carries
   the instance past `PP`, so a replica that loses it has no second chance the
@@ -1053,12 +1177,17 @@ that reports "no reply" there is reporting the truth. The rule promises not to
 abandon a cluster that is still answering — which is what the deterministic A/B
 above measures — and it cannot promise to rescue one that has stopped.
 
-Measured on this machine with nothing else running, process deployment: set 10
-runs 50 transfers in 126 ms — **397 replies/s at ~6 ms average latency**. Under
-the timing attack (set 4) the average latency is around 400 ms, which is the
-expected `3 × ta` plus processing. The whole `testcases.csv` run takes about
-41 s, 27 s of which is set 7 waiting out the retry rule. `demo.csv` takes about
+Measured on this machine with nothing else running, process deployment and the
+shipped defaults — which include threshold signatures, and they dominate the
+numbers (§10.3). Set 10 runs its 50 transfers in **5.4 s, 9 replies/s at 1.08 s
+average latency**; with `--threshold-signatures=false` the same set takes
+**0.62 s, 81 replies/s at 106 ms**, and with the fast path also off, 0.17 s. The
+whole `testcases.csv` run takes about 46 s, 24 s of which is set 7 waiting out
+the retry rule; `demo.csv` takes about 11 s. On ed25519 votes those are 41 s and
 7 s.
+
+Per-set elapsed on the shipped defaults: 0.47, 0.39, 0.37, 0.96, 1.90, 2.17,
+24.08, 1.64, 4.07, 5.39 s.
 
 ---
 

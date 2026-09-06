@@ -24,6 +24,15 @@ func (n *Node) logLinesLocked() []string {
 			n.fastWait, n.stats.FastPathCerts, n.stats.FastPathCommits,
 			n.stats.SlowPathCommits, n.stats.FastPathFallback))
 	}
+	if n.stats.CertCount > 0 {
+		scheme := "ed25519 votes"
+		if n.threshold {
+			scheme = "threshold signature"
+		}
+		out = append(out, fmt.Sprintf(
+			"certificates-issued=%d authentication=%q mean-encoded-size=%d bytes bad-shares-dropped=%d",
+			n.stats.CertCount, scheme, n.stats.CertBytesSum/n.stats.CertCount, n.stats.BadShares))
+	}
 	if n.chk != nil && n.chk.period > 0 {
 		out = append(out, fmt.Sprintf(
 			"checkpoint-period=%d checkpoints-sent=%d stable-checkpoint=%d state-transfers-in=%d state-responses-served=%d",

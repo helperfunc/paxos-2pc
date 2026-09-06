@@ -45,6 +45,9 @@ type Config struct {
 	// before falling back to the commit phase. Zero turns the optimistic fast
 	// path off, which is what --no-fast-path does.
 	FastPathWait time.Duration
+	// ThresholdSignatures makes the vote messages carry Shoup threshold
+	// signature shares and the certificates one combined signature.
+	ThresholdSignatures bool
 	// The stall hook: each replica in StallNodes alternates between holding
 	// everything it sends for StallFor and sending freely for StallRunFor,
 	// starting once it has sent StallAfter messages in the set and lasting
@@ -71,7 +74,13 @@ func DefaultConfig() Config {
 		MaxAttempts:       client.DefaultMaxAttempts,
 		CheckpointPeriod:  node.DefaultCheckpointPeriod,
 		FastPathWait:      node.DefaultFastPathWait,
-		SetDeadline:       90 * time.Second,
+		// On by default. It is the more faithful protocol -- a certificate is
+		// one signature, not a quorum of them -- and it costs an order of
+		// magnitude in throughput, because a 2048-bit share with its
+		// correctness proof takes about 12 ms to produce. The README measures
+		// both; --threshold-signatures=false is the way back.
+		ThresholdSignatures: true,
+		SetDeadline:         90 * time.Second,
 	}
 }
 
@@ -128,14 +137,15 @@ func (d *Driver) Flush(s testcase.Set) error {
 	d.epoch++
 	for _, id := range msg.NodeIDs() {
 		cfg := msg.SetConfig{
-			SetNumber:        s.Number,
-			Epoch:            d.epoch,
-			Alive:            s.IsLive(id),
-			ReplicaTimeoutMs: int(d.cfg.ReplicaTimeout / time.Millisecond),
-			DelayMs:          int(d.cfg.Delay / time.Millisecond),
-			CheckpointPeriod: d.cfg.CheckpointPeriod,
-			FastPathWaitMs:   int(d.cfg.FastPathWait / time.Millisecond),
-			Verbose:          d.cfg.Verbose,
+			SetNumber:           s.Number,
+			Epoch:               d.epoch,
+			Alive:               s.IsLive(id),
+			ReplicaTimeoutMs:    int(d.cfg.ReplicaTimeout / time.Millisecond),
+			DelayMs:             int(d.cfg.Delay / time.Millisecond),
+			CheckpointPeriod:    d.cfg.CheckpointPeriod,
+			FastPathWaitMs:      int(d.cfg.FastPathWait / time.Millisecond),
+			ThresholdSignatures: d.cfg.ThresholdSignatures,
+			Verbose:             d.cfg.Verbose,
 		}
 		if s.IsByzantine(id) {
 			cfg.Attacks = s.Attacks
