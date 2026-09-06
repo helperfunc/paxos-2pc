@@ -23,12 +23,15 @@
 //     against a baseline that got it wrong. "the PrintLog header reports the
 //     set's liveness" checks the corrected field directly.
 //
-//  3. The order in which concurrent events were recorded, and which peers'
-//     VIEW-CHANGE messages a replica had logged when the set ended. Events are
+//  3. The order in which concurrent events were recorded, which peers'
+//     VIEW-CHANGE messages a replica had logged when the set ended, and which
+//     of them a new leader put in the V set of its NEW-VIEW. Events are
 //     recorded from several loops and a replica stops recording incoming
 //     view-changes once it has entered the new view, so both are races. The
-//     events block is compared as a sorted multiset, with the sender of a
-//     VIEW-CHANGE and the trigger that started one folded together.
+//     events block is compared as a sorted multiset, with the trigger that
+//     started a view change folded together and the record of receiving a peer's
+//     VIEW-CHANGE dropped, because a replica that installed the new view first
+//     has none of them.
 //
 //  4. The consensus order of a set in which some client submits more than one
 //     request in the same segment. The driver staggers each client's first
@@ -140,14 +143,13 @@ struct Res {
   std::regex alive{R"(alive=(?:true|false))"};
   std::regex no_reply{R"(NO REPLY after \d+ attempt\(s\)(?: \(.*\))?$)"};
 
-  std::regex vc_from{R"(^(    received VIEW-CHANGE for view \d+ from )n\d+$)"};
+  std::regex vc_received{R"(^    received VIEW-CHANGE for view \d+ from n\d+$)"};
   std::regex vc_timer{R"(^    timer expired with \d+ pending request\(s\); moving towards view (\d+)$)"};
   std::regex vc_join{R"(^    f\+1 view-change messages seen for view (\d+); joining$)"};
   std::regex round_line{
       R"(^  n\d+: (view-change round for view \d+: leader=n\d+) view-change messages from \[[^\]]*\] (new-view installed=\w+)$)"};
   std::regex round_leader{R"(for view \d+: leader=n\d+)"};
   std::regex v_header{R"(^  V \(\d+ view-change messages\):$)"};
-  std::regex vc_dump_from{R"(^(    VIEW-CHANGE )from=n\d+( ))"};
 
   std::regex seq_row{R"(^  seq=\d+ +)"};
   std::regex seq_in_event{R"(seq=\d+ )"};
@@ -239,10 +241,16 @@ bool is_view_change_event(const std::string& line) {
 // is dropped altogether.
 std::string canonical_event(const std::string& line, bool loose, bool rounds) {
   if (rounds && is_view_change_event(line)) return "";
-  std::string l = std::regex_replace(line, res().vc_from, "$1<peer>");
+  // Which of its peers' VIEW-CHANGE messages a replica had logged is a race,
+  // and so is whether it logged any at all: a replica stops recording them the
+  // moment it enters the new view, so one that received the NEW-VIEW first has
+  // none. The event is therefore dropped rather than folded. Nothing is lost:
+  // the round itself is compared in PrintView, and every replica's
+  // view-changes-sent counter is compared literally.
+  if (std::regex_search(line, res().vc_received)) return "";
   // Whether a replica moved because its own timer expired or because f+1 peers
   // were already moving is a race between the two.
-  l = std::regex_replace(l, res().vc_timer, "    moving towards view $1");
+  std::string l = std::regex_replace(line, res().vc_timer, "    moving towards view $1");
   l = std::regex_replace(l, res().vc_join, "    moving towards view $1");
   if (loose) {
     l = std::regex_replace(l, res().seq_in_event, "seq=<n> ");
@@ -278,8 +286,7 @@ std::string normalise_line(const std::string& line, bool loose, bool rounds) {
 // set of peers or triggers into.
 bool repeatable(const std::string& e) {
   const std::string t = trim(e);
-  return starts_with(t, "received VIEW-CHANGE for view") || starts_with(t, "moving towards view") ||
-         starts_with(t, "view-change round for view") || starts_with(t, "VIEW-CHANGE from=<peer>");
+  return starts_with(t, "moving towards view") || starts_with(t, "view-change round for view");
 }
 
 // dedupe_sorted sorts a block and drops the repetitions the normalisation
@@ -315,21 +322,27 @@ std::vector<std::string> normalise_report(const std::string& report, const Optio
       continue;
     }
     // The V set of a NEW-VIEW carries whichever 2f+1 view-change messages the
-    // leader gathered first.
+    // leader gathered first, and each of them carries whatever its sender had
+    // prepared when its own timer fired -- which may be all of it, some of it or
+    // none of it. Both are races, so the block is compared as the sorted set of
+    // distinct prepared certificates the V set contains, with the senders and
+    // the grouping dropped. That union is what O is built from, and O is
+    // compared literally straight afterwards; how many replicas each certificate
+    // arrived from is not a property of the protocol.
     if (std::regex_search(l, res().v_header)) {
       out.push_back(l);
       ++i;
-      std::vector<std::string> entries;
+      std::vector<std::string> certs;
       while (i < lines.size() && starts_with(lines[i], "    VIEW-CHANGE from=")) {
-        std::string e = std::regex_replace(lines[i], res().vc_dump_from, "$1from=<peer>$2");
         for (++i; i < lines.size() && starts_with(lines[i], "      prepared "); ++i) {
           std::string p = lines[i];
           if (loose) p = std::regex_replace(p, res().prepared_seq, "$1seq=<n> ");
-          e += "\n" + p;
+          certs.push_back(std::move(p));
         }
-        entries.push_back(std::move(e));
       }
-      for (auto& e : dedupe_sorted(std::move(entries))) out.push_back(std::move(e));
+      std::sort(certs.begin(), certs.end());
+      certs.erase(std::unique(certs.begin(), certs.end()), certs.end());
+      for (auto& e : certs) out.push_back(std::move(e));
       continue;
     }
     // Which replicas reported a round, and whose messages each of them had
@@ -381,6 +394,13 @@ std::vector<std::string> normalise_report(const std::string& report, const Optio
   return out;
 }
 
+// dump writes a normalised report out, so that a failure can be read line by
+// line.
+void dump(const std::string& path, const std::vector<std::string>& lines) {
+  std::ofstream out(path, std::ios::binary);
+  for (const auto& l : lines) out << l << "\n";
+}
+
 // compare_to_baseline normalises both reports and reports the first
 // differences.
 void compare_to_baseline(const Case& bc, const std::string& got) {
@@ -398,6 +418,13 @@ void compare_to_baseline(const Case& bc, const std::string& got) {
     }
   }
   if (bad > 10) FAIL_CHECK(bc.name, ": and ", bad - 10, " more differing line(s)");
+  // A difference here is worth reading line by line, and the normalised form
+  // is not something a reader can reconstruct by hand, so it is written out.
+  if (bad > 0 || a.size() != b.size()) {
+    dump(project_dir() + "/build/baseline-" + bc.name + ".want.txt", a);
+    dump(project_dir() + "/build/baseline-" + bc.name + ".got.txt", b);
+    MESSAGE("the normalised reports are in build/baseline-", bc.name, ".{want,got}.txt");
+  }
 }
 
 // run_in_process runs one CSV file through the in-process driver on the shipped
@@ -445,8 +472,11 @@ TEST_CASE("the binary's report matches the baseline") {
   for (const auto& bc : cases()) {
     CAPTURE(bc.name);
     const std::string out_path = project_dir() + "/build/baseline-" + bc.name + ".out";
-    const std::string cmd = std::string("\"") + PBFT_BINARY + "\" run --tests \"" + bc.csv + "\" --auto > \"" +
-                            out_path + "\" 2>&1";
+    // cmd.exe strips the first and last quote of a command that begins with
+    // one, so the whole line is wrapped in an extra pair; without it a command
+    // with several quoted paths is mis-parsed.
+    const std::string cmd = std::string("\"\"") + PBFT_BINARY + "\" run --tests \"" + bc.csv +
+                            "\" --auto > \"" + out_path + "\" 2>&1\"";
     const int rc = std::system(cmd.c_str());
     REQUIRE_MESSAGE(rc == 0, "running the binary on ", bc.csv, " exited ", rc);
     compare_to_baseline(bc, read_file(out_path));
