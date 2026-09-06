@@ -18,6 +18,7 @@ const helpText = `commands:
   printdb                    balances of every item modified in this set, all nodes
   printview                  all NEW-VIEW messages exchanged in this set
   performance                throughput and latency of the last run
+  printall                   reprint the last set exactly as --auto reports it
   printreshard [n]           reshard using the last n transactions (default: all)
   bench [--n N] [--read P] [--cross P] [--skew S] [--window W] [--seed X]
         [--consistency linearizable|sequential|eventual]
@@ -29,23 +30,15 @@ const helpText = `commands:
 `
 
 // Interactive runs the driver's prompt loop.  In auto mode it runs every
-// selected set without prompting and prints PrintDB, PrintView and Performance
-// after each one.
+// selected set without prompting and reports each one in full: the results,
+// PrintDB, PrintView, Performance and the invariant check.  At the prompt a set
+// reports its results only, and printall asks for the rest.
 func (d *Driver) Interactive(sets []testcase.Set, auto bool, in io.Reader) error {
 	if auto {
+		d.sec = secAuto
 		for _, s := range sets {
 			if _, err := d.RunSet(s); err != nil {
 				return err
-			}
-			d.printf("\n")
-			d.PrintDB()
-			d.printf("\n")
-			d.PrintView()
-			d.printf("\n")
-			d.Performance()
-			d.printf("\n")
-			if d.Verify() {
-				d.printf("  invariant: total balance preserved\n")
 			}
 		}
 		return nil
@@ -99,6 +92,8 @@ func (d *Driver) Interactive(sets []testcase.Set, auto bool, in io.Reader) error
 			d.PrintView()
 		case "performance", "perf":
 			d.Performance()
+		case "printall", "all":
+			d.PrintAll()
 		case "printreshard", "reshard":
 			last := 0
 			if len(fields) > 1 {

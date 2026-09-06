@@ -41,8 +41,14 @@ type Driver struct {
 	vb    bool
 	lvl   string // default consistency level for rows that name none
 	cfg   msg.Config
-	epoch int64 // incremented by every flush and handed to all endpoints
-	last  *SetResult
+	epoch int64   // incremented by every flush and handed to all endpoints
+	sec   section // the sections a finished set reports
+
+	// last is whatever ran last, a benchmark included, and is what
+	// Performance reports; lastSet is the last completed test set, which the
+	// prompt's printall reprints.
+	last    *SetResult
+	lastSet *SetResult
 }
 
 // SetResult records what happened while a test set ran.
@@ -52,6 +58,13 @@ type SetResult struct {
 	Events  []string // one report line per F/R command, in CSV order
 	Wall    time.Duration
 	Stats   client.Stats
+
+	// Live is the set of nodes the set ran with and Note the "locks still
+	// held" line the settling wait produced, empty when every lock was
+	// released.  Both are part of the set's report, so that it can be
+	// reprinted afterwards exactly as it was printed.
+	Live map[string]bool
+	Note string
 
 	// Final holds, per transaction id, the outcome the leader ended up
 	// recording for an eventual-consistency write the client only saw
@@ -69,7 +82,8 @@ func New(o Options) *Driver {
 		w = 1
 	}
 	return &Driver{cl: o.Client, out: o.Out, win: w, vb: o.Verbose,
-		lvl: msg.NormLevel(o.Consistency), cfg: o.Client.Config()}
+		lvl: msg.NormLevel(o.Consistency), cfg: o.Client.Config(),
+		sec: secResults}
 }
 
 // levelOf reports the consistency level a command runs at: the one the CSV row
@@ -140,10 +154,8 @@ func (d *Driver) RunSet(s testcase.Set) (*SetResult, error) {
 	if err := d.Flush(live); err != nil {
 		return nil, err
 	}
-	d.printf("\n=== set %d ===\n", s.Number)
-	d.printf("live nodes: %s\n", strings.Join(sortedLive(live), ", "))
 
-	res := &SetResult{Set: s}
+	res := &SetResult{Set: s, Live: live}
 	start := time.Now()
 	for _, seg := range s.Segments() {
 		out := d.runSegment(seg.Txns)
@@ -154,10 +166,10 @@ func (d *Driver) RunSet(s testcase.Set) (*SetResult, error) {
 	}
 	res.Wall = time.Since(start)
 	res.Stats = d.cl.Snapshot(res.Wall)
-	d.settle(4 * time.Second)
+	res.Note = d.settle(4 * time.Second)
 	res.Final = d.finalOutcomes(res.Results)
-	d.last = res
-	d.reportSet(res)
+	d.last, d.lastSet = res, res
+	d.report(res, d.sec)
 	return res, nil
 }
 
@@ -202,7 +214,12 @@ func (d *Driver) finalOutcomes(res []client.Result) map[string]string {
 // the coordinator has debited the sender but has not yet run its abort round.
 // It also verifies the "no lock is left held" property: every lock is released
 // when the transaction that took it commits or aborts.
-func (d *Driver) settle(timeout time.Duration) {
+//
+// It returns the note the report prints when the wait times out with locks
+// outstanding, and the empty string when every lock was released.  The note
+// belongs to the set's report rather than to the wait, so that the report can
+// be printed again later with the line in its place.
+func (d *Driver) settle(timeout time.Duration) string {
 	deadline := time.Now().Add(timeout)
 	for {
 		reps := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
@@ -213,7 +230,7 @@ func (d *Driver) settle(timeout time.Duration) {
 			held += len(r.Items)
 		}
 		if held == 0 {
-			return
+			return ""
 		}
 		if time.Now().After(deadline) {
 			var stuck []string
@@ -223,8 +240,8 @@ func (d *Driver) settle(timeout time.Duration) {
 				}
 			}
 			sort.Strings(stuck)
-			d.printf("  note: locks still held after the set: %s\n", strings.Join(stuck, " "))
-			return
+			return fmt.Sprintf("  note: locks still held after the set: %s\n",
+				strings.Join(stuck, " "))
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -286,9 +303,68 @@ func (d *Driver) applyControl(c testcase.Cmd) string {
 	return fmt.Sprintf("  -- %s %s --", verb, c.Node)
 }
 
-// reportSet prints one line per row of the test set, in the order the CSV
-// lists them, so an F or R appears between the transactions it separates.
+// section names one block of the report a finished set gets.
+type section uint
+
+const (
+	secResults   section = 1 << iota // the heading and one line per row
+	secDB                            // PrintDB
+	secView                          // PrintView
+	secPerf                          // Performance
+	secInvariant                     // the invariant check
+)
+
+// secAuto is the whole report: what --auto prints after every set, and what
+// the prompt's printall reprints for the set that ran last.
+const secAuto = secResults | secDB | secView | secPerf | secInvariant
+
+// report prints the report of a finished set, restricted to the sections sec
+// asks for.  Everything that prints a set -- --auto, the prompt's next, the
+// prompt's printall -- goes through here, so the three cannot drift apart:
+// they differ only in which sections they ask for.
+func (d *Driver) report(r *SetResult, sec section) {
+	if sec&secResults != 0 {
+		d.reportSet(r)
+	}
+	if sec&secDB != 0 {
+		d.printf("\n")
+		d.PrintDB()
+	}
+	if sec&secView != 0 {
+		d.printf("\n")
+		d.PrintView()
+	}
+	if sec&secPerf != 0 {
+		d.printf("\n")
+		d.Performance()
+	}
+	if sec&secInvariant != 0 {
+		d.printf("\n")
+		if d.Verify() {
+			d.printf("  invariant: total balance preserved\n")
+		}
+	}
+}
+
+// PrintAll reprints, for the set that ran last, exactly the report --auto
+// prints after a set.  It is the same function --auto calls, asked for every
+// section, so the prompt and the automatic run can never say different things
+// about the same set.
+func (d *Driver) PrintAll() {
+	if d.lastSet == nil {
+		d.printf("no set has completed yet\n")
+		return
+	}
+	d.report(d.lastSet, secAuto)
+}
+
+// reportSet prints the heading of the set, the note the settling wait left, and
+// one line per row of the test set, in the order the CSV lists them, so an F or
+// R appears between the transactions it separates.
 func (d *Driver) reportSet(r *SetResult) {
+	d.printf("\n=== set %d ===\n", r.Set.Number)
+	d.printf("live nodes: %s\n", strings.Join(sortedLive(r.Live), ", "))
+	d.printf("%s", r.Note)
 	idx, ev := 0, 0
 	for _, c := range r.Set.Cmds {
 		if c.Op == testcase.Fail || c.Op == testcase.Recover {
@@ -831,7 +907,7 @@ func (d *Driver) Benchmark(p BenchParams) {
 	// worked their way through consensus, so wait for the locks to go before
 	// asking what became of them.
 	if stats.Accepted > 0 {
-		d.settle(10 * time.Second)
+		d.printf("%s", d.settle(10*time.Second))
 	}
 	d.last.Final = d.finalOutcomes(res)
 

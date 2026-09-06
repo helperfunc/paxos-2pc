@@ -37,6 +37,7 @@ n1: 11, n2: 11, n3: 11
 [next: set 2, 9 commands] > printdb
 [next: set 2, 9 commands] > printview
 [next: set 2, 9 commands] > performance
+[next: set 2, 9 commands] > printall
 [next: set 2, 9 commands] > printreshard
 [next: set 2, 9 commands] > bench --n 9000 --read 20 --cross 30 --skew 0.8
 [next: set 2, 9 commands] > skip
@@ -45,6 +46,27 @@ n1: 11, n2: 11, n3: 11
 
 `help` lists every command. The nodes are child processes and are killed when
 the driver exits (also on Ctrl+C).
+
+| command | what it prints |
+|---|---|
+| `next` / `skip` | run, or pass over, the next set |
+| `printbalance <id>` | the balance of one item on every replica of its cluster |
+| `printdb` | every item modified in this set, on every node, with the shard and system totals |
+| `printview` | every `NEW-VIEW` message exchanged in this set |
+| `performance` | throughput and latency of the last run |
+| `printall` | the set that ran last, reported exactly as `--auto` reports it: the results, PrintDB, PrintView, Performance and the invariant check. Before any set has run it says `no set has completed yet` |
+| `printreshard [n]` | reshard over the last *n* transactions, then move the records |
+| `bench [options]` | the benchmark, on a freshly flushed system |
+| `status` / `verify` | per-node leader/ballot/lock summary; the global balance invariant |
+| `help` / `quit` | the command list; stop and shut the nodes down |
+
+`printall` calls the very function `--auto` calls, so a set stepped through at
+the prompt can be shown exactly as an automatic run would have shown it. Commands
+may also be piped in:
+
+```
+printf 'next\nprintall\nquit\n' | shardbank.exe run --tests tests\demo.csv
+```
 
 ### Useful flags
 
@@ -801,6 +823,11 @@ at every level.
   wall time, committed transactions per second, and mean / median / p99 / max
   latency. An `eventual` set adds a line naming how many writes were answered
   `accepted` and what became of each of them (section 7).
+* **printall** — reprints the report of the set that ran last, exactly as
+  `--auto` prints it: the results of every row, PrintDB, PrintView, Performance
+  and the invariant check. It is a filter over the one report function the
+  driver has, not a second one, so the prompt and an automatic run can never say
+  different things about the same set.
 * **PrintReshard** — runs the resharding function over the recorded transaction
   history, prints the moved records as `(2007, c1, c2)` triplets, then performs
   the movement.
