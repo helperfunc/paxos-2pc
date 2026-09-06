@@ -1,0 +1,1509 @@
+
+#############################################################
+Running set 1 (10 transactions)
+
+=== Set 1 ===
+live=[n1 n2 n3 n4 n5] byzantine=[] attack=[]
+transactions: 10, replied: 10, no reply: 0, elapsed: 140ms
+  (A, B, 1)      A        SUCCESS                      balance(A)=9   view=1 replies=3 attempts=1 consensus (27ms)
+  (C, D, 1)      C        SUCCESS                      balance(C)=9   view=1 replies=3 attempts=1 consensus (20ms)
+  (E, F, 1)      E        SUCCESS                      balance(E)=9   view=1 replies=3 attempts=1 consensus (13ms)
+  (G, H, 1)      G        SUCCESS                      balance(G)=9   view=1 replies=3 attempts=1 consensus (10ms)
+  (I, J, 1)      I        SUCCESS                      balance(I)=9   view=1 replies=3 attempts=1 consensus (5ms)
+  (B)            B        SUCCESS                      balance(B)=11  view=1 replies=5 attempts=1 read-only (5ms)
+  (D)            D        SUCCESS                      balance(D)=11  view=1 replies=5 attempts=1 read-only (2ms)
+  (F)            F        SUCCESS                      balance(F)=11  view=1 replies=5 attempts=1 read-only (2ms)
+  (H)            H        SUCCESS                      balance(H)=11  view=1 replies=5 attempts=1 read-only (2ms)
+  (J)            J        SUCCESS                      balance(J)=11  view=1 replies=5 attempts=1 read-only (3ms)
+throughput: 71.5 replies/s over 140ms, average latency 8.9 ms
+highest view installed on an honest live replica: 1; view changes completed: 0; view-change rounds started: 0
+money conserved on every live replica: true; honest live replicas agree: true (5 comparable replicas, reference n1)
+
+-- PrintDB --
+node   view      A    B    C    D    E    F    G    H    I    J   total
+n1     1         9   11    9   11    9   11    9   11    9   11     100
+n2     1         9   11    9   11    9   11    9   11    9   11     100
+n3     1         9   11    9   11    9   11    9   11    9   11     100
+n4     1         9   11    9   11    9   11    9   11    9   11     100
+n5     1         9   11    9   11    9   11    9   11    9   11     100
+n6     1        10   10   10   10   10   10   10   10   10   10     100
+n7     1        10   10   10   10   10   10   10   10   10   10     100
+
+-- PrintStatus (all sequence numbers) --
+PrintStatus(1): n1=E  n2=E  n3=E  n4=E  n5=E  n6=X  n7=X 
+PrintStatus(2): n1=E  n2=E  n3=E  n4=E  n5=E  n6=X  n7=X 
+PrintStatus(3): n1=E  n2=E  n3=E  n4=E  n5=E  n6=X  n7=X 
+PrintStatus(4): n1=E  n2=E  n3=E  n4=E  n5=E  n6=X  n7=X 
+PrintStatus(5): n1=E  n2=E  n3=E  n4=E  n5=E  n6=X  n7=X 
+
+-- PrintView --
+no NEW-VIEW message was exchanged during this set
+
+-- PrintLog(n1) --
+node=n1 alive=false view=1 leader=n1 byzantine=none
+executed=5 pre-prepares-sent=5 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=83a82832 req=(A, B, 1)      client=A ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
+  seq=2   view=1  status=E  digest=34152b7c req=(C, D, 1)      client=C ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
+  seq=3   view=1  status=E  digest=b801e716 req=(E, F, 1)      client=E ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
+  seq=4   view=1  status=E  digest=b8b4d46a req=(G, H, 1)      client=G ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
+  seq=5   view=1  status=E  digest=8691e05b req=(I, J, 1)      client=I ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
+  events:
+    PRE-PREPARE seq=1 digest=83a82832 req=(A, B, 1)
+    PRE-PREPARE seq=2 digest=34152b7c req=(C, D, 1)
+    PRE-PREPARE seq=3 digest=b801e716 req=(E, F, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=2 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=3 (E, F, 1) -> SUCCESS balance(E)=9
+    PRE-PREPARE seq=4 digest=b8b4d46a req=(G, H, 1)
+    executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
+    PRE-PREPARE seq=5 digest=8691e05b req=(I, J, 1)
+    executed seq=5 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n2) --
+node=n2 alive=false view=1 leader=n1 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=83a82832 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=1  status=E  digest=34152b7c req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=1  status=E  digest=b801e716 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=1  status=E  digest=b8b4d46a req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=1  status=E  digest=8691e05b req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=83a82832 req=(A, B, 1)
+    PP seq=2 digest=34152b7c req=(C, D, 1)
+    PP seq=3 digest=b801e716 req=(E, F, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=2 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=3 (E, F, 1) -> SUCCESS balance(E)=9
+    PP seq=4 digest=b8b4d46a req=(G, H, 1)
+    executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
+    PP seq=5 digest=8691e05b req=(I, J, 1)
+    executed seq=5 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n3) --
+node=n3 alive=false view=1 leader=n1 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=83a82832 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=1  status=E  digest=34152b7c req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=1  status=E  digest=b801e716 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=1  status=E  digest=b8b4d46a req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=1  status=E  digest=8691e05b req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=83a82832 req=(A, B, 1)
+    PP seq=2 digest=34152b7c req=(C, D, 1)
+    PP seq=3 digest=b801e716 req=(E, F, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=2 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=3 (E, F, 1) -> SUCCESS balance(E)=9
+    PP seq=4 digest=b8b4d46a req=(G, H, 1)
+    executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
+    PP seq=5 digest=8691e05b req=(I, J, 1)
+    executed seq=5 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n4) --
+node=n4 alive=false view=1 leader=n1 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=83a82832 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=1  status=E  digest=34152b7c req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=1  status=E  digest=b801e716 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=1  status=E  digest=b8b4d46a req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=1  status=E  digest=8691e05b req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=83a82832 req=(A, B, 1)
+    PP seq=2 digest=34152b7c req=(C, D, 1)
+    PP seq=3 digest=b801e716 req=(E, F, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=2 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=3 (E, F, 1) -> SUCCESS balance(E)=9
+    PP seq=4 digest=b8b4d46a req=(G, H, 1)
+    executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
+    PP seq=5 digest=8691e05b req=(I, J, 1)
+    executed seq=5 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n5) --
+node=n5 alive=false view=1 leader=n1 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=83a82832 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=1  status=E  digest=34152b7c req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=1  status=E  digest=b801e716 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=1  status=E  digest=b8b4d46a req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=1  status=E  digest=8691e05b req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=83a82832 req=(A, B, 1)
+    PP seq=2 digest=34152b7c req=(C, D, 1)
+    PP seq=3 digest=b801e716 req=(E, F, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=2 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=3 (E, F, 1) -> SUCCESS balance(E)=9
+    PP seq=4 digest=b8b4d46a req=(G, H, 1)
+    executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
+    PP seq=5 digest=8691e05b req=(I, J, 1)
+    executed seq=5 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n6) --
+node=n6 alive=false view=1 leader=n1 byzantine=none
+executed=0 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  (log is empty)
+
+-- PrintLog(n7) --
+node=n7 alive=false view=1 leader=n1 byzantine=none
+executed=0 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  (log is empty)
+
+#############################################################
+Running set 2 (5 transactions)
+
+=== Set 2 ===
+live=[n1 n2 n3 n4 n5 n6] byzantine=[n1] attack=[time; dark(n6)]
+transactions: 5, replied: 5, no reply: 0, elapsed: 496ms
+  (A, B, 1)      A        SUCCESS                      balance(A)=9   view=1 replies=3 attempts=1 consensus (456ms)
+  (C, D, 1)      C        SUCCESS                      balance(C)=9   view=1 replies=3 attempts=1 consensus (456ms)
+  (E, F, 1)      E        SUCCESS                      balance(E)=9   view=1 replies=3 attempts=1 consensus (457ms)
+  (G, H, 1)      G        SUCCESS                      balance(G)=9   view=1 replies=3 attempts=1 consensus (457ms)
+  (I, J, 1)      I        SUCCESS                      balance(I)=9   view=1 replies=3 attempts=1 consensus (455ms)
+throughput: 10.1 replies/s over 496ms, average latency 456.3 ms
+highest view installed on an honest live replica: 1; view changes completed: 0; view-change rounds started: 0
+money conserved on every live replica: true; honest live replicas agree: true (4 comparable replicas, reference n2)
+
+-- PrintDB --
+node   view      A    B    C    D    E    F    G    H    I    J   total
+n1     1         9   11    9   11    9   11    9   11    9   11     100
+n2     1         9   11    9   11    9   11    9   11    9   11     100
+n3     1         9   11    9   11    9   11    9   11    9   11     100
+n4     1         9   11    9   11    9   11    9   11    9   11     100
+n5     1         9   11    9   11    9   11    9   11    9   11     100
+n6     1        10   10   10   10   10   10   10   10   10   10     100
+n7     1        10   10   10   10   10   10   10   10   10   10     100
+
+-- PrintStatus (all sequence numbers) --
+PrintStatus(1): n1=E  n2=E  n3=E  n4=E  n5=E  n6=X  n7=X 
+PrintStatus(2): n1=E  n2=E  n3=E  n4=E  n5=E  n6=X  n7=X 
+PrintStatus(3): n1=E  n2=E  n3=E  n4=E  n5=E  n6=X  n7=X 
+PrintStatus(4): n1=E  n2=E  n3=E  n4=E  n5=E  n6=X  n7=X 
+PrintStatus(5): n1=E  n2=E  n3=E  n4=E  n5=E  n6=X  n7=X 
+
+-- PrintView --
+no NEW-VIEW message was exchanged during this set
+
+-- PrintLog(n1) --
+node=n1 alive=false view=1 leader=n1 byzantine=[time, dark(n6)]
+executed=5 pre-prepares-sent=5 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=15 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=cf92781e req=(A, B, 1)      client=A ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
+  seq=2   view=1  status=E  digest=fb0eea03 req=(C, D, 1)      client=C ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
+  seq=3   view=1  status=E  digest=936d0bb7 req=(E, F, 1)      client=E ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
+  seq=4   view=1  status=E  digest=a3ae8423 req=(G, H, 1)      client=G ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
+  seq=5   view=1  status=E  digest=91468b9d req=(I, J, 1)      client=I ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
+  events:
+    PRE-PREPARE seq=1 digest=cf92781e req=(A, B, 1)
+    PRE-PREPARE seq=2 digest=fb0eea03 req=(C, D, 1)
+    PRE-PREPARE seq=3 digest=936d0bb7 req=(E, F, 1)
+    PRE-PREPARE seq=4 digest=a3ae8423 req=(G, H, 1)
+    PRE-PREPARE seq=5 digest=91468b9d req=(I, J, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=2 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=3 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=5 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n2) --
+node=n2 alive=false view=1 leader=n1 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=cf92781e req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=1  status=E  digest=fb0eea03 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=1  status=E  digest=936d0bb7 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=1  status=E  digest=a3ae8423 req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=1  status=E  digest=91468b9d req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=cf92781e req=(A, B, 1)
+    PP seq=2 digest=fb0eea03 req=(C, D, 1)
+    PP seq=3 digest=936d0bb7 req=(E, F, 1)
+    PP seq=4 digest=a3ae8423 req=(G, H, 1)
+    PP seq=5 digest=91468b9d req=(I, J, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=2 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=3 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=5 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n3) --
+node=n3 alive=false view=1 leader=n1 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=cf92781e req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=1  status=E  digest=fb0eea03 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=1  status=E  digest=936d0bb7 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=1  status=E  digest=a3ae8423 req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=1  status=E  digest=91468b9d req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=cf92781e req=(A, B, 1)
+    PP seq=2 digest=fb0eea03 req=(C, D, 1)
+    PP seq=3 digest=936d0bb7 req=(E, F, 1)
+    PP seq=4 digest=a3ae8423 req=(G, H, 1)
+    PP seq=5 digest=91468b9d req=(I, J, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=2 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=3 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=5 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n4) --
+node=n4 alive=false view=1 leader=n1 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=cf92781e req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=1  status=E  digest=fb0eea03 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=1  status=E  digest=936d0bb7 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=1  status=E  digest=a3ae8423 req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=1  status=E  digest=91468b9d req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=cf92781e req=(A, B, 1)
+    PP seq=2 digest=fb0eea03 req=(C, D, 1)
+    PP seq=3 digest=936d0bb7 req=(E, F, 1)
+    PP seq=4 digest=a3ae8423 req=(G, H, 1)
+    PP seq=5 digest=91468b9d req=(I, J, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=2 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=3 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=5 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n5) --
+node=n5 alive=false view=1 leader=n1 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=cf92781e req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=1  status=E  digest=fb0eea03 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=1  status=E  digest=936d0bb7 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=1  status=E  digest=a3ae8423 req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=1  status=E  digest=91468b9d req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=cf92781e req=(A, B, 1)
+    PP seq=2 digest=fb0eea03 req=(C, D, 1)
+    PP seq=3 digest=936d0bb7 req=(E, F, 1)
+    PP seq=4 digest=a3ae8423 req=(G, H, 1)
+    PP seq=5 digest=91468b9d req=(I, J, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=2 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=3 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=5 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n6) --
+node=n6 alive=false view=1 leader=n1 byzantine=none
+executed=0 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  (log is empty)
+
+-- PrintLog(n7) --
+node=n7 alive=false view=1 leader=n1 byzantine=none
+executed=0 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  (log is empty)
+
+#############################################################
+Running set 3 (5 transactions)
+
+=== Set 3 ===
+live=[n1 n2 n3 n4 n5 n6 n7] byzantine=[n1] attack=[equivocation(n6, n7)]
+transactions: 5, replied: 5, no reply: 0, elapsed: 1.384s
+  (A, B, 1)      A        SUCCESS                      balance(A)=9   view=2 replies=3 attempts=1 consensus (1365ms)
+  (C, D, 1)      C        SUCCESS                      balance(C)=9   view=2 replies=3 attempts=1 consensus (1358ms)
+  (E, F, 1)      E        SUCCESS                      balance(E)=9   view=2 replies=3 attempts=1 consensus (1352ms)
+  (G, H, 1)      G        SUCCESS                      balance(G)=9   view=2 replies=3 attempts=1 consensus (1347ms)
+  (I, J, 1)      I        SUCCESS                      balance(I)=9   view=2 replies=3 attempts=1 consensus (1344ms)
+throughput: 3.6 replies/s over 1.384s, average latency 1353.2 ms
+highest view installed on an honest live replica: 2; view changes completed: 1; view-change rounds started: 1
+money conserved on every live replica: true; honest live replicas agree: true (6 comparable replicas, reference n2)
+
+-- PrintDB --
+node   view      A    B    C    D    E    F    G    H    I    J   total
+n1     2         9   11    9   11    9   11    9   11    9   11     100
+n2     2         9   11    9   11    9   11    9   11    9   11     100
+n3     2         9   11    9   11    9   11    9   11    9   11     100
+n4     2         9   11    9   11    9   11    9   11    9   11     100
+n5     2         9   11    9   11    9   11    9   11    9   11     100
+n6     2         9   11    9   11    9   11    9   11    9   11     100
+n7     2         9   11    9   11    9   11    9   11    9   11     100
+
+-- PrintStatus (all sequence numbers) --
+PrintStatus(1): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(2): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(3): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(4): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(5): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(6): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(7): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(8): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(9): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(10): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+
+-- PrintView --
+NEW-VIEW view=2 leader=n2 accepted by [n1, n2, n3, n4, n5, n6, n7]
+  V (5 view-change messages):
+    VIEW-CHANGE from=n1 new-view=2 min-s=0 prepared=5
+      prepared seq=2 view=1 digest=ce675856 req=(A, B, 1) prepares=5
+      prepared seq=4 view=1 digest=cb8ce637 req=(C, D, 1) prepares=5
+      prepared seq=6 view=1 digest=beb23115 req=(E, F, 1) prepares=5
+      prepared seq=8 view=1 digest=b8f3e3ea req=(G, H, 1) prepares=5
+      prepared seq=10 view=1 digest=e74b71eb req=(I, J, 1) prepares=5
+    VIEW-CHANGE from=n2 new-view=2 min-s=0 prepared=5
+      prepared seq=2 view=1 digest=ce675856 req=(A, B, 1) prepares=5
+      prepared seq=4 view=1 digest=cb8ce637 req=(C, D, 1) prepares=5
+      prepared seq=6 view=1 digest=beb23115 req=(E, F, 1) prepares=5
+      prepared seq=8 view=1 digest=b8f3e3ea req=(G, H, 1) prepares=5
+      prepared seq=10 view=1 digest=e74b71eb req=(I, J, 1) prepares=5
+    VIEW-CHANGE from=n3 new-view=2 min-s=0 prepared=5
+      prepared seq=2 view=1 digest=ce675856 req=(A, B, 1) prepares=5
+      prepared seq=4 view=1 digest=cb8ce637 req=(C, D, 1) prepares=5
+      prepared seq=6 view=1 digest=beb23115 req=(E, F, 1) prepares=5
+      prepared seq=8 view=1 digest=b8f3e3ea req=(G, H, 1) prepares=5
+      prepared seq=10 view=1 digest=e74b71eb req=(I, J, 1) prepares=5
+    VIEW-CHANGE from=n4 new-view=2 min-s=0 prepared=5
+      prepared seq=2 view=1 digest=ce675856 req=(A, B, 1) prepares=5
+      prepared seq=4 view=1 digest=cb8ce637 req=(C, D, 1) prepares=5
+      prepared seq=6 view=1 digest=beb23115 req=(E, F, 1) prepares=5
+      prepared seq=8 view=1 digest=b8f3e3ea req=(G, H, 1) prepares=5
+      prepared seq=10 view=1 digest=e74b71eb req=(I, J, 1) prepares=5
+    VIEW-CHANGE from=n7 new-view=2 min-s=0 prepared=5
+      prepared seq=2 view=1 digest=ce675856 req=(A, B, 1) prepares=5
+      prepared seq=4 view=1 digest=cb8ce637 req=(C, D, 1) prepares=5
+      prepared seq=6 view=1 digest=beb23115 req=(E, F, 1) prepares=5
+      prepared seq=8 view=1 digest=b8f3e3ea req=(G, H, 1) prepares=5
+      prepared seq=10 view=1 digest=e74b71eb req=(I, J, 1) prepares=5
+  O (10 pre-prepares for the new view):
+      PRE-PREPARE seq=1 digest=ce368079 req=<no-op>
+      PRE-PREPARE seq=2 digest=ce675856 req=(A, B, 1)
+      PRE-PREPARE seq=3 digest=ce368079 req=<no-op>
+      PRE-PREPARE seq=4 digest=cb8ce637 req=(C, D, 1)
+      PRE-PREPARE seq=5 digest=ce368079 req=<no-op>
+      PRE-PREPARE seq=6 digest=beb23115 req=(E, F, 1)
+      PRE-PREPARE seq=7 digest=ce368079 req=<no-op>
+      PRE-PREPARE seq=8 digest=b8f3e3ea req=(G, H, 1)
+      PRE-PREPARE seq=9 digest=ce368079 req=<no-op>
+      PRE-PREPARE seq=10 digest=e74b71eb req=(I, J, 1)
+view-change rounds observed:
+  n1: view-change round for view 2: leader=n2 view-change messages from [n1, n2, n3, n4, n5, n7] new-view installed=true
+  n2: view-change round for view 2: leader=n2 view-change messages from [n1, n2, n3, n4, n7] new-view installed=true
+  n6: view-change round for view 2: leader=n2 view-change messages from [n1, n2, n3, n4, n5, n6, n7] new-view installed=true
+
+-- PrintLog(n1) --
+node=n1 alive=false view=2 leader=n2 byzantine=[equivocation(n6, n7)]
+executed=5 pre-prepares-sent=10 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=2  status=E  digest=ce675856 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=cb8ce637 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=6   view=2  status=E  digest=beb23115 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=7   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=8   view=2  status=E  digest=b8f3e3ea req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=9   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=10  view=2  status=E  digest=e74b71eb req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    equivocation attack: (A, B, 1) assigned seq 1 to [n6 n7] and seq 2 to everyone else
+    equivocation attack: (C, D, 1) assigned seq 3 to [n6 n7] and seq 4 to everyone else
+    equivocation attack: (E, F, 1) assigned seq 5 to [n6 n7] and seq 6 to everyone else
+    equivocation attack: (G, H, 1) assigned seq 7 to [n6 n7] and seq 8 to everyone else
+    equivocation attack: (I, J, 1) assigned seq 9 to [n6 n7] and seq 10 to everyone else
+    timer expired with 5 pending request(s); moving towards view 2
+    VIEW-CHANGE to view 2 with 5 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n2
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n7
+    received VIEW-CHANGE for view 2 from n3
+    entered view 2 (leader n2), replaying 10 pre-prepare(s)
+    executed seq=1 no-op
+    executed seq=2 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=3 no-op
+    executed seq=4 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=5 no-op
+    executed seq=6 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=7 no-op
+    executed seq=8 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=9 no-op
+    executed seq=10 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n2) --
+node=n2 alive=false view=2 leader=n2 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=1 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=7 commits-collected=7 prepare-certificate=5
+  seq=2   view=2  status=E  digest=ce675856 req=(A, B, 1)      client=A ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
+  seq=3   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=7 commits-collected=7 prepare-certificate=5
+  seq=4   view=2  status=E  digest=cb8ce637 req=(C, D, 1)      client=C ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
+  seq=5   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=7 commits-collected=7 prepare-certificate=5
+  seq=6   view=2  status=E  digest=beb23115 req=(E, F, 1)      client=E ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
+  seq=7   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=7 commits-collected=7 prepare-certificate=5
+  seq=8   view=2  status=E  digest=b8f3e3ea req=(G, H, 1)      client=G ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
+  seq=9   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=7 commits-collected=7 prepare-certificate=5
+  seq=10  view=2  status=E  digest=e74b71eb req=(I, J, 1)      client=I ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
+  events:
+    PP seq=2 digest=ce675856 req=(A, B, 1)
+    PP seq=4 digest=cb8ce637 req=(C, D, 1)
+    PP seq=6 digest=beb23115 req=(E, F, 1)
+    PP seq=8 digest=b8f3e3ea req=(G, H, 1)
+    PP seq=10 digest=e74b71eb req=(I, J, 1)
+    timer expired with 5 pending request(s); moving towards view 2
+    VIEW-CHANGE to view 2 with 5 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n1
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n7
+    received VIEW-CHANGE for view 2 from n3
+    NEW-VIEW 2 with 5 view-change message(s) and 10 pre-prepare(s)
+    entered view 2 (leader n2), replaying 10 pre-prepare(s)
+    executed seq=1 no-op
+    executed seq=2 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=3 no-op
+    executed seq=4 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=5 no-op
+    executed seq=6 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=7 no-op
+    executed seq=8 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=9 no-op
+    executed seq=10 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n3) --
+node=n3 alive=false view=2 leader=n2 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=2  status=E  digest=ce675856 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=cb8ce637 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=6   view=2  status=E  digest=beb23115 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=7   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=8   view=2  status=E  digest=b8f3e3ea req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=9   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=10  view=2  status=E  digest=e74b71eb req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=2 digest=ce675856 req=(A, B, 1)
+    PP seq=4 digest=cb8ce637 req=(C, D, 1)
+    PP seq=6 digest=beb23115 req=(E, F, 1)
+    PP seq=8 digest=b8f3e3ea req=(G, H, 1)
+    PP seq=10 digest=e74b71eb req=(I, J, 1)
+    received VIEW-CHANGE for view 2 from n1
+    timer expired with 5 pending request(s); moving towards view 2
+    VIEW-CHANGE to view 2 with 5 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n2
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n7
+    received VIEW-CHANGE for view 2 from n5
+    entered view 2 (leader n2), replaying 10 pre-prepare(s)
+    executed seq=1 no-op
+    executed seq=2 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=3 no-op
+    executed seq=4 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=5 no-op
+    executed seq=6 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=7 no-op
+    executed seq=8 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=9 no-op
+    executed seq=10 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n4) --
+node=n4 alive=false view=2 leader=n2 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=2  status=E  digest=ce675856 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=cb8ce637 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=6   view=2  status=E  digest=beb23115 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=7   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=8   view=2  status=E  digest=b8f3e3ea req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=9   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=10  view=2  status=E  digest=e74b71eb req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=2 digest=ce675856 req=(A, B, 1)
+    PP seq=4 digest=cb8ce637 req=(C, D, 1)
+    PP seq=6 digest=beb23115 req=(E, F, 1)
+    PP seq=8 digest=b8f3e3ea req=(G, H, 1)
+    PP seq=10 digest=e74b71eb req=(I, J, 1)
+    timer expired with 5 pending request(s); moving towards view 2
+    VIEW-CHANGE to view 2 with 5 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n1
+    received VIEW-CHANGE for view 2 from n2
+    received VIEW-CHANGE for view 2 from n7
+    received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n3
+    entered view 2 (leader n2), replaying 10 pre-prepare(s)
+    executed seq=1 no-op
+    executed seq=2 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=3 no-op
+    executed seq=4 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=5 no-op
+    executed seq=6 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=7 no-op
+    executed seq=8 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=9 no-op
+    executed seq=10 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n5) --
+node=n5 alive=false view=2 leader=n2 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=2  status=E  digest=ce675856 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=cb8ce637 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=6   view=2  status=E  digest=beb23115 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=7   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=8   view=2  status=E  digest=b8f3e3ea req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=9   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=10  view=2  status=E  digest=e74b71eb req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=2 digest=ce675856 req=(A, B, 1)
+    PP seq=4 digest=cb8ce637 req=(C, D, 1)
+    PP seq=6 digest=beb23115 req=(E, F, 1)
+    PP seq=8 digest=b8f3e3ea req=(G, H, 1)
+    PP seq=10 digest=e74b71eb req=(I, J, 1)
+    received VIEW-CHANGE for view 2 from n1
+    timer expired with 5 pending request(s); moving towards view 2
+    VIEW-CHANGE to view 2 with 5 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n2
+    received VIEW-CHANGE for view 2 from n7
+    received VIEW-CHANGE for view 2 from n3
+    entered view 2 (leader n2), replaying 10 pre-prepare(s)
+    executed seq=1 no-op
+    executed seq=2 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=3 no-op
+    executed seq=4 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=5 no-op
+    executed seq=6 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=7 no-op
+    executed seq=8 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=9 no-op
+    executed seq=10 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n6) --
+node=n6 alive=false view=2 leader=n2 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=2  status=E  digest=ce675856 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=cb8ce637 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=6   view=2  status=E  digest=beb23115 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=7   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=8   view=2  status=E  digest=b8f3e3ea req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=9   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=10  view=2  status=E  digest=e74b71eb req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=ce675856 req=(A, B, 1)
+    adopted PRE-PREPARE seq=2 from certificate
+    PP seq=3 digest=cb8ce637 req=(C, D, 1)
+    adopted PRE-PREPARE seq=4 from certificate
+    PP seq=5 digest=beb23115 req=(E, F, 1)
+    adopted PRE-PREPARE seq=6 from certificate
+    PP seq=7 digest=b8f3e3ea req=(G, H, 1)
+    adopted PRE-PREPARE seq=8 from certificate
+    PP seq=9 digest=e74b71eb req=(I, J, 1)
+    adopted PRE-PREPARE seq=10 from certificate
+    received VIEW-CHANGE for view 2 from n1
+    received VIEW-CHANGE for view 2 from n2
+    received VIEW-CHANGE for view 2 from n7
+    f+1 view-change messages seen for view 2; joining
+    VIEW-CHANGE to view 2 with 5 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n3
+    entered view 2 (leader n2), replaying 10 pre-prepare(s)
+    executed seq=1 no-op
+    executed seq=2 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=3 no-op
+    executed seq=4 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=5 no-op
+    executed seq=6 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=7 no-op
+    executed seq=8 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=9 no-op
+    executed seq=10 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n7) --
+node=n7 alive=false view=2 leader=n2 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=2  status=E  digest=ce675856 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=cb8ce637 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=6   view=2  status=E  digest=beb23115 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=7   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=8   view=2  status=E  digest=b8f3e3ea req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=9   view=2  status=E  digest=ce368079 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=10  view=2  status=E  digest=e74b71eb req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=ce675856 req=(A, B, 1)
+    adopted PRE-PREPARE seq=2 from certificate
+    PP seq=3 digest=cb8ce637 req=(C, D, 1)
+    adopted PRE-PREPARE seq=4 from certificate
+    PP seq=5 digest=beb23115 req=(E, F, 1)
+    adopted PRE-PREPARE seq=6 from certificate
+    PP seq=7 digest=b8f3e3ea req=(G, H, 1)
+    adopted PRE-PREPARE seq=8 from certificate
+    PP seq=9 digest=e74b71eb req=(I, J, 1)
+    adopted PRE-PREPARE seq=10 from certificate
+    timer expired with 5 pending request(s); moving towards view 2
+    VIEW-CHANGE to view 2 with 5 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n1
+    received VIEW-CHANGE for view 2 from n2
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n3
+    entered view 2 (leader n2), replaying 10 pre-prepare(s)
+    executed seq=1 no-op
+    executed seq=2 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=3 no-op
+    executed seq=4 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=5 no-op
+    executed seq=6 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=7 no-op
+    executed seq=8 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=9 no-op
+    executed seq=10 (I, J, 1) -> SUCCESS balance(I)=9
+
+#############################################################
+Running set 4 (5 transactions)
+
+=== Set 4 ===
+live=[n1 n2 n3 n4 n5 n6 n7] byzantine=[n1 n2] attack=[crash]
+transactions: 5, replied: 5, no reply: 0, elapsed: 3.64s
+  (A, B, 1)      A        SUCCESS                      balance(A)=9   view=3 replies=3 attempts=2 consensus (3632ms)
+  (C, D, 1)      C        SUCCESS                      balance(C)=9   view=3 replies=3 attempts=2 consensus (3622ms)
+  (E, F, 1)      E        SUCCESS                      balance(E)=9   view=3 replies=3 attempts=2 consensus (3615ms)
+  (G, H, 1)      G        SUCCESS                      balance(G)=9   view=3 replies=3 attempts=2 consensus (3609ms)
+  (I, J, 1)      I        SUCCESS                      balance(I)=9   view=3 replies=3 attempts=2 consensus (3600ms)
+throughput: 1.4 replies/s over 3.64s, average latency 3615.7 ms
+highest view installed on an honest live replica: 3; view changes completed: 1; view-change rounds started: 2
+money conserved on every live replica: true; honest live replicas agree: true (5 comparable replicas, reference n3)
+
+-- PrintDB --
+node   view      A    B    C    D    E    F    G    H    I    J   total
+n1     3        10   10   10   10   10   10   10   10   10   10     100
+n2     3        10   10   10   10   10   10   10   10   10   10     100
+n3     3         9   11    9   11    9   11    9   11    9   11     100
+n4     3         9   11    9   11    9   11    9   11    9   11     100
+n5     3         9   11    9   11    9   11    9   11    9   11     100
+n6     3         9   11    9   11    9   11    9   11    9   11     100
+n7     3         9   11    9   11    9   11    9   11    9   11     100
+
+-- PrintStatus (all sequence numbers) --
+PrintStatus(1): n1=PP n2=PP n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(2): n1=PP n2=PP n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(3): n1=PP n2=PP n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(4): n1=PP n2=PP n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(5): n1=PP n2=PP n3=E  n4=E  n5=E  n6=E  n7=E 
+
+-- PrintView --
+NEW-VIEW view=3 leader=n3 accepted by [n1, n2, n3, n4, n5, n6, n7]
+  V (5 view-change messages):
+    VIEW-CHANGE from=n3 new-view=3 min-s=0 prepared=0
+    VIEW-CHANGE from=n4 new-view=3 min-s=0 prepared=0
+    VIEW-CHANGE from=n5 new-view=3 min-s=0 prepared=0
+    VIEW-CHANGE from=n6 new-view=3 min-s=0 prepared=0
+    VIEW-CHANGE from=n7 new-view=3 min-s=0 prepared=0
+  O (0 pre-prepares for the new view):
+view-change rounds observed:
+  n1: view-change round for view 2: leader=n2 view-change messages from [n3, n4, n5, n6, n7] new-view installed=false
+  n1: view-change round for view 3: leader=n3 view-change messages from [n3, n4, n5, n6, n7] new-view installed=true
+
+-- PrintLog(n1) --
+node=n1 alive=false view=3 leader=n3 byzantine=[crash]
+executed=0 pre-prepares-sent=5 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=3  status=PP digest=cf29958c req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
+  seq=2   view=3  status=PP digest=71e3bbd1 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
+  seq=3   view=3  status=PP digest=d5ff3036 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
+  seq=4   view=3  status=PP digest=800156ae req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
+  seq=5   view=3  status=PP digest=a08a2132 req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
+  pending (not yet executed): (A, B, 1)@cf29958c, (C, D, 1)@71e3bbd1, (E, F, 1)@d5ff3036, (G, H, 1)@800156ae, (I, J, 1)@a08a2132
+  events:
+    PRE-PREPARE seq=1 digest=cf29958c req=(A, B, 1)
+    crash attack: withheld PREPARE-CERTIFICATE for seq=1 (5 prepares logged)
+    PRE-PREPARE seq=2 digest=71e3bbd1 req=(C, D, 1)
+    crash attack: withheld PREPARE-CERTIFICATE for seq=2 (5 prepares logged)
+    PRE-PREPARE seq=3 digest=d5ff3036 req=(E, F, 1)
+    crash attack: withheld PREPARE-CERTIFICATE for seq=3 (5 prepares logged)
+    PRE-PREPARE seq=4 digest=800156ae req=(G, H, 1)
+    crash attack: withheld PREPARE-CERTIFICATE for seq=4 (5 prepares logged)
+    PRE-PREPARE seq=5 digest=a08a2132 req=(I, J, 1)
+    crash attack: withheld PREPARE-CERTIFICATE for seq=5 (5 prepares logged)
+    received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n3
+    received VIEW-CHANGE for view 2 from n6
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n7
+    received VIEW-CHANGE for view 3 from n3
+    received VIEW-CHANGE for view 3 from n5
+    received VIEW-CHANGE for view 3 from n4
+    received VIEW-CHANGE for view 3 from n6
+    received VIEW-CHANGE for view 3 from n7
+    entered view 3 (leader n3), replaying 0 pre-prepare(s)
+    PP seq=1 digest=cf29958c req=(A, B, 1)
+    crash attack: withheld PREPARE for seq=1
+    PP seq=2 digest=71e3bbd1 req=(C, D, 1)
+    crash attack: withheld PREPARE for seq=2
+    PP seq=3 digest=d5ff3036 req=(E, F, 1)
+    crash attack: withheld PREPARE for seq=3
+    PP seq=4 digest=800156ae req=(G, H, 1)
+    crash attack: withheld PREPARE for seq=4
+    PP seq=5 digest=a08a2132 req=(I, J, 1)
+    crash attack: withheld PREPARE for seq=5
+    crash attack: did not become prepared for seq=1
+    crash attack: did not become prepared for seq=2
+    crash attack: did not become prepared for seq=3
+    crash attack: did not become prepared for seq=4
+    crash attack: did not become prepared for seq=5
+
+-- PrintLog(n2) --
+node=n2 alive=false view=3 leader=n3 byzantine=[crash]
+executed=0 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=3  status=PP digest=cf29958c req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
+  seq=2   view=3  status=PP digest=71e3bbd1 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
+  seq=3   view=3  status=PP digest=d5ff3036 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
+  seq=4   view=3  status=PP digest=800156ae req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
+  seq=5   view=3  status=PP digest=a08a2132 req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
+  pending (not yet executed): (A, B, 1)@cf29958c, (C, D, 1)@71e3bbd1, (E, F, 1)@d5ff3036, (G, H, 1)@800156ae, (I, J, 1)@a08a2132
+  events:
+    PP seq=1 digest=cf29958c req=(A, B, 1)
+    crash attack: withheld PREPARE for seq=1
+    PP seq=2 digest=71e3bbd1 req=(C, D, 1)
+    crash attack: withheld PREPARE for seq=2
+    PP seq=3 digest=d5ff3036 req=(E, F, 1)
+    crash attack: withheld PREPARE for seq=3
+    PP seq=4 digest=800156ae req=(G, H, 1)
+    crash attack: withheld PREPARE for seq=4
+    PP seq=5 digest=a08a2132 req=(I, J, 1)
+    crash attack: withheld PREPARE for seq=5
+    received VIEW-CHANGE for view 2 from n3
+    received VIEW-CHANGE for view 2 from n6
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n7
+    crash attack: withheld NEW-VIEW for view 2 (5 view-change messages logged)
+    received VIEW-CHANGE for view 3 from n6
+    received VIEW-CHANGE for view 3 from n3
+    received VIEW-CHANGE for view 3 from n5
+    received VIEW-CHANGE for view 3 from n4
+    received VIEW-CHANGE for view 3 from n7
+    entered view 3 (leader n3), replaying 0 pre-prepare(s)
+    PP seq=1 digest=cf29958c req=(A, B, 1)
+    crash attack: withheld PREPARE for seq=1
+    PP seq=2 digest=71e3bbd1 req=(C, D, 1)
+    crash attack: withheld PREPARE for seq=2
+    PP seq=3 digest=d5ff3036 req=(E, F, 1)
+    crash attack: withheld PREPARE for seq=3
+    PP seq=4 digest=800156ae req=(G, H, 1)
+    crash attack: withheld PREPARE for seq=4
+    PP seq=5 digest=a08a2132 req=(I, J, 1)
+    crash attack: withheld PREPARE for seq=5
+    crash attack: did not become prepared for seq=1
+    crash attack: did not become prepared for seq=2
+    crash attack: did not become prepared for seq=3
+    crash attack: did not become prepared for seq=4
+    crash attack: did not become prepared for seq=5
+
+-- PrintLog(n3) --
+node=n3 alive=false view=3 leader=n3 byzantine=none
+executed=5 pre-prepares-sent=5 view-changes-sent=2 new-views-sent=1 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=3  status=E  digest=cf29958c req=(A, B, 1)      client=A ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
+  seq=2   view=3  status=E  digest=71e3bbd1 req=(C, D, 1)      client=C ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
+  seq=3   view=3  status=E  digest=d5ff3036 req=(E, F, 1)      client=E ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
+  seq=4   view=3  status=E  digest=800156ae req=(G, H, 1)      client=G ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
+  seq=5   view=3  status=E  digest=a08a2132 req=(I, J, 1)      client=I ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
+  events:
+    PP seq=1 digest=cf29958c req=(A, B, 1)
+    PP seq=2 digest=71e3bbd1 req=(C, D, 1)
+    PP seq=3 digest=d5ff3036 req=(E, F, 1)
+    PP seq=4 digest=800156ae req=(G, H, 1)
+    PP seq=5 digest=a08a2132 req=(I, J, 1)
+    timer expired with 5 pending request(s); moving towards view 2
+    VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n6
+    received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n7
+    timer expired with 5 pending request(s); moving towards view 3
+    VIEW-CHANGE to view 3 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 3 from n6
+    received VIEW-CHANGE for view 3 from n4
+    received VIEW-CHANGE for view 3 from n5
+    received VIEW-CHANGE for view 3 from n7
+    NEW-VIEW 3 with 5 view-change message(s) and 0 pre-prepare(s)
+    entered view 3 (leader n3), replaying 0 pre-prepare(s)
+    PRE-PREPARE seq=1 digest=cf29958c req=(A, B, 1)
+    PRE-PREPARE seq=2 digest=71e3bbd1 req=(C, D, 1)
+    PRE-PREPARE seq=3 digest=d5ff3036 req=(E, F, 1)
+    PRE-PREPARE seq=4 digest=800156ae req=(G, H, 1)
+    PRE-PREPARE seq=5 digest=a08a2132 req=(I, J, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=2 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=3 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=5 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n4) --
+node=n4 alive=false view=3 leader=n3 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=2 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=3  status=E  digest=cf29958c req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=3  status=E  digest=71e3bbd1 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=3  status=E  digest=d5ff3036 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=3  status=E  digest=800156ae req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=3  status=E  digest=a08a2132 req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=cf29958c req=(A, B, 1)
+    PP seq=2 digest=71e3bbd1 req=(C, D, 1)
+    PP seq=3 digest=d5ff3036 req=(E, F, 1)
+    PP seq=4 digest=800156ae req=(G, H, 1)
+    PP seq=5 digest=a08a2132 req=(I, J, 1)
+    received VIEW-CHANGE for view 2 from n5
+    timer expired with 5 pending request(s); moving towards view 2
+    VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n3
+    received VIEW-CHANGE for view 2 from n6
+    received VIEW-CHANGE for view 2 from n7
+    timer expired with 5 pending request(s); moving towards view 3
+    VIEW-CHANGE to view 3 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 3 from n5
+    received VIEW-CHANGE for view 3 from n6
+    received VIEW-CHANGE for view 3 from n3
+    received VIEW-CHANGE for view 3 from n7
+    entered view 3 (leader n3), replaying 0 pre-prepare(s)
+    PP seq=1 digest=cf29958c req=(A, B, 1)
+    PP seq=2 digest=71e3bbd1 req=(C, D, 1)
+    PP seq=3 digest=d5ff3036 req=(E, F, 1)
+    PP seq=4 digest=800156ae req=(G, H, 1)
+    PP seq=5 digest=a08a2132 req=(I, J, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=2 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=3 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=5 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n5) --
+node=n5 alive=false view=3 leader=n3 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=2 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=3  status=E  digest=cf29958c req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=3  status=E  digest=71e3bbd1 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=3  status=E  digest=d5ff3036 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=3  status=E  digest=800156ae req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=3  status=E  digest=a08a2132 req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=cf29958c req=(A, B, 1)
+    PP seq=2 digest=71e3bbd1 req=(C, D, 1)
+    PP seq=3 digest=d5ff3036 req=(E, F, 1)
+    PP seq=4 digest=800156ae req=(G, H, 1)
+    PP seq=5 digest=a08a2132 req=(I, J, 1)
+    timer expired with 5 pending request(s); moving towards view 2
+    VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n3
+    received VIEW-CHANGE for view 2 from n6
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n7
+    timer expired with 5 pending request(s); moving towards view 3
+    VIEW-CHANGE to view 3 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 3 from n4
+    received VIEW-CHANGE for view 3 from n6
+    received VIEW-CHANGE for view 3 from n3
+    received VIEW-CHANGE for view 3 from n7
+    entered view 3 (leader n3), replaying 0 pre-prepare(s)
+    PP seq=1 digest=cf29958c req=(A, B, 1)
+    PP seq=2 digest=71e3bbd1 req=(C, D, 1)
+    PP seq=3 digest=d5ff3036 req=(E, F, 1)
+    PP seq=4 digest=800156ae req=(G, H, 1)
+    PP seq=5 digest=a08a2132 req=(I, J, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=2 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=3 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=5 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n6) --
+node=n6 alive=false view=3 leader=n3 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=2 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=3  status=E  digest=cf29958c req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=3  status=E  digest=71e3bbd1 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=3  status=E  digest=d5ff3036 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=3  status=E  digest=800156ae req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=3  status=E  digest=a08a2132 req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=cf29958c req=(A, B, 1)
+    PP seq=2 digest=71e3bbd1 req=(C, D, 1)
+    PP seq=3 digest=d5ff3036 req=(E, F, 1)
+    PP seq=4 digest=800156ae req=(G, H, 1)
+    PP seq=5 digest=a08a2132 req=(I, J, 1)
+    timer expired with 5 pending request(s); moving towards view 2
+    VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n3
+    received VIEW-CHANGE for view 2 from n7
+    timer expired with 5 pending request(s); moving towards view 3
+    VIEW-CHANGE to view 3 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 3 from n5
+    received VIEW-CHANGE for view 3 from n4
+    received VIEW-CHANGE for view 3 from n3
+    received VIEW-CHANGE for view 3 from n7
+    entered view 3 (leader n3), replaying 0 pre-prepare(s)
+    PP seq=1 digest=cf29958c req=(A, B, 1)
+    PP seq=2 digest=71e3bbd1 req=(C, D, 1)
+    PP seq=3 digest=d5ff3036 req=(E, F, 1)
+    PP seq=4 digest=800156ae req=(G, H, 1)
+    PP seq=5 digest=a08a2132 req=(I, J, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=2 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=3 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=5 (I, J, 1) -> SUCCESS balance(I)=9
+
+-- PrintLog(n7) --
+node=n7 alive=false view=3 leader=n3 byzantine=none
+executed=5 pre-prepares-sent=0 view-changes-sent=2 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=3  status=E  digest=cf29958c req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=3  status=E  digest=71e3bbd1 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=3  status=E  digest=d5ff3036 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=3  status=E  digest=800156ae req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=3  status=E  digest=a08a2132 req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=cf29958c req=(A, B, 1)
+    PP seq=2 digest=71e3bbd1 req=(C, D, 1)
+    PP seq=3 digest=d5ff3036 req=(E, F, 1)
+    PP seq=4 digest=800156ae req=(G, H, 1)
+    PP seq=5 digest=a08a2132 req=(I, J, 1)
+    received VIEW-CHANGE for view 2 from n3
+    received VIEW-CHANGE for view 2 from n6
+    received VIEW-CHANGE for view 2 from n4
+    f+1 view-change messages seen for view 2; joining
+    VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 3 from n4
+    received VIEW-CHANGE for view 3 from n5
+    received VIEW-CHANGE for view 3 from n3
+    f+1 view-change messages seen for view 3; joining
+    VIEW-CHANGE to view 3 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 3 from n6
+    entered view 3 (leader n3), replaying 0 pre-prepare(s)
+    PP seq=1 digest=cf29958c req=(A, B, 1)
+    PP seq=2 digest=71e3bbd1 req=(C, D, 1)
+    PP seq=3 digest=d5ff3036 req=(E, F, 1)
+    PP seq=4 digest=800156ae req=(G, H, 1)
+    PP seq=5 digest=a08a2132 req=(I, J, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    executed seq=2 (C, D, 1) -> SUCCESS balance(C)=9
+    executed seq=3 (E, F, 1) -> SUCCESS balance(E)=9
+    executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
+    executed seq=5 (I, J, 1) -> SUCCESS balance(I)=9
+
+#############################################################
+Running set 5 (20 transactions)
+
+=== Set 5 ===
+live=[n1 n2 n3 n4 n5 n6 n7] byzantine=[n7] attack=[dark(n1, n2)]
+transactions: 20, replied: 20, no reply: 0, elapsed: 112ms
+  (A, B, 1)      A        SUCCESS                      balance(A)=9   view=1 replies=3 attempts=1 consensus (6ms)
+  (B, C, 1)      B        SUCCESS                      balance(B)=11  view=1 replies=3 attempts=1 consensus (8ms)
+  (C, D, 1)      C        SUCCESS                      balance(C)=11  view=1 replies=3 attempts=1 consensus (10ms)
+  (D, E, 1)      D        SUCCESS                      balance(D)=11  view=1 replies=3 attempts=1 consensus (13ms)
+  (E, F, 1)      E        SUCCESS                      balance(E)=10  view=1 replies=3 attempts=1 consensus (12ms)
+  (F, G, 1)      F        SUCCESS                      balance(F)=10  view=1 replies=3 attempts=1 consensus (11ms)
+  (G, H, 1)      G        SUCCESS                      balance(G)=10  view=1 replies=3 attempts=1 consensus (12ms)
+  (H, I, 1)      H        SUCCESS                      balance(H)=10  view=1 replies=3 attempts=1 consensus (13ms)
+  (I, J, 1)      I        SUCCESS                      balance(I)=10  view=1 replies=3 attempts=1 consensus (15ms)
+  (J, A, 1)      J        SUCCESS                      balance(J)=10  view=1 replies=3 attempts=1 consensus (14ms)
+  (A, B, 1)      A        SUCCESS                      balance(A)=8   view=1 replies=3 attempts=1 consensus (7ms)
+  (B, C, 1)      B        SUCCESS                      balance(B)=10  view=1 replies=3 attempts=1 consensus (10ms)
+  (C, D, 1)      C        SUCCESS                      balance(C)=10  view=1 replies=3 attempts=1 consensus (11ms)
+  (D, E, 1)      D        SUCCESS                      balance(D)=10  view=1 replies=3 attempts=1 consensus (12ms)
+  (E, F, 1)      E        SUCCESS                      balance(E)=10  view=1 replies=3 attempts=1 consensus (12ms)
+  (F, G, 1)      F        SUCCESS                      balance(F)=10  view=1 replies=3 attempts=1 consensus (14ms)
+  (G, H, 1)      G        SUCCESS                      balance(G)=10  view=1 replies=3 attempts=1 consensus (13ms)
+  (H, I, 1)      H        SUCCESS                      balance(H)=10  view=1 replies=3 attempts=1 consensus (12ms)
+  (I, J, 1)      I        SUCCESS                      balance(I)=10  view=1 replies=3 attempts=1 consensus (13ms)
+  (J, A, 1)      J        SUCCESS                      balance(J)=10  view=1 replies=3 attempts=1 consensus (8ms)
+throughput: 178.5 replies/s over 112ms, average latency 11.3 ms
+highest view installed on an honest live replica: 1; view changes completed: 0; view-change rounds started: 0
+money conserved on every live replica: true; honest live replicas agree: true (4 comparable replicas, reference n3)
+
+-- PrintDB --
+node   view      A    B    C    D    E    F    G    H    I    J   total
+n1     1        10   10   10   10   10   10   10   10   10   10     100
+n2     1        10   10   10   10   10   10   10   10   10   10     100
+n3     1        10   10   10   10   10   10   10   10   10   10     100
+n4     1        10   10   10   10   10   10   10   10   10   10     100
+n5     1        10   10   10   10   10   10   10   10   10   10     100
+n6     1        10   10   10   10   10   10   10   10   10   10     100
+n7     1        10   10   10   10   10   10   10   10   10   10     100
+
+-- PrintStatus (all sequence numbers) --
+PrintStatus(1): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(2): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(3): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(4): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(5): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(6): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(7): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(8): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(9): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(10): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(11): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(12): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(13): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(14): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(15): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(16): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(17): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(18): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(19): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+PrintStatus(20): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
+
+-- PrintView --
+no NEW-VIEW message was exchanged during this set
+
+-- PrintLog(n1) --
+node=n1 alive=false view=1 leader=n1 byzantine=none
+executed=20 pre-prepares-sent=20 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=21219050 req=(A, B, 1)      client=A ts=1 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=2   view=1  status=E  digest=0e6f12b9 req=(A, B, 1)      client=A ts=2 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=3   view=1  status=E  digest=1eb273e3 req=(B, C, 1)      client=B ts=1 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=4   view=1  status=E  digest=15ba81ad req=(B, C, 1)      client=B ts=2 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=5   view=1  status=E  digest=d0f3da1f req=(C, D, 1)      client=C ts=1 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=6   view=1  status=E  digest=7b76f7b1 req=(C, D, 1)      client=C ts=2 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=7   view=1  status=E  digest=498fe13b req=(D, E, 1)      client=D ts=1 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=8   view=1  status=E  digest=45b21fcc req=(E, F, 1)      client=E ts=1 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=9   view=1  status=E  digest=4e3a5f36 req=(D, E, 1)      client=D ts=2 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=10  view=1  status=E  digest=3c732d09 req=(F, G, 1)      client=F ts=1 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=11  view=1  status=E  digest=3be9fd67 req=(E, F, 1)      client=E ts=2 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=12  view=1  status=E  digest=9139fcf7 req=(G, H, 1)      client=G ts=1 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=13  view=1  status=E  digest=61efcca9 req=(F, G, 1)      client=F ts=2 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=14  view=1  status=E  digest=cbcdc7b3 req=(H, I, 1)      client=H ts=1 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=15  view=1  status=E  digest=c845b838 req=(G, H, 1)      client=G ts=2 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=16  view=1  status=E  digest=1b7d4ef1 req=(I, J, 1)      client=I ts=1 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=17  view=1  status=E  digest=6cd7f10e req=(H, I, 1)      client=H ts=2 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=18  view=1  status=E  digest=d3d180c2 req=(J, A, 1)      client=J ts=1 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=19  view=1  status=E  digest=70e03ab3 req=(I, J, 1)      client=I ts=2 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  seq=20  view=1  status=E  digest=776b8c37 req=(J, A, 1)      client=J ts=2 prepares-collected=6 commits-collected=6 prepare-certificate=5
+  events:
+    PRE-PREPARE seq=1 digest=21219050 req=(A, B, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    PRE-PREPARE seq=2 digest=0e6f12b9 req=(A, B, 1)
+    executed seq=2 (A, B, 1) -> SUCCESS balance(A)=8
+    PRE-PREPARE seq=3 digest=1eb273e3 req=(B, C, 1)
+    executed seq=3 (B, C, 1) -> SUCCESS balance(B)=11
+    PRE-PREPARE seq=4 digest=15ba81ad req=(B, C, 1)
+    PRE-PREPARE seq=5 digest=d0f3da1f req=(C, D, 1)
+    executed seq=4 (B, C, 1) -> SUCCESS balance(B)=10
+    executed seq=5 (C, D, 1) -> SUCCESS balance(C)=11
+    PRE-PREPARE seq=6 digest=7b76f7b1 req=(C, D, 1)
+    PRE-PREPARE seq=7 digest=498fe13b req=(D, E, 1)
+    executed seq=6 (C, D, 1) -> SUCCESS balance(C)=10
+    executed seq=7 (D, E, 1) -> SUCCESS balance(D)=11
+    PRE-PREPARE seq=8 digest=45b21fcc req=(E, F, 1)
+    PRE-PREPARE seq=9 digest=4e3a5f36 req=(D, E, 1)
+    executed seq=8 (E, F, 1) -> SUCCESS balance(E)=10
+    PRE-PREPARE seq=10 digest=3c732d09 req=(F, G, 1)
+    executed seq=9 (D, E, 1) -> SUCCESS balance(D)=10
+    PRE-PREPARE seq=11 digest=3be9fd67 req=(E, F, 1)
+    executed seq=10 (F, G, 1) -> SUCCESS balance(F)=10
+    PRE-PREPARE seq=12 digest=9139fcf7 req=(G, H, 1)
+    executed seq=11 (E, F, 1) -> SUCCESS balance(E)=10
+    PRE-PREPARE seq=13 digest=61efcca9 req=(F, G, 1)
+    executed seq=12 (G, H, 1) -> SUCCESS balance(G)=10
+    PRE-PREPARE seq=14 digest=cbcdc7b3 req=(H, I, 1)
+    executed seq=13 (F, G, 1) -> SUCCESS balance(F)=10
+    PRE-PREPARE seq=15 digest=c845b838 req=(G, H, 1)
+    executed seq=14 (H, I, 1) -> SUCCESS balance(H)=10
+    PRE-PREPARE seq=16 digest=1b7d4ef1 req=(I, J, 1)
+    executed seq=15 (G, H, 1) -> SUCCESS balance(G)=10
+    PRE-PREPARE seq=17 digest=6cd7f10e req=(H, I, 1)
+    PRE-PREPARE seq=18 digest=d3d180c2 req=(J, A, 1)
+    executed seq=16 (I, J, 1) -> SUCCESS balance(I)=10
+    executed seq=17 (H, I, 1) -> SUCCESS balance(H)=10
+    PRE-PREPARE seq=19 digest=70e03ab3 req=(I, J, 1)
+    executed seq=18 (J, A, 1) -> SUCCESS balance(J)=10
+    PRE-PREPARE seq=20 digest=776b8c37 req=(J, A, 1)
+    executed seq=19 (I, J, 1) -> SUCCESS balance(I)=10
+    executed seq=20 (J, A, 1) -> SUCCESS balance(J)=10
+
+-- PrintLog(n2) --
+node=n2 alive=false view=1 leader=n1 byzantine=none
+executed=20 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=21219050 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=1  status=E  digest=0e6f12b9 req=(A, B, 1)      client=A ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=1  status=E  digest=1eb273e3 req=(B, C, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=1  status=E  digest=15ba81ad req=(B, C, 1)      client=B ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=1  status=E  digest=d0f3da1f req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=6   view=1  status=E  digest=7b76f7b1 req=(C, D, 1)      client=C ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=7   view=1  status=E  digest=498fe13b req=(D, E, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=8   view=1  status=E  digest=45b21fcc req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=9   view=1  status=E  digest=4e3a5f36 req=(D, E, 1)      client=D ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=10  view=1  status=E  digest=3c732d09 req=(F, G, 1)      client=F ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=11  view=1  status=E  digest=3be9fd67 req=(E, F, 1)      client=E ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=12  view=1  status=E  digest=9139fcf7 req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=13  view=1  status=E  digest=61efcca9 req=(F, G, 1)      client=F ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=14  view=1  status=E  digest=cbcdc7b3 req=(H, I, 1)      client=H ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=15  view=1  status=E  digest=c845b838 req=(G, H, 1)      client=G ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=16  view=1  status=E  digest=1b7d4ef1 req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=17  view=1  status=E  digest=6cd7f10e req=(H, I, 1)      client=H ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=18  view=1  status=E  digest=d3d180c2 req=(J, A, 1)      client=J ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=19  view=1  status=E  digest=70e03ab3 req=(I, J, 1)      client=I ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=20  view=1  status=E  digest=776b8c37 req=(J, A, 1)      client=J ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=21219050 req=(A, B, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    PP seq=2 digest=0e6f12b9 req=(A, B, 1)
+    executed seq=2 (A, B, 1) -> SUCCESS balance(A)=8
+    PP seq=3 digest=1eb273e3 req=(B, C, 1)
+    executed seq=3 (B, C, 1) -> SUCCESS balance(B)=11
+    PP seq=4 digest=15ba81ad req=(B, C, 1)
+    PP seq=5 digest=d0f3da1f req=(C, D, 1)
+    executed seq=4 (B, C, 1) -> SUCCESS balance(B)=10
+    executed seq=5 (C, D, 1) -> SUCCESS balance(C)=11
+    PP seq=6 digest=7b76f7b1 req=(C, D, 1)
+    PP seq=7 digest=498fe13b req=(D, E, 1)
+    executed seq=6 (C, D, 1) -> SUCCESS balance(C)=10
+    executed seq=7 (D, E, 1) -> SUCCESS balance(D)=11
+    PP seq=8 digest=45b21fcc req=(E, F, 1)
+    PP seq=9 digest=4e3a5f36 req=(D, E, 1)
+    executed seq=8 (E, F, 1) -> SUCCESS balance(E)=10
+    PP seq=10 digest=3c732d09 req=(F, G, 1)
+    executed seq=9 (D, E, 1) -> SUCCESS balance(D)=10
+    PP seq=11 digest=3be9fd67 req=(E, F, 1)
+    executed seq=10 (F, G, 1) -> SUCCESS balance(F)=10
+    PP seq=12 digest=9139fcf7 req=(G, H, 1)
+    executed seq=11 (E, F, 1) -> SUCCESS balance(E)=10
+    PP seq=13 digest=61efcca9 req=(F, G, 1)
+    executed seq=12 (G, H, 1) -> SUCCESS balance(G)=10
+    PP seq=14 digest=cbcdc7b3 req=(H, I, 1)
+    executed seq=13 (F, G, 1) -> SUCCESS balance(F)=10
+    PP seq=15 digest=c845b838 req=(G, H, 1)
+    executed seq=14 (H, I, 1) -> SUCCESS balance(H)=10
+    PP seq=16 digest=1b7d4ef1 req=(I, J, 1)
+    executed seq=15 (G, H, 1) -> SUCCESS balance(G)=10
+    PP seq=17 digest=6cd7f10e req=(H, I, 1)
+    PP seq=18 digest=d3d180c2 req=(J, A, 1)
+    executed seq=16 (I, J, 1) -> SUCCESS balance(I)=10
+    executed seq=17 (H, I, 1) -> SUCCESS balance(H)=10
+    PP seq=19 digest=70e03ab3 req=(I, J, 1)
+    executed seq=18 (J, A, 1) -> SUCCESS balance(J)=10
+    PP seq=20 digest=776b8c37 req=(J, A, 1)
+    executed seq=19 (I, J, 1) -> SUCCESS balance(I)=10
+    executed seq=20 (J, A, 1) -> SUCCESS balance(J)=10
+
+-- PrintLog(n3) --
+node=n3 alive=false view=1 leader=n1 byzantine=none
+executed=20 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=21219050 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=1  status=E  digest=0e6f12b9 req=(A, B, 1)      client=A ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=1  status=E  digest=1eb273e3 req=(B, C, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=1  status=E  digest=15ba81ad req=(B, C, 1)      client=B ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=1  status=E  digest=d0f3da1f req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=6   view=1  status=E  digest=7b76f7b1 req=(C, D, 1)      client=C ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=7   view=1  status=E  digest=498fe13b req=(D, E, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=8   view=1  status=E  digest=45b21fcc req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=9   view=1  status=E  digest=4e3a5f36 req=(D, E, 1)      client=D ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=10  view=1  status=E  digest=3c732d09 req=(F, G, 1)      client=F ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=11  view=1  status=E  digest=3be9fd67 req=(E, F, 1)      client=E ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=12  view=1  status=E  digest=9139fcf7 req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=13  view=1  status=E  digest=61efcca9 req=(F, G, 1)      client=F ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=14  view=1  status=E  digest=cbcdc7b3 req=(H, I, 1)      client=H ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=15  view=1  status=E  digest=c845b838 req=(G, H, 1)      client=G ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=16  view=1  status=E  digest=1b7d4ef1 req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=17  view=1  status=E  digest=6cd7f10e req=(H, I, 1)      client=H ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=18  view=1  status=E  digest=d3d180c2 req=(J, A, 1)      client=J ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=19  view=1  status=E  digest=70e03ab3 req=(I, J, 1)      client=I ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=20  view=1  status=E  digest=776b8c37 req=(J, A, 1)      client=J ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=21219050 req=(A, B, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    PP seq=2 digest=0e6f12b9 req=(A, B, 1)
+    executed seq=2 (A, B, 1) -> SUCCESS balance(A)=8
+    PP seq=3 digest=1eb273e3 req=(B, C, 1)
+    executed seq=3 (B, C, 1) -> SUCCESS balance(B)=11
+    PP seq=4 digest=15ba81ad req=(B, C, 1)
+    PP seq=5 digest=d0f3da1f req=(C, D, 1)
+    executed seq=4 (B, C, 1) -> SUCCESS balance(B)=10
+    executed seq=5 (C, D, 1) -> SUCCESS balance(C)=11
+    PP seq=6 digest=7b76f7b1 req=(C, D, 1)
+    PP seq=7 digest=498fe13b req=(D, E, 1)
+    executed seq=6 (C, D, 1) -> SUCCESS balance(C)=10
+    executed seq=7 (D, E, 1) -> SUCCESS balance(D)=11
+    PP seq=8 digest=45b21fcc req=(E, F, 1)
+    PP seq=9 digest=4e3a5f36 req=(D, E, 1)
+    executed seq=8 (E, F, 1) -> SUCCESS balance(E)=10
+    PP seq=10 digest=3c732d09 req=(F, G, 1)
+    executed seq=9 (D, E, 1) -> SUCCESS balance(D)=10
+    PP seq=11 digest=3be9fd67 req=(E, F, 1)
+    executed seq=10 (F, G, 1) -> SUCCESS balance(F)=10
+    PP seq=12 digest=9139fcf7 req=(G, H, 1)
+    executed seq=11 (E, F, 1) -> SUCCESS balance(E)=10
+    PP seq=13 digest=61efcca9 req=(F, G, 1)
+    executed seq=12 (G, H, 1) -> SUCCESS balance(G)=10
+    PP seq=14 digest=cbcdc7b3 req=(H, I, 1)
+    executed seq=13 (F, G, 1) -> SUCCESS balance(F)=10
+    PP seq=15 digest=c845b838 req=(G, H, 1)
+    executed seq=14 (H, I, 1) -> SUCCESS balance(H)=10
+    PP seq=16 digest=1b7d4ef1 req=(I, J, 1)
+    executed seq=15 (G, H, 1) -> SUCCESS balance(G)=10
+    PP seq=17 digest=6cd7f10e req=(H, I, 1)
+    PP seq=18 digest=d3d180c2 req=(J, A, 1)
+    executed seq=16 (I, J, 1) -> SUCCESS balance(I)=10
+    executed seq=17 (H, I, 1) -> SUCCESS balance(H)=10
+    PP seq=19 digest=70e03ab3 req=(I, J, 1)
+    executed seq=18 (J, A, 1) -> SUCCESS balance(J)=10
+    PP seq=20 digest=776b8c37 req=(J, A, 1)
+    executed seq=19 (I, J, 1) -> SUCCESS balance(I)=10
+    executed seq=20 (J, A, 1) -> SUCCESS balance(J)=10
+
+-- PrintLog(n4) --
+node=n4 alive=false view=1 leader=n1 byzantine=none
+executed=20 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=21219050 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=1  status=E  digest=0e6f12b9 req=(A, B, 1)      client=A ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=1  status=E  digest=1eb273e3 req=(B, C, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=1  status=E  digest=15ba81ad req=(B, C, 1)      client=B ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=1  status=E  digest=d0f3da1f req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=6   view=1  status=E  digest=7b76f7b1 req=(C, D, 1)      client=C ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=7   view=1  status=E  digest=498fe13b req=(D, E, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=8   view=1  status=E  digest=45b21fcc req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=9   view=1  status=E  digest=4e3a5f36 req=(D, E, 1)      client=D ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=10  view=1  status=E  digest=3c732d09 req=(F, G, 1)      client=F ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=11  view=1  status=E  digest=3be9fd67 req=(E, F, 1)      client=E ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=12  view=1  status=E  digest=9139fcf7 req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=13  view=1  status=E  digest=61efcca9 req=(F, G, 1)      client=F ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=14  view=1  status=E  digest=cbcdc7b3 req=(H, I, 1)      client=H ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=15  view=1  status=E  digest=c845b838 req=(G, H, 1)      client=G ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=16  view=1  status=E  digest=1b7d4ef1 req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=17  view=1  status=E  digest=6cd7f10e req=(H, I, 1)      client=H ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=18  view=1  status=E  digest=d3d180c2 req=(J, A, 1)      client=J ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=19  view=1  status=E  digest=70e03ab3 req=(I, J, 1)      client=I ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=20  view=1  status=E  digest=776b8c37 req=(J, A, 1)      client=J ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=21219050 req=(A, B, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    PP seq=2 digest=0e6f12b9 req=(A, B, 1)
+    executed seq=2 (A, B, 1) -> SUCCESS balance(A)=8
+    PP seq=3 digest=1eb273e3 req=(B, C, 1)
+    executed seq=3 (B, C, 1) -> SUCCESS balance(B)=11
+    PP seq=4 digest=15ba81ad req=(B, C, 1)
+    PP seq=5 digest=d0f3da1f req=(C, D, 1)
+    executed seq=4 (B, C, 1) -> SUCCESS balance(B)=10
+    executed seq=5 (C, D, 1) -> SUCCESS balance(C)=11
+    PP seq=6 digest=7b76f7b1 req=(C, D, 1)
+    PP seq=7 digest=498fe13b req=(D, E, 1)
+    executed seq=6 (C, D, 1) -> SUCCESS balance(C)=10
+    executed seq=7 (D, E, 1) -> SUCCESS balance(D)=11
+    PP seq=8 digest=45b21fcc req=(E, F, 1)
+    PP seq=9 digest=4e3a5f36 req=(D, E, 1)
+    executed seq=8 (E, F, 1) -> SUCCESS balance(E)=10
+    PP seq=10 digest=3c732d09 req=(F, G, 1)
+    executed seq=9 (D, E, 1) -> SUCCESS balance(D)=10
+    PP seq=11 digest=3be9fd67 req=(E, F, 1)
+    executed seq=10 (F, G, 1) -> SUCCESS balance(F)=10
+    PP seq=12 digest=9139fcf7 req=(G, H, 1)
+    executed seq=11 (E, F, 1) -> SUCCESS balance(E)=10
+    PP seq=13 digest=61efcca9 req=(F, G, 1)
+    executed seq=12 (G, H, 1) -> SUCCESS balance(G)=10
+    PP seq=14 digest=cbcdc7b3 req=(H, I, 1)
+    executed seq=13 (F, G, 1) -> SUCCESS balance(F)=10
+    PP seq=15 digest=c845b838 req=(G, H, 1)
+    executed seq=14 (H, I, 1) -> SUCCESS balance(H)=10
+    PP seq=16 digest=1b7d4ef1 req=(I, J, 1)
+    executed seq=15 (G, H, 1) -> SUCCESS balance(G)=10
+    PP seq=17 digest=6cd7f10e req=(H, I, 1)
+    PP seq=18 digest=d3d180c2 req=(J, A, 1)
+    executed seq=16 (I, J, 1) -> SUCCESS balance(I)=10
+    executed seq=17 (H, I, 1) -> SUCCESS balance(H)=10
+    PP seq=19 digest=70e03ab3 req=(I, J, 1)
+    executed seq=18 (J, A, 1) -> SUCCESS balance(J)=10
+    PP seq=20 digest=776b8c37 req=(J, A, 1)
+    executed seq=19 (I, J, 1) -> SUCCESS balance(I)=10
+    executed seq=20 (J, A, 1) -> SUCCESS balance(J)=10
+
+-- PrintLog(n5) --
+node=n5 alive=false view=1 leader=n1 byzantine=none
+executed=20 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=21219050 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=1  status=E  digest=0e6f12b9 req=(A, B, 1)      client=A ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=1  status=E  digest=1eb273e3 req=(B, C, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=1  status=E  digest=15ba81ad req=(B, C, 1)      client=B ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=1  status=E  digest=d0f3da1f req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=6   view=1  status=E  digest=7b76f7b1 req=(C, D, 1)      client=C ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=7   view=1  status=E  digest=498fe13b req=(D, E, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=8   view=1  status=E  digest=45b21fcc req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=9   view=1  status=E  digest=4e3a5f36 req=(D, E, 1)      client=D ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=10  view=1  status=E  digest=3c732d09 req=(F, G, 1)      client=F ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=11  view=1  status=E  digest=3be9fd67 req=(E, F, 1)      client=E ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=12  view=1  status=E  digest=9139fcf7 req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=13  view=1  status=E  digest=61efcca9 req=(F, G, 1)      client=F ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=14  view=1  status=E  digest=cbcdc7b3 req=(H, I, 1)      client=H ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=15  view=1  status=E  digest=c845b838 req=(G, H, 1)      client=G ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=16  view=1  status=E  digest=1b7d4ef1 req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=17  view=1  status=E  digest=6cd7f10e req=(H, I, 1)      client=H ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=18  view=1  status=E  digest=d3d180c2 req=(J, A, 1)      client=J ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=19  view=1  status=E  digest=70e03ab3 req=(I, J, 1)      client=I ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=20  view=1  status=E  digest=776b8c37 req=(J, A, 1)      client=J ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=21219050 req=(A, B, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    PP seq=2 digest=0e6f12b9 req=(A, B, 1)
+    executed seq=2 (A, B, 1) -> SUCCESS balance(A)=8
+    PP seq=3 digest=1eb273e3 req=(B, C, 1)
+    executed seq=3 (B, C, 1) -> SUCCESS balance(B)=11
+    PP seq=4 digest=15ba81ad req=(B, C, 1)
+    PP seq=5 digest=d0f3da1f req=(C, D, 1)
+    executed seq=4 (B, C, 1) -> SUCCESS balance(B)=10
+    executed seq=5 (C, D, 1) -> SUCCESS balance(C)=11
+    PP seq=6 digest=7b76f7b1 req=(C, D, 1)
+    PP seq=7 digest=498fe13b req=(D, E, 1)
+    executed seq=6 (C, D, 1) -> SUCCESS balance(C)=10
+    executed seq=7 (D, E, 1) -> SUCCESS balance(D)=11
+    PP seq=8 digest=45b21fcc req=(E, F, 1)
+    PP seq=9 digest=4e3a5f36 req=(D, E, 1)
+    executed seq=8 (E, F, 1) -> SUCCESS balance(E)=10
+    PP seq=10 digest=3c732d09 req=(F, G, 1)
+    executed seq=9 (D, E, 1) -> SUCCESS balance(D)=10
+    PP seq=11 digest=3be9fd67 req=(E, F, 1)
+    executed seq=10 (F, G, 1) -> SUCCESS balance(F)=10
+    PP seq=12 digest=9139fcf7 req=(G, H, 1)
+    executed seq=11 (E, F, 1) -> SUCCESS balance(E)=10
+    PP seq=13 digest=61efcca9 req=(F, G, 1)
+    executed seq=12 (G, H, 1) -> SUCCESS balance(G)=10
+    PP seq=14 digest=cbcdc7b3 req=(H, I, 1)
+    executed seq=13 (F, G, 1) -> SUCCESS balance(F)=10
+    PP seq=15 digest=c845b838 req=(G, H, 1)
+    executed seq=14 (H, I, 1) -> SUCCESS balance(H)=10
+    PP seq=16 digest=1b7d4ef1 req=(I, J, 1)
+    executed seq=15 (G, H, 1) -> SUCCESS balance(G)=10
+    PP seq=17 digest=6cd7f10e req=(H, I, 1)
+    PP seq=18 digest=d3d180c2 req=(J, A, 1)
+    executed seq=16 (I, J, 1) -> SUCCESS balance(I)=10
+    executed seq=17 (H, I, 1) -> SUCCESS balance(H)=10
+    PP seq=19 digest=70e03ab3 req=(I, J, 1)
+    executed seq=18 (J, A, 1) -> SUCCESS balance(J)=10
+    PP seq=20 digest=776b8c37 req=(J, A, 1)
+    executed seq=19 (I, J, 1) -> SUCCESS balance(I)=10
+    executed seq=20 (J, A, 1) -> SUCCESS balance(J)=10
+
+-- PrintLog(n6) --
+node=n6 alive=false view=1 leader=n1 byzantine=none
+executed=20 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=21219050 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=1  status=E  digest=0e6f12b9 req=(A, B, 1)      client=A ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=1  status=E  digest=1eb273e3 req=(B, C, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=1  status=E  digest=15ba81ad req=(B, C, 1)      client=B ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=1  status=E  digest=d0f3da1f req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=6   view=1  status=E  digest=7b76f7b1 req=(C, D, 1)      client=C ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=7   view=1  status=E  digest=498fe13b req=(D, E, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=8   view=1  status=E  digest=45b21fcc req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=9   view=1  status=E  digest=4e3a5f36 req=(D, E, 1)      client=D ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=10  view=1  status=E  digest=3c732d09 req=(F, G, 1)      client=F ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=11  view=1  status=E  digest=3be9fd67 req=(E, F, 1)      client=E ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=12  view=1  status=E  digest=9139fcf7 req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=13  view=1  status=E  digest=61efcca9 req=(F, G, 1)      client=F ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=14  view=1  status=E  digest=cbcdc7b3 req=(H, I, 1)      client=H ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=15  view=1  status=E  digest=c845b838 req=(G, H, 1)      client=G ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=16  view=1  status=E  digest=1b7d4ef1 req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=17  view=1  status=E  digest=6cd7f10e req=(H, I, 1)      client=H ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=18  view=1  status=E  digest=d3d180c2 req=(J, A, 1)      client=J ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=19  view=1  status=E  digest=70e03ab3 req=(I, J, 1)      client=I ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=20  view=1  status=E  digest=776b8c37 req=(J, A, 1)      client=J ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=21219050 req=(A, B, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    PP seq=2 digest=0e6f12b9 req=(A, B, 1)
+    executed seq=2 (A, B, 1) -> SUCCESS balance(A)=8
+    PP seq=3 digest=1eb273e3 req=(B, C, 1)
+    executed seq=3 (B, C, 1) -> SUCCESS balance(B)=11
+    PP seq=4 digest=15ba81ad req=(B, C, 1)
+    PP seq=5 digest=d0f3da1f req=(C, D, 1)
+    executed seq=4 (B, C, 1) -> SUCCESS balance(B)=10
+    executed seq=5 (C, D, 1) -> SUCCESS balance(C)=11
+    PP seq=6 digest=7b76f7b1 req=(C, D, 1)
+    PP seq=7 digest=498fe13b req=(D, E, 1)
+    executed seq=6 (C, D, 1) -> SUCCESS balance(C)=10
+    executed seq=7 (D, E, 1) -> SUCCESS balance(D)=11
+    PP seq=8 digest=45b21fcc req=(E, F, 1)
+    PP seq=9 digest=4e3a5f36 req=(D, E, 1)
+    executed seq=8 (E, F, 1) -> SUCCESS balance(E)=10
+    PP seq=10 digest=3c732d09 req=(F, G, 1)
+    executed seq=9 (D, E, 1) -> SUCCESS balance(D)=10
+    PP seq=11 digest=3be9fd67 req=(E, F, 1)
+    executed seq=10 (F, G, 1) -> SUCCESS balance(F)=10
+    PP seq=12 digest=9139fcf7 req=(G, H, 1)
+    executed seq=11 (E, F, 1) -> SUCCESS balance(E)=10
+    PP seq=13 digest=61efcca9 req=(F, G, 1)
+    executed seq=12 (G, H, 1) -> SUCCESS balance(G)=10
+    PP seq=14 digest=cbcdc7b3 req=(H, I, 1)
+    executed seq=13 (F, G, 1) -> SUCCESS balance(F)=10
+    PP seq=15 digest=c845b838 req=(G, H, 1)
+    executed seq=14 (H, I, 1) -> SUCCESS balance(H)=10
+    PP seq=16 digest=1b7d4ef1 req=(I, J, 1)
+    executed seq=15 (G, H, 1) -> SUCCESS balance(G)=10
+    PP seq=17 digest=6cd7f10e req=(H, I, 1)
+    PP seq=18 digest=d3d180c2 req=(J, A, 1)
+    executed seq=16 (I, J, 1) -> SUCCESS balance(I)=10
+    executed seq=17 (H, I, 1) -> SUCCESS balance(H)=10
+    PP seq=19 digest=70e03ab3 req=(I, J, 1)
+    executed seq=18 (J, A, 1) -> SUCCESS balance(J)=10
+    PP seq=20 digest=776b8c37 req=(J, A, 1)
+    executed seq=19 (I, J, 1) -> SUCCESS balance(I)=10
+    executed seq=20 (J, A, 1) -> SUCCESS balance(J)=10
+
+-- PrintLog(n7) --
+node=n7 alive=false view=1 leader=n1 byzantine=[dark(n1, n2)]
+executed=20 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=40 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=E  digest=21219050 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=2   view=1  status=E  digest=0e6f12b9 req=(A, B, 1)      client=A ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=1  status=E  digest=1eb273e3 req=(B, C, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=1  status=E  digest=15ba81ad req=(B, C, 1)      client=B ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=1  status=E  digest=d0f3da1f req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=6   view=1  status=E  digest=7b76f7b1 req=(C, D, 1)      client=C ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=7   view=1  status=E  digest=498fe13b req=(D, E, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=8   view=1  status=E  digest=45b21fcc req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=9   view=1  status=E  digest=4e3a5f36 req=(D, E, 1)      client=D ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=10  view=1  status=E  digest=3c732d09 req=(F, G, 1)      client=F ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=11  view=1  status=E  digest=3be9fd67 req=(E, F, 1)      client=E ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=12  view=1  status=E  digest=9139fcf7 req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=13  view=1  status=E  digest=61efcca9 req=(F, G, 1)      client=F ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=14  view=1  status=E  digest=cbcdc7b3 req=(H, I, 1)      client=H ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=15  view=1  status=E  digest=c845b838 req=(G, H, 1)      client=G ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=16  view=1  status=E  digest=1b7d4ef1 req=(I, J, 1)      client=I ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=17  view=1  status=E  digest=6cd7f10e req=(H, I, 1)      client=H ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=18  view=1  status=E  digest=d3d180c2 req=(J, A, 1)      client=J ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=19  view=1  status=E  digest=70e03ab3 req=(I, J, 1)      client=I ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=20  view=1  status=E  digest=776b8c37 req=(J, A, 1)      client=J ts=2 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  events:
+    PP seq=1 digest=21219050 req=(A, B, 1)
+    executed seq=1 (A, B, 1) -> SUCCESS balance(A)=9
+    PP seq=2 digest=0e6f12b9 req=(A, B, 1)
+    executed seq=2 (A, B, 1) -> SUCCESS balance(A)=8
+    PP seq=3 digest=1eb273e3 req=(B, C, 1)
+    executed seq=3 (B, C, 1) -> SUCCESS balance(B)=11
+    PP seq=4 digest=15ba81ad req=(B, C, 1)
+    PP seq=5 digest=d0f3da1f req=(C, D, 1)
+    executed seq=4 (B, C, 1) -> SUCCESS balance(B)=10
+    executed seq=5 (C, D, 1) -> SUCCESS balance(C)=11
+    PP seq=6 digest=7b76f7b1 req=(C, D, 1)
+    PP seq=7 digest=498fe13b req=(D, E, 1)
+    executed seq=6 (C, D, 1) -> SUCCESS balance(C)=10
+    executed seq=7 (D, E, 1) -> SUCCESS balance(D)=11
+    PP seq=8 digest=45b21fcc req=(E, F, 1)
+    PP seq=9 digest=4e3a5f36 req=(D, E, 1)
+    executed seq=8 (E, F, 1) -> SUCCESS balance(E)=10
+    PP seq=10 digest=3c732d09 req=(F, G, 1)
+    executed seq=9 (D, E, 1) -> SUCCESS balance(D)=10
+    PP seq=11 digest=3be9fd67 req=(E, F, 1)
+    executed seq=10 (F, G, 1) -> SUCCESS balance(F)=10
+    PP seq=12 digest=9139fcf7 req=(G, H, 1)
+    executed seq=11 (E, F, 1) -> SUCCESS balance(E)=10
+    PP seq=13 digest=61efcca9 req=(F, G, 1)
+    executed seq=12 (G, H, 1) -> SUCCESS balance(G)=10
+    PP seq=14 digest=cbcdc7b3 req=(H, I, 1)
+    executed seq=13 (F, G, 1) -> SUCCESS balance(F)=10
+    PP seq=15 digest=c845b838 req=(G, H, 1)
+    executed seq=14 (H, I, 1) -> SUCCESS balance(H)=10
+    PP seq=16 digest=1b7d4ef1 req=(I, J, 1)
+    executed seq=15 (G, H, 1) -> SUCCESS balance(G)=10
+    PP seq=17 digest=6cd7f10e req=(H, I, 1)
+    PP seq=18 digest=d3d180c2 req=(J, A, 1)
+    executed seq=16 (I, J, 1) -> SUCCESS balance(I)=10
+    executed seq=17 (H, I, 1) -> SUCCESS balance(H)=10
+    PP seq=19 digest=70e03ab3 req=(I, J, 1)
+    executed seq=18 (J, A, 1) -> SUCCESS balance(J)=10
+    PP seq=20 digest=776b8c37 req=(J, A, 1)
+    executed seq=19 (I, J, 1) -> SUCCESS balance(I)=10
+    executed seq=20 (J, A, 1) -> SUCCESS balance(J)=10
