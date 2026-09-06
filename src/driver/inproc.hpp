@@ -32,6 +32,14 @@ struct InProcOptions {
     int retries = 4;
     client::Duration timeout = std::chrono::seconds(1);
     int retry_locked = 0;
+
+    // admin_wait bounds an administrative round trip.  It is worth raising
+    // well above the client's default in tests: a flush recreates every
+    // replica's database file and fsyncs it, so the first flush of a
+    // deployment is nine parallel fsyncs, which on a busy machine takes far
+    // longer than any protocol step and has nothing to do with what the test
+    // is measuring.  Zero keeps the client's own default.
+    client::Duration admin_wait{};
 };
 
 class InProc {

@@ -165,17 +165,49 @@ setting produces must stay visible in its outcome mix.
 ctest --test-dir build --output-on-failure
 ```
 
-registers three suites of the doctest binary `build\shardbank_tests.exe`:
+registers four suites of the doctest binary `build\shardbank_tests.exe`:
 
 | suite | what it covers |
 |---|---|
 | `unit` | the codec round trips, the CSV parser, the shard mapping for K=3 and K=5, the SQLite store, both transports, the zipfian generator, the partitioner, and the replica's state machine driven directly (locks, WAL undo, every 2PC path, new-view gap filling, the reply cache, flush, a disconnected node) |
 | `system` | whole test sets: every set of all three CSVs runs in one process on the in-memory transport, through the same driver, client and node code the binary uses, asserting the balance tables of the Go tests and the invariants; plus the recovery and catch-up cases, which use the in-memory network's message filter to hold a `COMMIT` (or a recovery `SYNC`) back and then require the replica to catch up on nothing but heartbeats |
 | `process` | nine replica processes of the real binary over loopback TCP; it skips cleanly when the ports are busy |
+| `baseline` | the regression that holds the bonus features honest: every supplied test file is replayed end to end and compared, line for line, with the report the binary printed *before* the bonus work |
 
 The suites are also runnable directly:
 `build\shardbank_tests.exe --test-suite=system`. Measured on this machine the
-whole of `ctest` takes about a minute.
+`unit`, `system` and `process` suites together take about a minute, and
+`baseline` about three more.
+
+#### The baseline suite
+
+The two bonus features below (the termination protocol of section 5 and the
+consistency levels of section 7) must not change what a plain run prints. A run
+with no new flags, over a test file whose rows name no consistency level, has to
+produce exactly the report the project produced before them.
+
+`tests\baseline\` holds those reports, captured from `shardbank_cpp.exe` as it
+stood at `645e158`: all three test files at the default window and again with
+`--serial`, plus the five-by-five run of set 15. `test\test_baseline.cpp`
+replays the same files through the driver and compares.
+
+What it does *not* compare is the handful of things two runs of the same binary
+genuinely disagree about, each blanked out by one substitution with a reason:
+wall-clock figures in every shape the report writes them; the `note: locks still
+held` line; ballot numbers and the entry list a new leader carried forward;
+whether a transfer had to be re-submitted past a lock, and how often; which
+replica of a cluster answered, and how many views a set installed — leadership
+is demand-driven and the eligible replicas are staggered by 40 ms, so a
+scheduling hiccup on a shared machine hands a cluster to another of its nodes.
+Everything else must match: the order of the rows, every status, every balance
+in `PrintDB`, and every line of `Performance`. Set 4 of `testcases.csv` and of
+`testcases_new.csv` is compared in the `--serial` run only, where no race
+decides which of its four contending transfers wins the lock.
+
+The comparison runs in this process on the in-memory transport, with the
+protocol timers and client budgets of a real run. Setting
+`SHARDBANK_BASELINE_EXE` to a built binary compares the real nine-process
+deployment instead, which also passes.
 
 Since ThreadSanitizer is not available on MinGW, the defence against data races
 is structural (section 2): every replica and the client hub is a single-threaded

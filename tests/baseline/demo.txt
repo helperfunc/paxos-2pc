@@ -1,0 +1,162 @@
+shardbank: 3 clusters x 3 nodes, 9000 data items, window 16
+
+=== set 1 ===
+live nodes: n1, n2, n4, n5, n7, n8
+  (2001, 5001, 1)        -> success (15ms, n1)
+  (5002, 6001, 1)        -> success (59ms, n4)
+  (6002, 2002, 1)        -> success (59ms, n7)
+  (2003, 6003, 1)        -> success (59ms, n1)
+  (5003, 2004, 1)        -> success (15ms, n4)
+  (6004, 5004, 1)        -> success (59ms, n7)
+  set wall time 0.061s, 6/6 committed
+
+PrintDB: 12 modified item(s)
+  n1: 2001: 9, 2002: 11, 2003: 9, 2004: 11
+  n2: 2001: 9, 2002: 11, 2003: 9, 2004: 11
+  n3: 2001: unchanged, 2002: unchanged, 2003: unchanged, 2004: unchanged
+  n4: 5001: 11, 5002: 9, 5003: 9, 5004: 11
+  n5: 5001: 11, 5002: 9, 5003: 9, 5004: 11
+  n6: 5001: unchanged, 5002: unchanged, 5003: unchanged, 5004: unchanged
+  n7: 6001: 11, 6002: 9, 6003: 11, 6004: 9
+  n8: 6001: 11, 6002: 9, 6003: 11, 6004: 9
+  n9: 6001: unchanged, 6002: unchanged, 6003: unchanged, 6004: unchanged
+  shard totals from the most up-to-date replica of each cluster: c1=30000 c2=30000 c3=30000
+  system total: 90000 (expected 90000)
+
+PrintView: 3 new-view message(s)
+  <NEW-VIEW, ballot=(1,1), cluster=c1, leader=n1, entries=0> received by n2
+  <NEW-VIEW, ballot=(1,4), cluster=c2, leader=n4, entries=0> received by n5
+  <NEW-VIEW, ballot=(2,7), cluster=c3, leader=n7, entries=0> received by n8
+
+Performance (measured at the client, send -> reply)
+  transactions submitted : 6
+  replies received       : 6
+  committed              : 6
+  wall time              : 0.061 s
+  throughput             : 99.1 committed txn/s
+  latency  mean/median   : 44.36 ms / 59.10 ms
+  latency  p99/max       : 59.37 ms / 59.37 ms
+
+  invariant: total balance preserved
+
+=== set 2 ===
+live nodes: n1, n2, n3, n4, n5, n6, n7, n8, n9
+  (1001, 4001, 1)        -> success (83ms, n1, 1 retry)
+  (1002, 4001, 1)        -> success (52ms, n1)
+  -- fail n1 --
+  -- fail n4 --
+  (1003, 4001, 1)        -> success (1231ms, n2)
+  -- fail n2 --
+  (4001, 1004, 1)        -> aborted (3049ms, n5)
+  set wall time 4.842s, 3/4 committed
+
+PrintDB: 4 modified item(s)
+  n1: 1001: 9, 1002: 9, 1003: unchanged
+  n2: 1001: 9, 1002: 9, 1003: 9
+  n3: 1001: 9, 1002: 9, 1003: 9
+  n4: 4001: 12
+  n5: 4001: 13
+  n6: 4001: 13
+  n7: (no items of this shard were modified)
+  n8: (no items of this shard were modified)
+  n9: (no items of this shard were modified)
+  shard totals from the most up-to-date replica of each cluster: c1=29997 c2=30003 c3=30000
+  system total: 90000 (expected 90000)
+
+PrintView: 4 new-view message(s)
+  <NEW-VIEW, ballot=(1,1), cluster=c1, leader=n1, entries=0> received by n2,n3
+  <NEW-VIEW, ballot=(2,2), cluster=c1, leader=n2, entries=6> received by n3
+      log: 1:P 1:C 2:P 2:A 3:P 3:C
+  <NEW-VIEW, ballot=(1,4), cluster=c2, leader=n4, entries=0> received by n5,n6
+  <NEW-VIEW, ballot=(2,5), cluster=c2, leader=n5, entries=5> received by n6
+      log: 1:P 1:C 2:A 3:P 3:C
+
+Performance (measured at the client, send -> reply)
+  transactions submitted : 4
+  replies received       : 4
+  committed              : 3
+  wall time              : 4.842 s
+  throughput             : 0.6 committed txn/s
+  latency  mean/median   : 1103.66 ms / 1230.65 ms
+  latency  p99/max       : 3048.60 ms / 3048.60 ms
+
+  invariant: total balance preserved
+
+=== set 3 ===
+live nodes: n1, n2, n3, n4, n5, n6, n7, n8, n9
+  (1, 3001, 1)           -> success (5ms, n1)
+  (2, 3, 1)              -> success (2ms, n1)
+  (4, 5, 1)              -> success (3ms, n1)
+  -- fail n2 --
+  (3001, 2, 1)           -> success (2ms, n4)
+  (3, 4, 1)              -> success (1ms, n1)
+  (1, 5, 1)              -> success (1ms, n1)
+  -- recover n2 --
+  (3, 3001, 1)           -> success (3ms, n1)
+  (4, 5, 1)              -> success (1ms, n1)
+  -- fail n1 --
+  (4, 3001, 1)           -> success (1071ms, n2)
+  set wall time 1.573s, 9/9 committed
+
+PrintDB: 6 modified item(s)
+  n1: 1: 8, 2: 10, 3: 9, 4: 9, 5: 13
+  n2: 1: 8, 2: 10, 3: 9, 4: 8, 5: 13
+  n3: 1: 8, 2: 10, 3: 9, 4: 8, 5: 13
+  n4: 3001: 12
+  n5: 3001: 12
+  n6: 3001: 12
+  n7: (no items of this shard were modified)
+  n8: (no items of this shard were modified)
+  n9: (no items of this shard were modified)
+  shard totals from the most up-to-date replica of each cluster: c1=29998 c2=30002 c3=30000
+  system total: 90000 (expected 90000)
+
+PrintView: 3 new-view message(s)
+  <NEW-VIEW, ballot=(1,1), cluster=c1, leader=n1, entries=0> received by n2,n3
+  <NEW-VIEW, ballot=(2,2), cluster=c1, leader=n2, entries=11> received by n3
+      log: 1:I 2:P 2:C 3:I 4:I 5:I 6:P 6:C 7:I 8:P 8:C
+  <NEW-VIEW, ballot=(1,4), cluster=c2, leader=n4, entries=0> received by n5,n6
+
+Performance (measured at the client, send -> reply)
+  transactions submitted : 9
+  replies received       : 9
+  committed              : 9
+  wall time              : 1.573 s
+  throughput             : 5.7 committed txn/s
+  latency  mean/median   : 121.16 ms / 2.48 ms
+  latency  p99/max       : 1070.85 ms / 1070.85 ms
+
+  invariant: total balance preserved
+
+=== set 4 ===
+live nodes: n1, n2, n3, n4, n5, n6, n7, n8, n9
+  (1, 3001, 1)           -> success (54ms, n1)
+  set wall time 0.057s, 1/1 committed
+
+PrintDB: 2 modified item(s)
+  n1: 1: 9
+  n2: 1: 9
+  n3: 1: 9
+  n4: 3001: 11
+  n5: 3001: 11
+  n6: 3001: 11
+  n7: (no items of this shard were modified)
+  n8: (no items of this shard were modified)
+  n9: (no items of this shard were modified)
+  shard totals from the most up-to-date replica of each cluster: c1=29999 c2=30001 c3=30000
+  system total: 90000 (expected 90000)
+
+PrintView: 2 new-view message(s)
+  <NEW-VIEW, ballot=(1,1), cluster=c1, leader=n1, entries=0> received by n2,n3
+  <NEW-VIEW, ballot=(1,4), cluster=c2, leader=n4, entries=0> received by n5,n6
+
+Performance (measured at the client, send -> reply)
+  transactions submitted : 1
+  replies received       : 1
+  committed              : 1
+  wall time              : 0.057 s
+  throughput             : 17.6 committed txn/s
+  latency  mean/median   : 54.31 ms / 54.31 ms
+  latency  p99/max       : 54.31 ms / 54.31 ms
+
+  invariant: total balance preserved

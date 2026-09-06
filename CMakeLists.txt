@@ -81,6 +81,7 @@ add_executable(shardbank_tests
   test/test_system.cpp
   test/test_recovery.cpp
   test/test_catchup.cpp
+  test/test_baseline.cpp
   test/test_process.cpp)
 target_compile_options(shardbank_tests PRIVATE ${PROJECT_WARNINGS})
 target_compile_definitions(shardbank_tests PRIVATE
@@ -93,6 +94,10 @@ add_dependencies(shardbank_tests shardbank)
 add_test(NAME unit COMMAND shardbank_tests --test-suite=unit)
 add_test(NAME system COMMAND shardbank_tests --test-suite=system)
 add_test(NAME process COMMAND shardbank_tests --test-suite=process)
+# The baseline comparison replays whole test files with the production
+# timers, so it is a test of its own rather than part of the system suite.
+add_test(NAME baseline COMMAND shardbank_tests --test-suite=baseline)
 set_tests_properties(unit PROPERTIES TIMEOUT 300)
 set_tests_properties(system PROPERTIES TIMEOUT 1800)
 set_tests_properties(process PROPERTIES TIMEOUT 600)
+set_tests_properties(baseline PROPERTIES TIMEOUT 1800)

@@ -50,6 +50,9 @@ std::expected<std::unique_ptr<InProc>, std::string> InProc::create(const InProcO
     co.retries = o.retries;
     co.timeout = o.timeout;
     co.retry_locked = o.retry_locked;
+    if (o.admin_wait > client::Duration{}) {
+        co.admin_wait = o.admin_wait;
+    }
     p->client = std::make_unique<client::Client>(co);
     client::Client* craw = p->client.get();
     auto ctr = transport::Mem::create(p->net, client::kEndpoint,
