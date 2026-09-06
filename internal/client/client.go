@@ -194,14 +194,6 @@ func (h *Hub) SetTimings(timeout time.Duration, minAttempts int, stallWindow tim
 	}
 }
 
-// SinceLastReply reports how long the hub has gone without accepting a reply
-// from any replica for any client.
-func (h *Hub) SinceLastReply() time.Duration {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	return time.Since(h.lastReply)
-}
-
 // Submit issues one request on behalf of client id and blocks until the
 // request completes or the client gives up.
 func (h *Hub) Submit(id string, t msg.ReqType, sender, receiver string, amount int) Outcome {

@@ -29,9 +29,6 @@ import (
 // new-views, checkpoints and state transfers. Only the two vote messages and
 // the proofs inside certificates change.
 
-// thresholdEnabled reports whether this replica is running the scheme.
-func (n *Node) thresholdEnabled() bool { return n.threshold }
-
 // party is this replica's threshold-signature party index.
 func (n *Node) party() int { return msg.PartyIndex(n.id) }
 
