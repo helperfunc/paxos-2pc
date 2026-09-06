@@ -47,7 +47,11 @@ void usage() {
       "  pbftbank_cpp run  --tests <file.csv> [--auto] [--sets 1,5] [--verbose] [--in-process]\n"
       "\n"
       "'pbftbank_cpp run' spawns the seven replica processes itself; 'pbftbank_cpp node' is\n"
-      "what it spawns and is rarely started by hand.\n",
+      "what it spawns and is rarely started by hand.\n"
+      "\n"
+      "The bonus features are off unless they are asked for, so that a plain run produces\n"
+      "the output the plain protocol produces:\n"
+      "  --checkpoint-period <n>   checkpoint every nth executed request\n",
       stderr);
 }
 
@@ -276,6 +280,7 @@ int run_driver(int argc, char** argv) {
   cfg.min_attempts = f.integer("max-retries", cfg.min_attempts);
   cfg.client_stall_window = f.duration("stall-window", cfg.client_stall_window);
   cfg.max_attempts = f.integer("max-attempts", cfg.max_attempts);
+  cfg.checkpoint_period = f.integer("checkpoint-period", cfg.checkpoint_period);
   cfg.stagger = f.duration("stagger", cfg.stagger);
   const std::string sets_flag = f.str("sets", "");
   if (!sets_flag.empty()) {

@@ -13,6 +13,7 @@
 
 #include "client/client.hpp"
 #include "driver/cluster.hpp"
+#include "node/node.hpp"
 #include "testcase/testcase.hpp"
 
 namespace driver {
@@ -37,6 +38,13 @@ struct Config {
   Millis client_stall_window{0};
   int max_attempts = client::kDefaultMaxAttempts;
   Millis set_deadline{90000};
+  // The bonus features, off unless their own flag is given.
+  //
+  // checkpoint_period is how many executed requests separate two checkpoints at
+  // every replica; zero disables checkpointing altogether. A bonus feature may
+  // not change the output of a plain run, so it waits for --checkpoint-period
+  // and for nothing else.
+  int checkpoint_period = node::kDefaultCheckpointPeriod;
   // first_epoch, when positive, makes this driver number its own flushes from
   // it rather than drawing from the process-wide counter. The flush epoch is
   // inside every signed body and therefore inside every request digest, so a
@@ -108,6 +116,11 @@ class Driver {
   void print_log(const std::string& id);
   void print_all_logs();
   void print_view();
+  // print_checkpoints reports every replica's checkpointing state: the period
+  // it is running, how far it has executed, the checkpoints it holds and how
+  // many replicas agreed on each, which of them are stable, and any state it
+  // fetched from a peer.
+  void print_checkpoints();
   std::vector<int> all_seqs();
 
   // segments splits the transaction list into maximal runs of the same kind so

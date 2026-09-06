@@ -175,6 +175,82 @@ struct Reply {
 using ReplyPtr = std::shared_ptr<const Reply>;
 
 // ---------------------------------------------------------------------------
+// Checkpointing
+// ---------------------------------------------------------------------------
+
+// ClientState is one client's entry in the checkpointed last-reply table: the
+// highest timestamp the replica has executed for that client and the reply it
+// produced. Carrying it in the checkpoint is what lets a replica that installs
+// somebody else's state keep the exactly-once guarantee afterwards.
+struct ClientState {
+  std::string client;
+  std::int64_t timestamp = 0;
+  std::string result;
+  int balance = 0;
+};
+
+// State is the part of a replica's state a checkpoint covers: the datastore and
+// the per-client last-reply table. Both are in a canonical order, sorted by
+// key, so two replicas that executed the same prefix of the same log produce
+// the same bytes.
+struct State {
+  std::vector<std::string> clients;
+  std::vector<int> balances;
+  std::vector<ClientState> replies;
+
+  // encode_into appends the canonical encoding. It is the input to the
+  // checkpoint digest.
+  void encode_into(common::SignEnc& e) const;
+  // digest is the state digest d that a CHECKPOINT message carries.
+  std::string digest() const;
+};
+
+// Checkpoint is the decentralised CHECKPOINT(n, d, i) message: replica i has
+// executed every request up to sequence number n and its state then digested to
+// d. No leader is involved.
+struct Checkpoint {
+  int epoch = 0;
+  int seq = 0;
+  std::string digest;
+  std::string from;
+  Sig sig;
+
+  std::vector<std::uint8_t> sign_bytes() const;
+  const std::string& signer() const { return from; }
+};
+using CheckpointPtr = std::shared_ptr<const Checkpoint>;
+
+// StateRequest asks a peer for the state it checkpointed at (seq, digest).
+struct StateRequest {
+  int epoch = 0;
+  int seq = 0;
+  std::string digest;
+  std::string from;
+  Sig sig;
+
+  std::vector<std::uint8_t> sign_bytes() const;
+  const std::string& signer() const { return from; }
+};
+using StateRequestPtr = std::shared_ptr<const StateRequest>;
+
+// StateResponse carries the checkpointed state back. The receiver re-digests
+// state and compares it with the digest in the certificate it already holds, so
+// a faulty peer cannot install anything: the signature says who sent it and the
+// digest says whether it is the state a quorum agreed on.
+struct StateResponse {
+  int epoch = 0;
+  int seq = 0;
+  std::string digest;
+  State state;
+  std::string from;
+  Sig sig;
+
+  std::vector<std::uint8_t> sign_bytes() const;
+  const std::string& signer() const { return from; }
+};
+using StateResponsePtr = std::shared_ptr<const StateResponse>;
+
+// ---------------------------------------------------------------------------
 // View change messages
 // ---------------------------------------------------------------------------
 
@@ -188,12 +264,19 @@ struct Prepared {
   std::vector<PreparePtr> prepares;
 };
 
-// ViewChange asks to move to new_view. min_s is always 0 because checkpointing
-// is not implemented.
+// ViewChange asks to move to new_view. min_s is the sequence number of the
+// sender's latest stable checkpoint, c is the certificate that proves it (2f+1
+// matching CHECKPOINT messages), and p holds only what the sender prepared
+// *above* min_s -- everything at or below it is covered by the checkpoint.
+// min_s is 0 and c empty when the sender has no stable checkpoint yet, which is
+// every set of every supplied file unless --checkpoint-period switched
+// checkpointing on.
 struct ViewChange {
   int epoch = 0;
   int new_view = 0;
   int min_s = 0;
+  std::string min_s_digest;
+  std::vector<CheckpointPtr> c;
   std::vector<Prepared> p;
   std::string from;
   Sig sig;
@@ -234,6 +317,9 @@ enum class Kind : std::uint8_t {
   kReply,
   kViewChange,
   kNewView,
+  kCheckpoint,
+  kStateRequest,
+  kStateResponse,
 };
 
 std::string kind_name(Kind k);
@@ -251,6 +337,9 @@ struct Envelope {
   ReplyPtr reply;
   ViewChangePtr view_change;
   NewViewPtr new_view;
+  CheckpointPtr checkpoint;
+  StateRequestPtr state_request;
+  StateResponsePtr state_response;
 };
 using EnvelopePtr = std::shared_ptr<const Envelope>;
 
@@ -271,6 +360,9 @@ void encode(common::Writer& w, const CommitCert& m);
 void encode(common::Writer& w, const Reply& m);
 void encode(common::Writer& w, const ViewChange& m);
 void encode(common::Writer& w, const NewView& m);
+void encode(common::Writer& w, const Checkpoint& m);
+void encode(common::Writer& w, const StateRequest& m);
+void encode(common::Writer& w, const StateResponse& m);
 
 common::Result<Request> decode_request(common::Reader& r);
 common::Result<PrePrepare> decode_pre_prepare(common::Reader& r);
@@ -281,5 +373,8 @@ common::Result<CommitCert> decode_commit_cert(common::Reader& r);
 common::Result<Reply> decode_reply(common::Reader& r);
 common::Result<ViewChange> decode_view_change(common::Reader& r);
 common::Result<NewView> decode_new_view(common::Reader& r);
+common::Result<Checkpoint> decode_checkpoint(common::Reader& r);
+common::Result<StateRequest> decode_state_request(common::Reader& r);
+common::Result<StateResponse> decode_state_response(common::Reader& r);
 
 }  // namespace msg

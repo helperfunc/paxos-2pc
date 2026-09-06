@@ -49,6 +49,12 @@ std::vector<std::string> Node::log_lines() const {
       "invalid-signatures-dropped={} foreign-epoch-drops={} in-dark-drops={} other-rejects={}",
       stats_.executed, stats_.pre_prepares_sent, stats_.view_changes_sent, stats_.new_views_sent,
       stats_.invalid_sigs, stats_.stale_epoch, stats_.dark_drops, stats_.rejected));
+  if (chk_.period > 0) {
+    out.push_back(std::format(
+        "checkpoint-period={} checkpoints-sent={} stable-checkpoint={} state-transfers-in={} "
+        "state-responses-served={}",
+        chk_.period, stats_.checkpoints_sent, chk_.stable_seq, stats_.state_transfers, stats_.states_served));
+  }
 
   if (log_.empty()) out.emplace_back("  (log is empty)");
   for (const auto& [s, inst] : log_) {
@@ -93,6 +99,8 @@ std::vector<msg::NewViewDump> Node::new_view_dumps() const {
       vd.from = vc->from;
       vd.new_view = vc->new_view;
       vd.min_s = vc->min_s;
+      vd.min_s_digest = common::short_digest(vc->min_s_digest);
+      vd.num_c = static_cast<int>(vc->c.size());
       for (const auto& p : vc->p) {
         msg::PreparedDump pd;
         pd.seq = p.seq;

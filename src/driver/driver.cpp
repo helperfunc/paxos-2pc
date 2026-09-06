@@ -59,6 +59,7 @@ std::expected<void, std::string> Driver::flush(const testcase::Set& s) {
     req.cfg.alive = s.is_live(id);
     req.cfg.replica_timeout_ms = static_cast<int>(cfg_.replica_timeout.count());
     req.cfg.delay_ms = static_cast<int>(cfg_.delay.count());
+    req.cfg.checkpoint_period = cfg_.checkpoint_period;
     req.cfg.verbose = cfg_.verbose;
     if (s.is_byzantine(id)) req.cfg.attacks = s.attacks;
     if (cfg_.stall_for.count() > 0 &&
@@ -379,7 +380,16 @@ void Driver::print_view() {
     printf_("NEW-VIEW view={} leader={} accepted by [{}]\n", nv.view, nv.leader, holders);
     printf_("  V ({} view-change messages):\n", nv.view_changes.size());
     for (const auto& vc : nv.view_changes) {
-      printf_("    VIEW-CHANGE from={} new-view={} min-s={} prepared={}\n", vc.from, vc.new_view, vc.min_s,
+      // The checkpoint certificate and the digest of min-s are what
+      // checkpointing adds to a VIEW-CHANGE. Without it C is empty for every
+      // replica in every set, so the columns are left out rather than printed
+      // as a row of zeroes the plain protocol never showed.
+      std::string chk;
+      if (cfg_.checkpoint_period > 0) {
+        chk = std::format("checkpoint-certificate={}{} ", vc.num_c,
+                          vc.min_s_digest.empty() ? std::string() : " digest=" + vc.min_s_digest);
+      }
+      printf_("    VIEW-CHANGE from={} new-view={} min-s={} {}prepared={}\n", vc.from, vc.new_view, vc.min_s, chk,
               vc.prepared.size());
       for (const auto& p : vc.prepared)
         printf_("      prepared seq={} view={} digest={} req={} prepares={}\n", p.seq, p.view, p.digest, p.summary,
@@ -391,6 +401,46 @@ void Driver::print_view() {
   if (!rounds.empty()) {
     printf_("view-change rounds observed:\n");
     for (const auto& r : rounds) printf_("  {}\n", r);
+  }
+}
+
+void Driver::print_checkpoints() {
+  printf_("\n-- PrintCheckpoints --\n");
+  bool any = false;
+  for (const auto& id : msg::node_ids()) {
+    msg::ControlReq q;
+    q.op = msg::kOpPrintCheckpoints;
+    auto r = cluster_->control(id, q);
+    if (!r) {
+      printf_("{:<4} <unreachable: {}>\n", id, r.error());
+      continue;
+    }
+    const auto& c = r->checkpoints;
+    printf_("{:<4} period={:<4} executed-to={:<4} stable={}", id, c.period, c.last_exec, c.stable_seq);
+    if (c.stable_seq > 0) printf_(" digest={}", c.stable_digest);
+    printf_("\n");
+    for (const auto& p : c.points) {
+      any = true;
+      std::string signers;
+      for (std::size_t i = 0; i < p.signers.size(); ++i) {
+        if (i > 0) signers += ", ";
+        signers += p.signers[i];
+      }
+      printf_("      seq={:<4} own={:<13} matching={}/{} stable={:<5} from=[{}]\n", p.seq,
+              p.digest.empty() ? std::string("(not reached)") : p.digest, p.matching, p.total, p.stable, signers);
+    }
+    for (const auto& t : c.transfers) {
+      any = true;
+      printf_("      {}\n", t);
+    }
+  }
+  if (!any) {
+    if (cfg_.checkpoint_period <= 0) {
+      printf_("checkpointing is off; run with --checkpoint-period <n> to switch it on\n");
+      return;
+    }
+    printf_("no replica reached a checkpoint in this set (the period is {} executed requests)\n",
+            cfg_.checkpoint_period);
   }
 }
 
@@ -419,6 +469,9 @@ std::expected<void, std::string> Driver::run(const std::vector<testcase::Set>& s
       print_db();
       print_all_status();
       print_view();
+      // Only when checkpointing was asked for. The prompt command stays
+      // available either way, and says so when nothing was configured.
+      if (cfg_.checkpoint_period > 0) print_checkpoints();
       print_all_logs();
       continue;
     }
@@ -457,6 +510,8 @@ bool Driver::prompt(std::istream& in, const testcase::Set& s) {
       print_db();
     } else if (cmd == "printview" || cmd == "view") {
       print_view();
+    } else if (cmd == "printcheckpoints" || cmd == "checkpoints" || cmd == "cp") {
+      print_checkpoints();
     } else if (cmd == "printstatus" || cmd == "status") {
       if (fields.size() < 2) {
         print_all_status();
@@ -480,6 +535,7 @@ bool Driver::prompt(std::istream& in, const testcase::Set& s) {
       printf_("  printstatus [seq] status of one sequence number (or all) at every replica\n");
       printf_("  printlog [node]   log of one replica (or all)\n");
       printf_("  printview         every NEW-VIEW message of this set\n");
+      printf_("  printcheckpoints  the checkpoints and state transfers of this set\n");
       printf_("  quit              stop\n");
     } else {
       printf_("unknown command \"{}\"; type 'help'\n", fields[0]);

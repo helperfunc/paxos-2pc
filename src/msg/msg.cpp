@@ -43,6 +43,9 @@ std::string kind_name(Kind k) {
     case Kind::kReply: return "REPLY";
     case Kind::kViewChange: return "VIEW-CHANGE";
     case Kind::kNewView: return "NEW-VIEW";
+    case Kind::kCheckpoint: return "CHECKPOINT";
+    case Kind::kStateRequest: return "STATE-REQUEST";
+    case Kind::kStateResponse: return "STATE-RESPONSE";
     case Kind::kNone: break;
   }
   return "UNKNOWN";
@@ -157,13 +160,69 @@ std::vector<std::uint8_t> Reply::sign_bytes() const {
 
 std::string Reply::outcome() const { return std::format("{}|{}", result, balance); }
 
+void State::encode_into(common::SignEnc& e) const {
+  e.s("STATE");
+  e.i(static_cast<std::int64_t>(clients.size()));
+  for (std::size_t i = 0; i < clients.size(); ++i) {
+    e.s(clients[i]);
+    e.i(i < balances.size() ? balances[i] : 0);
+  }
+  e.i(static_cast<std::int64_t>(replies.size()));
+  for (const auto& r : replies) {
+    e.s(r.client);
+    e.i(r.timestamp);
+    e.s(r.result);
+    e.i(r.balance);
+  }
+}
+
+std::string State::digest() const {
+  common::SignEnc e;
+  encode_into(e);
+  return common::digest_hex(e.data());
+}
+
+std::vector<std::uint8_t> Checkpoint::sign_bytes() const {
+  common::SignEnc e;
+  e.s("CHECKPOINT");
+  e.i(epoch);
+  e.i(seq);
+  e.s(digest);
+  e.s(from);
+  return e.take();
+}
+
+std::vector<std::uint8_t> StateRequest::sign_bytes() const {
+  common::SignEnc e;
+  e.s("STATE-REQUEST");
+  e.i(epoch);
+  e.i(seq);
+  e.s(digest);
+  e.s(from);
+  return e.take();
+}
+
+std::vector<std::uint8_t> StateResponse::sign_bytes() const {
+  common::SignEnc e;
+  e.s("STATE-RESPONSE");
+  e.i(epoch);
+  e.i(seq);
+  e.s(digest);
+  e.s(from);
+  state.encode_into(e);
+  return e.take();
+}
+
 std::vector<std::uint8_t> ViewChange::sign_bytes() const {
   common::SignEnc e;
   e.s("VIEW-CHANGE");
   e.i(epoch);
   e.i(new_view);
   e.i(min_s);
+  e.s(min_s_digest);
   e.s(from);
+  e.i(static_cast<std::int64_t>(c.size()));
+  for (const auto& x : c) e.s(x ? x->from : std::string{});
   e.i(static_cast<std::int64_t>(p.size()));
   for (const auto& x : p) {
     e.i(x.seq);
@@ -398,10 +457,108 @@ common::Result<Reply> decode_reply(common::Reader& r) {
   return common::finish(r, "REPLY", std::move(m));
 }
 
+void encode(common::Writer& w, const Checkpoint& m) {
+  w.i32(m.epoch);
+  w.i32(m.seq);
+  w.str(m.digest);
+  w.str(m.from);
+  w.bytes(m.sig);
+}
+
+common::Result<Checkpoint> decode_checkpoint(common::Reader& r) {
+  Checkpoint m;
+  m.epoch = r.i32();
+  m.seq = r.i32();
+  m.digest = r.str();
+  m.from = r.str();
+  m.sig = r.bytes();
+  return common::finish(r, "CHECKPOINT", std::move(m));
+}
+
+void encode(common::Writer& w, const StateRequest& m) {
+  w.i32(m.epoch);
+  w.i32(m.seq);
+  w.str(m.digest);
+  w.str(m.from);
+  w.bytes(m.sig);
+}
+
+common::Result<StateRequest> decode_state_request(common::Reader& r) {
+  StateRequest m;
+  m.epoch = r.i32();
+  m.seq = r.i32();
+  m.digest = r.str();
+  m.from = r.str();
+  m.sig = r.bytes();
+  return common::finish(r, "STATE-REQUEST", std::move(m));
+}
+
+namespace {
+
+void encode_state(common::Writer& w, const State& s) {
+  w.count(s.clients.size());
+  for (const auto& c : s.clients) w.str(c);
+  w.count(s.balances.size());
+  for (int b : s.balances) w.i32(b);
+  w.count(s.replies.size());
+  for (const auto& r : s.replies) {
+    w.str(r.client);
+    w.i64(r.timestamp);
+    w.str(r.result);
+    w.i32(r.balance);
+  }
+}
+
+State decode_state(common::Reader& r) {
+  State s;
+  std::size_t n = r.count();
+  s.clients.reserve(n);
+  for (std::size_t k = 0; k < n && r.ok(); ++k) s.clients.push_back(r.str());
+  n = r.count();
+  s.balances.reserve(n);
+  for (std::size_t k = 0; k < n && r.ok(); ++k) s.balances.push_back(r.i32());
+  n = r.count();
+  s.replies.reserve(n);
+  for (std::size_t k = 0; k < n && r.ok(); ++k) {
+    ClientState c;
+    c.client = r.str();
+    c.timestamp = r.i64();
+    c.result = r.str();
+    c.balance = r.i32();
+    s.replies.push_back(std::move(c));
+  }
+  return s;
+}
+
+}  // namespace
+
+void encode(common::Writer& w, const StateResponse& m) {
+  w.i32(m.epoch);
+  w.i32(m.seq);
+  w.str(m.digest);
+  encode_state(w, m.state);
+  w.str(m.from);
+  w.bytes(m.sig);
+}
+
+common::Result<StateResponse> decode_state_response(common::Reader& r) {
+  StateResponse m;
+  m.epoch = r.i32();
+  m.seq = r.i32();
+  m.digest = r.str();
+  m.state = decode_state(r);
+  m.from = r.str();
+  m.sig = r.bytes();
+  return common::finish(r, "STATE-RESPONSE", std::move(m));
+}
+
 void encode(common::Writer& w, const ViewChange& m) {
   w.i32(m.epoch);
   w.i32(m.new_view);
   w.i32(m.min_s);
+  w.str(m.min_s_digest);
+  w.count(m.c.size());
+  for (const auto& x : m.c) encode(w, *x);
   w.count(m.p.size());
   for (const auto& p : m.p) {
     w.i32(p.seq);
@@ -420,6 +577,8 @@ common::Result<ViewChange> decode_view_change(common::Reader& r) {
   m.epoch = r.i32();
   m.new_view = r.i32();
   m.min_s = r.i32();
+  m.min_s_digest = r.str();
+  m.c = decode_vec<Checkpoint>(r, &decode_checkpoint);
   const std::size_t n = r.count();
   m.p.reserve(n);
   for (std::size_t k = 0; k < n && r.ok(); ++k) {
@@ -472,6 +631,9 @@ void encode(common::Writer& w, const Envelope& e) {
     case Kind::kReply: encode_ptr<Reply>(w, e.reply, &encode); break;
     case Kind::kViewChange: encode_ptr<ViewChange>(w, e.view_change, &encode); break;
     case Kind::kNewView: encode_ptr<NewView>(w, e.new_view, &encode); break;
+    case Kind::kCheckpoint: encode_ptr<Checkpoint>(w, e.checkpoint, &encode); break;
+    case Kind::kStateRequest: encode_ptr<StateRequest>(w, e.state_request, &encode); break;
+    case Kind::kStateResponse: encode_ptr<StateResponse>(w, e.state_response, &encode); break;
     case Kind::kNone: break;
   }
 }
@@ -479,7 +641,7 @@ void encode(common::Writer& w, const Envelope& e) {
 common::Result<Envelope> decode_envelope(common::Reader& r) {
   Envelope e;
   const std::uint8_t tag = r.u8();
-  if (tag > static_cast<std::uint8_t>(Kind::kNewView)) r.fail();
+  if (tag > static_cast<std::uint8_t>(Kind::kStateResponse)) r.fail();
   e.kind = static_cast<Kind>(tag);
   e.from = r.str();
   switch (e.kind) {
@@ -493,6 +655,9 @@ common::Result<Envelope> decode_envelope(common::Reader& r) {
     case Kind::kReply: e.reply = decode_ptr<Reply>(r, &decode_reply); break;
     case Kind::kViewChange: e.view_change = decode_ptr<ViewChange>(r, &decode_view_change); break;
     case Kind::kNewView: e.new_view = decode_ptr<NewView>(r, &decode_new_view); break;
+    case Kind::kCheckpoint: e.checkpoint = decode_ptr<Checkpoint>(r, &decode_checkpoint); break;
+    case Kind::kStateRequest: e.state_request = decode_ptr<StateRequest>(r, &decode_state_request); break;
+    case Kind::kStateResponse: e.state_response = decode_ptr<StateResponse>(r, &decode_state_response); break;
     case Kind::kNone: break;
   }
   return common::finish(r, "ENVELOPE", std::move(e));

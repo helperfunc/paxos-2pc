@@ -49,6 +49,10 @@ struct SetConfig {
   int stall_run_ms = 0;
   int stall_after_sends = 0;
   int stall_cycles = 0;
+  // checkpoint_period is how many executed sequence numbers separate two
+  // checkpoints. Zero or less disables checkpointing entirely, which is what a
+  // replica flushed without one gets.
+  int checkpoint_period = 0;
   bool verbose = false;
 };
 
@@ -58,6 +62,7 @@ inline constexpr const char* kOpPrintLog = "printlog";
 inline constexpr const char* kOpPrintDB = "printdb";
 inline constexpr const char* kOpPrintStatus = "printstatus";
 inline constexpr const char* kOpPrintView = "printview";
+inline constexpr const char* kOpPrintCheckpoints = "printcheckpoints";
 inline constexpr const char* kOpQuiesce = "quiesce";
 inline constexpr const char* kOpShutdown = "shutdown";
 
@@ -80,7 +85,38 @@ struct ViewChangeDump {
   std::string from;
   int new_view = 0;
   int min_s = 0;
+  // The digest of min_s and the size of the certificate that proves it. Both
+  // are empty without checkpointing, and PrintView leaves the column out then.
+  std::string min_s_digest;
+  int num_c = 0;
   std::vector<PreparedDump> prepared;
+};
+
+// CheckpointDump is the printable form of one sequence number's checkpoint
+// state at a replica.
+struct CheckpointDump {
+  int seq = 0;
+  // digest is this replica's own state digest at seq, empty if it did not reach
+  // that execution point itself.
+  std::string digest;
+  // matching counts the CHECKPOINT messages at seq that carry digest, and total
+  // every CHECKPOINT the replica holds for seq whatever it says.
+  int matching = 0;
+  int total = 0;
+  bool stable = false;
+  std::vector<std::string> signers;
+};
+
+// CheckpointReport is what PrintCheckpoints shows for one replica.
+struct CheckpointReport {
+  int period = 0;
+  int last_exec = 0;
+  int stable_seq = 0;
+  std::string stable_digest;
+  std::vector<CheckpointDump> points;
+  // transfers records the state transfers this replica performed, newest last,
+  // in a form fit for printing.
+  std::vector<std::string> transfers;
 };
 
 // ODump is the printable form of one pre-prepare in a new-view's O set.
@@ -108,6 +144,11 @@ struct NodeStats {
   int stale_epoch = 0;
   int dark_drops = 0;
   int rejected = 0;
+  // Checkpointing counters.
+  int checkpoints_sent = 0;
+  int stable_checkpoint = 0;  // the highest stable checkpoint this replica holds
+  int state_transfers = 0;    // states fetched from a peer and installed
+  int states_served = 0;      // state responses sent to a peer that was behind
 };
 
 struct ControlResp {
@@ -121,6 +162,7 @@ struct ControlResp {
   std::vector<NewViewDump> new_views;
   std::vector<int> seqs;
   NodeStats stats;
+  CheckpointReport checkpoints;
 };
 
 void encode(common::Writer& w, const ControlReq& m);

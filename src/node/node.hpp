@@ -12,7 +12,9 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common/loop.hpp"
@@ -35,6 +37,16 @@ std::string status_label(Status s);
 
 inline constexpr int kMaxEvents = 4000;
 inline constexpr std::chrono::milliseconds kMaxTimeout{8000};
+
+// kDefaultCheckpointPeriod is zero, which disables checkpointing. It is a bonus
+// feature and a bonus feature may not change the output of a plain run, so it
+// runs only when --checkpoint-period is given: no CHECKPOINT is multicast, no
+// VIEW-CHANGE carries a checkpoint certificate, min-s stays 0, and the
+// PrintCheckpoints report is left out of --auto. PBFT's usual window is a
+// checkpoint every hundredth executed request, which is what
+// --checkpoint-period 100 asks for; the tests that exercise the mechanism lower
+// it further, because the longest supplied set executes only fifty requests.
+inline constexpr int kDefaultCheckpointPeriod = 0;
 
 // Instance is the replica's log entry for one sequence number.
 struct Instance {
@@ -71,6 +83,34 @@ struct Instance {
 struct StalledSend {
   std::string to;
   msg::EnvelopePtr env;
+};
+
+// Snapshot is the state a replica checkpointed at one sequence number. Copies
+// are kept for every checkpoint, not just the latest, because a peer that is
+// catching up may ask for an older one -- and because nothing is discarded.
+struct Snapshot {
+  msg::State state;
+  std::string dig;
+};
+
+// CheckpointState is the replica's whole checkpointing sub-state. A period of
+// zero means checkpointing is off, which is what a replica flushed without
+// --checkpoint-period gets.
+struct CheckpointState {
+  int period = 0;
+  // own[n] is this replica's own checkpoint at n, msgs[n][i] every CHECKPOINT
+  // for n it has accepted, and snaps[n] the state behind its own.
+  std::map<int, msg::CheckpointPtr> own;
+  std::map<int, std::map<std::string, msg::CheckpointPtr>> msgs;
+  std::map<int, Snapshot> snaps;
+  // The latest stable checkpoint: 2f+1 matching CHECKPOINTs.
+  int stable_seq = 0;
+  std::string stable_dig;
+  std::vector<msg::CheckpointPtr> stable_cert;
+  // fetching holds the sequence numbers with a STATE-REQUEST outstanding, so
+  // that a replica does not ask every peer twice.
+  std::set<int> fetching;
+  std::vector<std::string> transfers;
 };
 
 struct ExecResult {
@@ -131,6 +171,15 @@ class Node {
   static std::vector<msg::PrePreparePtr> build_o(int epoch, int view, const std::vector<msg::ViewChangePtr>& v,
                                                  const std::string& from, const Signer& sign);
 
+  // min_s_of is the new view's min-s: the highest stable checkpoint proved by
+  // any view-change message in v.
+  static int min_s_of(const std::vector<msg::ViewChangePtr>& v);
+
+  // Checkpointing accessors used by the tests, all from run_on.
+  int last_executed() const { return last_exec_; }
+  int stable_checkpoint() const { return chk_.stable_seq; }
+  const std::vector<std::string>& state_transfers() const { return chk_.transfers; }
+
  private:
   // --- set lifecycle
   void reset();
@@ -189,11 +238,28 @@ class Node {
   void try_execute();
   void execute(Instance& inst);
 
+  // --- checkpointing (node/checkpoint.cpp)
+  bool checkpointing() const;
+  msg::State state_snapshot() const;
+  void maybe_checkpoint();
+  void handle_checkpoint(const msg::CheckpointPtr& cp);
+  void record_checkpoint(const msg::CheckpointPtr& cp);
+  std::pair<std::string, std::vector<msg::CheckpointPtr>> matching_checkpoints(int seq) const;
+  void review_checkpoint(int seq);
+  bool can_reach(int seq) const;
+  void request_state(int seq, const std::string& dig, const std::vector<msg::CheckpointPtr>& cps);
+  void handle_state_request(const msg::StateRequestPtr& req);
+  void handle_state_response(const msg::StateResponsePtr& resp);
+  void install_state(int seq, const std::string& dig, const msg::State& st, const std::string& from);
+  bool valid_checkpoint_cert(int seq, const std::string& digest, const std::vector<msg::CheckpointPtr>& c);
+  void adopt_cert(int seq, const std::vector<msg::CheckpointPtr>& c);
+  msg::CheckpointReport checkpoint_report() const;
+
   // --- view change
   void arm_timer();
   void stop_timer();
   void on_timeout(int epoch, int gen);
-  std::vector<msg::Prepared> prepared_set() const;
+  std::vector<msg::Prepared> prepared_set(int min_s) const;
   void begin_view_change(int target);
   void record_view_change(const msg::ViewChangePtr& vc);
   bool valid_view_change(const msg::ViewChange& vc);
@@ -241,6 +307,13 @@ class Node {
   std::map<std::string, int> balances_;
   std::map<std::string, ExecResult> applied_;  // request digest -> execution result
   std::map<std::string, std::int64_t> last_ts_;
+  // last_reply_ is the reply the replica last produced for each client. It is
+  // part of the state a checkpoint covers, so that a replica which installs
+  // somebody else's state can still answer a retransmission exactly once.
+  std::map<std::string, ExecResult> last_reply_;
+
+  // chk_ is the checkpointing sub-state; see node/checkpoint.cpp.
+  CheckpointState chk_;
 
   std::map<std::string, msg::RequestPtr> pending_;
   std::vector<std::string> pending_order_;

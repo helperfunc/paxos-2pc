@@ -60,6 +60,7 @@ void encode(common::Writer& w, const ControlReq& m) {
   w.i32(m.cfg.stall_run_ms);
   w.i32(m.cfg.stall_after_sends);
   w.i32(m.cfg.stall_cycles);
+  w.i32(m.cfg.checkpoint_period);
   w.boolean(m.cfg.verbose);
   w.i32(m.seq);
 }
@@ -81,6 +82,7 @@ common::Result<ControlReq> decode_control_req(common::Reader& r) {
   m.cfg.stall_run_ms = r.i32();
   m.cfg.stall_after_sends = r.i32();
   m.cfg.stall_cycles = r.i32();
+  m.cfg.checkpoint_period = r.i32();
   m.cfg.verbose = r.boolean();
   m.seq = r.i32();
   return common::finish(r, "CONTROL-REQ", std::move(m));
@@ -103,6 +105,8 @@ void encode(common::Writer& w, const ControlResp& m) {
       w.str(vc.from);
       w.i32(vc.new_view);
       w.i32(vc.min_s);
+      w.str(vc.min_s_digest);
+      w.i32(vc.num_c);
       w.count(vc.prepared.size());
       for (const auto& p : vc.prepared) {
         w.i32(p.seq);
@@ -129,6 +133,24 @@ void encode(common::Writer& w, const ControlResp& m) {
   w.i32(m.stats.stale_epoch);
   w.i32(m.stats.dark_drops);
   w.i32(m.stats.rejected);
+  w.i32(m.stats.checkpoints_sent);
+  w.i32(m.stats.stable_checkpoint);
+  w.i32(m.stats.state_transfers);
+  w.i32(m.stats.states_served);
+  w.i32(m.checkpoints.period);
+  w.i32(m.checkpoints.last_exec);
+  w.i32(m.checkpoints.stable_seq);
+  w.str(m.checkpoints.stable_digest);
+  w.count(m.checkpoints.points.size());
+  for (const auto& p : m.checkpoints.points) {
+    w.i32(p.seq);
+    w.str(p.digest);
+    w.i32(p.matching);
+    w.i32(p.total);
+    w.boolean(p.stable);
+    write_strings(w, p.signers);
+  }
+  write_strings(w, m.checkpoints.transfers);
 }
 
 common::Result<ControlResp> decode_control_resp(common::Reader& r) {
@@ -153,6 +175,8 @@ common::Result<ControlResp> decode_control_resp(common::Reader& r) {
       vc.from = r.str();
       vc.new_view = r.i32();
       vc.min_s = r.i32();
+      vc.min_s_digest = r.str();
+      vc.num_c = r.i32();
       const std::size_t np = r.count();
       vc.prepared.reserve(np);
       for (std::size_t q = 0; q < np && r.ok(); ++q) {
@@ -187,6 +211,27 @@ common::Result<ControlResp> decode_control_resp(common::Reader& r) {
   m.stats.stale_epoch = r.i32();
   m.stats.dark_drops = r.i32();
   m.stats.rejected = r.i32();
+  m.stats.checkpoints_sent = r.i32();
+  m.stats.stable_checkpoint = r.i32();
+  m.stats.state_transfers = r.i32();
+  m.stats.states_served = r.i32();
+  m.checkpoints.period = r.i32();
+  m.checkpoints.last_exec = r.i32();
+  m.checkpoints.stable_seq = r.i32();
+  m.checkpoints.stable_digest = r.str();
+  const std::size_t ncp = r.count();
+  m.checkpoints.points.reserve(ncp);
+  for (std::size_t k = 0; k < ncp && r.ok(); ++k) {
+    CheckpointDump p;
+    p.seq = r.i32();
+    p.digest = r.str();
+    p.matching = r.i32();
+    p.total = r.i32();
+    p.stable = r.boolean();
+    p.signers = read_strings(r);
+    m.checkpoints.points.push_back(std::move(p));
+  }
+  m.checkpoints.transfers = read_strings(r);
   return common::finish(r, "CONTROL-RESP", std::move(m));
 }
 

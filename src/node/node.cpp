@@ -58,6 +58,10 @@ void Node::reset() {
   for (const auto& c : msg::client_ids()) balances_[c] = msg::kStartingBalance;
   applied_.clear();
   last_ts_.clear();
+  last_reply_.clear();
+  // Checkpointing is off until a flush installs a period, so a replica that was
+  // never configured produces nothing.
+  chk_ = CheckpointState{};
   pending_.clear();
   pending_order_.clear();
   view_changing_ = false;
@@ -100,6 +104,7 @@ msg::ControlResp Node::control(const msg::ControlReq& req) {
       stall_run_for_ = std::chrono::milliseconds(req.cfg.stall_run_ms);
       if (stall_run_for_.count() <= 0) stall_run_for_ = stall_for_;
       stall_after_ = req.cfg.stall_after_sends;
+      chk_.period = req.cfg.checkpoint_period;
       stall_left_ = req.cfg.stall_cycles;
       if (stall_left_ <= 0) stall_left_ = -1;  // keep cycling for the rest of the set
       verbose_ = req.cfg.verbose;
@@ -115,6 +120,8 @@ msg::ControlResp Node::control(const msg::ControlReq& req) {
     } else if (req.op == msg::kOpPrintView) {
       resp.new_views = new_view_dumps();
       resp.lines = view_change_round_lines();
+    } else if (req.op == msg::kOpPrintCheckpoints) {
+      resp.checkpoints = checkpoint_report();
     }
     resp.view = view_;
     resp.alive = alive_;
@@ -241,6 +248,9 @@ bool Node::in_epoch(const msg::Envelope& env) {
     case msg::Kind::kCommitCert: return env.commit_cert && env.commit_cert->epoch == set_epoch_;
     case msg::Kind::kViewChange: return env.view_change && env.view_change->epoch == set_epoch_;
     case msg::Kind::kNewView: return env.new_view && env.new_view->epoch == set_epoch_;
+    case msg::Kind::kCheckpoint: return env.checkpoint && env.checkpoint->epoch == set_epoch_;
+    case msg::Kind::kStateRequest: return env.state_request && env.state_request->epoch == set_epoch_;
+    case msg::Kind::kStateResponse: return env.state_response && env.state_response->epoch == set_epoch_;
     case msg::Kind::kReply:
     case msg::Kind::kNone: break;
   }
@@ -264,6 +274,9 @@ void Node::handle(const msg::Envelope& env) {
     case msg::Kind::kCommitCert: handle_commit_cert(env.commit_cert); break;
     case msg::Kind::kViewChange: handle_view_change(env.view_change); break;
     case msg::Kind::kNewView: handle_new_view(env.new_view); break;
+    case msg::Kind::kCheckpoint: handle_checkpoint(env.checkpoint); break;
+    case msg::Kind::kStateRequest: handle_state_request(env.state_request); break;
+    case msg::Kind::kStateResponse: handle_state_response(env.state_response); break;
     case msg::Kind::kReply:
     case msg::Kind::kNone: break;
   }
@@ -843,6 +856,7 @@ void Node::try_execute() {
     if (it == log_.end() || it->second.status < Status::kC) return;
     ++last_exec_;
     execute(it->second);
+    maybe_checkpoint();
   }
 }
 
@@ -895,6 +909,7 @@ void Node::execute(Instance& inst) {
   }
   applied_[d] = res;
   last_ts_[req->client] = req->timestamp;
+  last_reply_[req->client] = res;
   ++stats_.executed;
   event(std::format("executed seq={} {} -> {} balance({})={}", inst.seq, req->str(), res.result, req->sender,
                     res.balance));
@@ -937,10 +952,14 @@ void Node::on_timeout(int epoch, int gen) {
   begin_view_change(target);
 }
 
-// prepared_set collects the P set carried by a view-change message.
-std::vector<msg::Prepared> Node::prepared_set() const {
+// prepared_set collects the P set carried by a view-change message: everything
+// the replica prepared *above* min_s. Entries at or below the latest stable
+// checkpoint are covered by the certificate that travels with it, which is the
+// whole point of carrying one.
+std::vector<msg::Prepared> Node::prepared_set(int min_s) const {
   std::vector<msg::Prepared> out;
   for (const auto& [s, inst] : log_) {
+    if (s <= min_s) continue;
     // The entry comes from what was prepared, not from the live status: see the
     // comment on Instance::prepared_view.
     if (static_cast<int>(inst.prepared_proof.size()) < msg::kQuorum || !inst.prepared_pre_prep) continue;
@@ -968,12 +987,19 @@ void Node::begin_view_change(int target) {
   auto vc = std::make_shared<msg::ViewChange>();
   vc->epoch = set_epoch_;
   vc->new_view = target;
-  vc->min_s = 0;
-  vc->p = prepared_set();
+  vc->min_s = chk_.stable_seq;
+  vc->min_s_digest = chk_.stable_dig;
+  vc->c = chk_.stable_cert;
+  vc->p = prepared_set(vc->min_s);
   vc->from = id_;
   sign_into(*vc);
   ++stats_.view_changes_sent;
-  event(std::format("VIEW-CHANGE to view {} with {} prepared certificate(s)", target, vc->p.size()));
+  if (checkpointing()) {
+    event(std::format("VIEW-CHANGE to view {} with min-s={} and {} prepared certificate(s)", target, vc->min_s,
+                      vc->p.size()));
+  } else {
+    event(std::format("VIEW-CHANGE to view {} with {} prepared certificate(s)", target, vc->p.size()));
+  }
   auto env = std::make_shared<msg::Envelope>();
   env->kind = msg::Kind::kViewChange;
   env->from = id_;
@@ -996,9 +1022,18 @@ bool Node::valid_view_change(const msg::ViewChange& vc) {
     bad_sig("VIEW-CHANGE");
     return false;
   }
+  // min-s is only worth what its certificate proves, and the P set is only
+  // allowed to omit what min-s covers.
+  if (!valid_checkpoint_cert(vc.min_s, vc.min_s_digest, vc.c)) return false;
   for (const auto& p : vc.p) {
     if (!p.pre_prep) {
       ++stats_.rejected;
+      return false;
+    }
+    if (p.seq <= vc.min_s) {
+      ++stats_.rejected;
+      event(std::format("rejected VIEW-CHANGE from {}: P entry at seq={} is below min-s={}", vc.from, p.seq,
+                        vc.min_s));
       return false;
     }
     if (p.pre_prep->seq != p.seq || p.pre_prep->digest != p.digest || p.pre_prep->view != p.view) {
@@ -1015,7 +1050,12 @@ void Node::handle_view_change(const msg::ViewChangePtr& vc) {
   if (!vc || !valid_view_change(*vc)) return;
   if (vc->new_view <= view_) return;
   record_view_change(vc);
-  event(std::format("received VIEW-CHANGE for view {} from {}", vc->new_view, vc->from));
+  adopt_cert(vc->min_s, vc->c);
+  if (checkpointing()) {
+    event(std::format("received VIEW-CHANGE for view {} from {} (min-s={})", vc->new_view, vc->from, vc->min_s));
+  } else {
+    event(std::format("received VIEW-CHANGE for view {} from {}", vc->new_view, vc->from));
+  }
 
   // PBFT liveness rule: on f+1 view-change messages for views above our own,
   // join the smallest of them even if our own timer has not expired.
@@ -1075,12 +1115,16 @@ void Node::maybe_send_new_view(int view) {
 }
 
 // build_o reconstructs the O set of a new-view message: for every sequence
-// number from 1 to the highest prepared one, the request from the P-set entry
-// with the highest view, or a no-op when nothing was prepared there.
+// number from min-s+1 to the highest prepared one, the request from the P-set
+// entry with the highest view, or a no-op when nothing was prepared there.
+// min-s is the highest stable checkpoint any view-change in v proves, and it is
+// 0 -- so O starts at 1, PBFT's un-checkpointed case -- whenever no replica has
+// a stable checkpoint yet.
 std::vector<msg::PrePreparePtr> Node::build_o(int epoch, int view, const std::vector<msg::ViewChangePtr>& v,
                                               const std::string& from, const Signer& sign) {
   std::map<int, const msg::Prepared*> best;
-  int max_s = 0;
+  const int min_s = min_s_of(v);
+  int max_s = min_s;
   for (const auto& vc : v) {
     if (!vc) continue;
     for (const auto& p : vc->p) {
@@ -1090,8 +1134,8 @@ std::vector<msg::PrePreparePtr> Node::build_o(int epoch, int view, const std::ve
     }
   }
   std::vector<msg::PrePreparePtr> o;
-  o.reserve(static_cast<std::size_t>(std::max(max_s, 0)));
-  for (int s = 1; s <= max_s; ++s) {
+  o.reserve(static_cast<std::size_t>(std::max(max_s - min_s, 0)));
+  for (int s = min_s + 1; s <= max_s; ++s) {
     auto pp = std::make_shared<msg::PrePrepare>();
     pp->epoch = epoch;
     pp->view = view;
@@ -1164,11 +1208,26 @@ void Node::enter_new_view(const msg::NewViewPtr& nv) {
   // consecutive_ is deliberately *not* cleared here. Installing a view is not
   // evidence that the timeout is long enough for this cluster; catching up is,
   // so remove_pending() clears it when the pending set empties. See README §5.1.
-  int max_s = 0;
+  //
+  // The checkpoint certificates in V are adopted first. O starts above min-s,
+  // so a replica whose own execution point is below min-s would otherwise have
+  // a hole it can never fill: the requests between its execution point and
+  // min-s are in nobody's O set. Adopting the certificates makes the replica
+  // see f+1 matching checkpoints ahead of itself and fetch the state behind
+  // them, which is exactly the case checkpointing exists for.
+  const int min_s = min_s_of(nv->v);
+  for (const auto& vc : nv->v)
+    if (vc) adopt_cert(vc->min_s, vc->c);
+  int max_s = min_s;
   for (const auto& pp : nv->o)
     if (pp->seq > max_s) max_s = pp->seq;
   if (max_s > seq_counter_) seq_counter_ = max_s;
-  event(std::format("entered view {} (leader {}), replaying {} pre-prepare(s)", nv->view, nv->from, nv->o.size()));
+  if (checkpointing()) {
+    event(std::format("entered view {} (leader {}), min-s={}, replaying {} pre-prepare(s)", nv->view, nv->from, min_s,
+                      nv->o.size()));
+  } else {
+    event(std::format("entered view {} (leader {}), replaying {} pre-prepare(s)", nv->view, nv->from, nv->o.size()));
+  }
 
   std::set<std::string> in_o;
   for (const auto& pp : nv->o) {
