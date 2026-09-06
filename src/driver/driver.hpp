@@ -8,6 +8,7 @@
 #include <functional>
 #include <iosfwd>
 #include <map>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -123,6 +124,15 @@ class Driver {
   // in supplies the interactive commands; it may be null in auto mode.
   std::expected<void, std::string> run(const std::vector<testcase::Set>& sets, std::istream* in);
 
+  // report prints one completed set the way --auto prints it: the summary, then
+  // the print functions, in the order --auto has always printed them. --auto
+  // and the prompt's 'printall' both come through here, so the two cannot drift
+  // apart.
+  void report(const SetResult& res);
+  // print_all is the prompt's 'printall': the whole --auto block for the set
+  // that finished last, or a line saying that no set has.
+  void print_all();
+
   void summary(const SetResult& res);
   void print_db();
   void print_status(int seq);
@@ -170,6 +180,9 @@ class Driver {
   // The flushes this driver has performed, used only when cfg_.first_epoch is
   // set.
   int flushes_ = 0;
+  // The set that finished last, which is the one 'printall' reports on. It is
+  // empty until a set has run.
+  std::optional<SetResult> last_;
 };
 
 }  // namespace driver

@@ -99,6 +99,7 @@ add_executable(pbft_tests
   test/test_node.cpp
   test/test_retry.cpp
   test/test_baseline.cpp
+  test/test_report.cpp
   test/test_checkpoint.cpp
   test/test_fastpath.cpp
   test/test_tsig.cpp
@@ -127,6 +128,7 @@ add_test(NAME flush COMMAND pbft_tests --test-suite=flush)
 add_test(NAME integration COMMAND pbft_tests --test-suite=integration)
 add_test(NAME viewchange COMMAND pbft_tests --test-suite=viewchange)
 add_test(NAME baseline COMMAND pbft_tests --test-suite=baseline)
+add_test(NAME report COMMAND pbft_tests --test-suite=report)
 add_test(NAME checkpoint COMMAND pbft_tests --test-suite=checkpoint)
 add_test(NAME fastpath COMMAND pbft_tests --test-suite=fastpath)
 add_test(NAME tsig COMMAND pbft_tests --test-suite=tsig)
@@ -135,6 +137,6 @@ add_test(NAME bench COMMAND pbft_tests --test-suite=bench)
 add_test(NAME process COMMAND pbft_tests --test-suite=process)
 set_tests_properties(unit protocol retry PROPERTIES TIMEOUT 120)
 set_tests_properties(tsig threshold bench PROPERTIES TIMEOUT 900)
-set_tests_properties(flush PROPERTIES TIMEOUT 300)
+set_tests_properties(flush report PROPERTIES TIMEOUT 300)
 set_tests_properties(integration viewchange baseline checkpoint fastpath PROPERTIES TIMEOUT 900)
 set_tests_properties(process PROPERTIES TIMEOUT 600)

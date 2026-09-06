@@ -64,8 +64,21 @@ own process, and after each set drops into a prompt:
   printlog [node]    log of one replica (or all)
   printview          every NEW-VIEW message of this set
   printcheckpoints   the checkpoints and state transfers of this set
+  printall           everything --auto prints for the set that finished last
   bench [ops]        run the SmallBank benchmark (default 200 operations)
   quit               stop
+```
+
+`printall` is the whole `--auto` block for the set that has just finished: the
+same sections in the same order, printed by the same function `--auto` calls, so
+the prompt and `--auto` cannot drift apart. It prints `no set has completed yet`
+if it is somehow reached before a set has run, and — like every other print
+command — it asks the replicas for their state when it runs, so a `bench` at the
+prompt, which flushes them, is reflected in the tables it prints afterwards. The
+prompt reads its commands from standard input, so the command works piped:
+
+```bash
+printf 'printall\nquit\n' | build/pbftbank_cpp.exe run --tests tests/demo.csv --sets 1
 ```
 
 ### Run everything without prompting
@@ -145,7 +158,7 @@ Ctrl+C.
 ctest --test-dir build --output-on-failure
 ```
 
-Thirteen CTest entries, all green (about 3 minutes in total):
+Fourteen CTest entries, all green (about 3 minutes in total):
 
 | test | what it covers | time |
 | --- | --- | --- |
@@ -156,6 +169,7 @@ Thirteen CTest entries, all green (about 3 minutes in total):
 | `integration` | both CSV files replayed end to end in one process, plus the set-7, agreement-check and failure-handling regressions | 49 s |
 | `viewchange` | set 10 run against the stall hook (§9.1.1): a slow leader must not be deposed, a view change that does fire must not cost a request, and the progress rule against a fixed budget under the same squeeze | 14 s |
 | `baseline` | both CSV files on the shipped defaults, compared line for line with the report the plain two-phase protocol produced before any bonus feature existed (§15.5) | 46 s |
+| `report` | the prompt's `printall` against the block `--auto` prints for the same set | 15 s |
 | `checkpoint` | the whole test file at a small checkpoint period, the in-dark replica of set 4 restored by a state transfer, and `PrintCheckpoints` (§15.1) | 23 s |
 | `fastpath` | full certificates from both ends, the safety condition, the cross-view bookkeeping, and which sets can take the fast path at all (§15.2) | 23 s |
 | `tsig` | Shoup's scheme on its own: shares and their proofs, any *t* of *n* combining to the same signature, a corrupted share found and dropped (§15.3) | 1.6 s |
@@ -592,6 +606,12 @@ the control channel and render it; nothing is scraped from replica stdout.
   peer. It is a prompt command at all times and part of `--auto` only when
   checkpointing is on; with it off the command says so rather than printing an
   empty report.
+
+`printall` is not a sixth print function: it is the prompt command that prints
+all of the above for the set that has just finished, in the order and the
+format `--auto` prints them, by calling the one function `--auto` calls. That
+includes the rule about `PrintCheckpoints`, so what `printall` shows depends on
+the same flags `--auto`'s block depends on.
 
 ---
 

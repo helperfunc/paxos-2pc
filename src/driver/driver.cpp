@@ -488,6 +488,28 @@ void Driver::print_checkpoints() {
   }
 }
 
+// report prints one completed set the way --auto prints it. Both --auto and the
+// prompt's 'printall' call it, so neither can grow a section the other does not
+// have.
+void Driver::report(const SetResult& res) {
+  summary(res);
+  print_db();
+  print_all_status();
+  print_view();
+  // Only when checkpointing was asked for. The prompt command stays available
+  // either way, and says so when nothing was configured.
+  if (cfg_.checkpoint_period > 0) print_checkpoints();
+  print_all_logs();
+}
+
+void Driver::print_all() {
+  if (!last_) {
+    printf_("no set has completed yet\n");
+    return;
+  }
+  report(*last_);
+}
+
 // ---------------------------------------------------------------------------
 // Interactive loop
 // ---------------------------------------------------------------------------
@@ -508,17 +530,12 @@ std::expected<void, std::string> Driver::run(const std::vector<testcase::Set>& s
       failed.push_back(s.number);
       continue;
     }
-    summary(*res);
+    last_ = *res;
     if (cfg_.auto_run) {
-      print_db();
-      print_all_status();
-      print_view();
-      // Only when checkpointing was asked for. The prompt command stays
-      // available either way, and says so when nothing was configured.
-      if (cfg_.checkpoint_period > 0) print_checkpoints();
-      print_all_logs();
+      report(*res);
       continue;
     }
+    summary(*res);
     if (in == nullptr) continue;
     if (prompt(*in, s)) break;
   }
@@ -556,6 +573,8 @@ bool Driver::prompt(std::istream& in, const testcase::Set& s) {
       print_view();
     } else if (cmd == "printcheckpoints" || cmd == "checkpoints" || cmd == "cp") {
       print_checkpoints();
+    } else if (cmd == "printall" || cmd == "all") {
+      print_all();
     } else if (cmd == "bench" || cmd == "smallbank") {
       bench::Config bcfg;
       if (fields.size() > 1) {
@@ -603,6 +622,7 @@ bool Driver::prompt(std::istream& in, const testcase::Set& s) {
       printf_("  printlog [node]   log of one replica (or all)\n");
       printf_("  printview         every NEW-VIEW message of this set\n");
       printf_("  printcheckpoints  the checkpoints and state transfers of this set\n");
+      printf_("  printall          everything --auto prints for the set that finished last\n");
       printf_("  bench [ops]       run the SmallBank benchmark (default {} operations)\n", bench::Config{}.ops);
       printf_("  quit              stop\n");
     } else {
