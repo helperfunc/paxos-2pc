@@ -78,12 +78,26 @@ sequence number seen, `PrintView`, and `PrintLog` for all seven replicas.
 checkpointing on; the `printcheckpoints` prompt command is always available and
 says so when it is off.
 
+```powershell
+.\pbftbank.exe run --tests tests\testcases.csv --auto --summary
+```
+
+`--summary` shortens that report to the `=== Set N ===` block -- the
+per-transaction result lines, the transaction counts, the throughput and the
+money-conservation and agreement verdicts -- and the `PrintDB` table. Nothing
+else is printed per set: no `PrintStatus`, no `PrintView`, no `PrintLog`, no
+`PrintCheckpoints`. It is a filter on the sections of the same report function,
+not a second format, and it only has an effect with `--auto`, which is the only
+mode that prints a report without being asked to. Without it the `--auto`
+output is what it always was, and the baseline test (§10.5) holds it there.
+
 ### Useful flags
 
 | flag | default | meaning |
 | --- | --- | --- |
 | `--tests` | `tests/testcases.csv` | test file |
 | `--auto` | off | run every selected set without prompting |
+| `--summary` | off | with `--auto`, print only the `=== Set N ===` result block and `PrintDB` for each set; without `--auto` it does nothing |
 | `--sets 1,5` | all | run only these sets |
 | `--verbose` | off | print protocol events as they happen |
 | `--in-process` | off | run the replicas as goroutines instead of processes (handy for debugging) |
@@ -618,8 +632,9 @@ the control RPC and render it; nothing is scraped from replica stdout.
 The order they are printed in after a set — the result block, `PrintDB`,
 `PrintStatus`, `PrintView`, `PrintCheckpoints` when it is on, then `PrintLog`
 for all seven replicas — lives in one place, `Driver.Report`, which takes the
-sections it is to print. `--auto` asks it for all of them, and so does the
-`printall` prompt command.
+sections it is to print. `--auto` asks it for all of them, `--auto --summary`
+for the result block and `PrintDB`, and the `printall` prompt command for all
+of them again.
 
 ---
 

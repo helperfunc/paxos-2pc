@@ -22,7 +22,11 @@ import (
 
 // Config holds the tunables of one driver run.
 type Config struct {
-	Auto           bool
+	Auto bool
+	// Summary shortens the report --auto prints to the per-set result block
+	// and the datastore table. It does nothing on its own: --auto is the only
+	// mode that prints a report without being asked to.
+	Summary        bool
 	Verbose        bool
 	Sets           []int
 	Stagger        time.Duration
@@ -471,8 +475,8 @@ func equalInts(a, b []int) bool {
 // ---------------------------------------------------------------------------
 
 // Section names one block of a set's report. Report takes the blocks it is to
-// print, so that --auto and the printall prompt command both render a set
-// through the same function and cannot drift apart.
+// print, so that --auto, --auto --summary and the printall prompt command all
+// render a set through the same function and cannot drift apart.
 type Section uint
 
 const (
@@ -484,9 +488,15 @@ const (
 	SecLogs
 )
 
-// AllSections is the whole report: what --auto prints after every set and what
-// printall repeats.
-const AllSections = SecSummary | SecDB | SecStatus | SecView | SecCheckpoints | SecLogs
+const (
+	// AllSections is the whole report: what --auto prints after every set and
+	// what printall repeats.
+	AllSections = SecSummary | SecDB | SecStatus | SecView | SecCheckpoints | SecLogs
+	// SummarySections is what --auto --summary leaves standing: the per-set
+	// result block and the datastore table, and nothing that walks the
+	// replicas one by one.
+	SummarySections = SecSummary | SecDB
+)
 
 // Report prints one set's report: the sections in want, in the order the
 // assignment asks for them. It is the only place that order lives.
@@ -513,8 +523,19 @@ func (d *Driver) Report(res SetResult, want Section) {
 	}
 }
 
+// autoSections is the report --auto prints: all of it, or, with --summary, the
+// result block and the datastore table alone.
+func (d *Driver) autoSections() Section {
+	if d.cfg.Summary {
+		return SummarySections
+	}
+	return AllSections
+}
+
 // PrintAll is the printall prompt command: it repeats, for the set that
-// finished most recently, the whole report --auto prints for a set.
+// finished most recently, the whole report --auto prints for a set. It asks
+// for AllSections rather than autoSections because --summary shortens --auto
+// and has nothing to say at a prompt that only --auto's absence produces.
 func (d *Driver) PrintAll() {
 	if d.last == nil {
 		d.printf("no set has completed yet\n")
@@ -800,7 +821,7 @@ func (d *Driver) Run(sets []testcase.Set, in io.Reader) error {
 			continue
 		}
 		if d.cfg.Auto {
-			d.Report(res, AllSections)
+			d.Report(res, d.autoSections())
 			continue
 		}
 		d.Report(res, SecSummary)

@@ -54,7 +54,7 @@ func usage() {
 usage:
   pbftbank node --id <nX> --listen <addr> --peers n1=addr,...,n7=addr --client <addr>
                 [--verbose] [--exit-with-parent]
-  pbftbank run  --tests <file.csv> [--auto] [--sets 1,5] [--verbose] [--in-process]
+  pbftbank run  --tests <file.csv> [--auto [--summary]] [--sets 1,5] [--verbose] [--in-process]
   pbftbank bench [--ops 200] [--accounts 100] [--hot 10] [--skew 0.9] [--clients 10]
 
 'pbftbank run' spawns the seven replica processes itself; 'pbftbank node' is
@@ -145,6 +145,9 @@ func runDriver(args []string) {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
 	tests := fs.String("tests", "tests/testcases.csv", "test case CSV file")
 	auto := fs.Bool("auto", false, "run every selected set without prompting")
+	summary := fs.Bool("summary", false,
+		"with --auto, shorten each set's report to the result block and PrintDB; "+
+			"without --auto it does nothing, because the prompt prints nothing of its own")
 	setsFlag := fs.String("sets", "", "comma separated list of set numbers to run (default: all)")
 	verbose := fs.Bool("verbose", false, "log protocol events")
 	inProcess := fs.Bool("in-process", false, "run the replicas as goroutines instead of processes")
@@ -179,6 +182,7 @@ func runDriver(args []string) {
 	}
 	cfg := driver.DefaultConfig()
 	cfg.Auto = *auto
+	cfg.Summary = *summary
 	cfg.Verbose = *verbose
 	cfg.ClientTimeout = *clientTO
 	cfg.ReplicaTimeout = *replicaTO
