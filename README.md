@@ -65,8 +65,10 @@ consensus path; see §10.4. It is also the `bench` command at the per-set prompt
 ```
 
 In `--auto` mode every set is followed by `PrintDB`, `PrintStatus` for every
-sequence number seen, `PrintView`, `PrintCheckpoints`, and `PrintLog` for all
-seven replicas.
+sequence number seen, `PrintView`, and `PrintLog` for all seven replicas.
+`PrintCheckpoints` joins them only when `--checkpoint-period` switched
+checkpointing on; the `printcheckpoints` prompt command is always available and
+says so when it is off.
 
 ### Useful flags
 
@@ -83,11 +85,20 @@ seven replicas.
 | `--max-retries` | `4` | attempts a request must have had before it may be abandoned (the floor of the retry rule; see §7.1) |
 | `--stall-window` | `0` = 4 client timers | how long the hub must go without a reply for **any** client before a request may be abandoned |
 | `--max-attempts` | `20` | hard cap on the transmissions of one request |
-| `--checkpoint-period` | `100` | executed requests between two checkpoints (§10.1); 0 or less turns checkpointing off |
-| `--fast-path-wait` | `100ms` | how long the collector waits for all `3f+1` prepares before falling back (§10.2) |
-| `--no-fast-path` | off | always run the commit phase |
-| `--threshold-signatures` | `true` | Shoup threshold signatures on the votes and certificates (§10.3); `=false` uses `2f+1` ed25519 votes |
 | `--stagger` | `10ms` | delay between successive request submissions |
+
+**The three bonus features are off unless they are asked for.** A bonus feature
+may not change the output of a plain run, so each of them is switched on by its
+own flag and by nothing else; with none of them given, `run` produces the output
+the two-phase protocol of §4 and §5 produced before any of them existed, and
+`internal/driver/baseline_test.go` holds it to exactly that (§10.5).
+
+| flag | default | meaning |
+| --- | --- | --- |
+| `--checkpoint-period` | `0` = off | executed requests between two checkpoints (§10.1); at 0 no `CHECKPOINT` is sent, `min-s` stays 0, `VIEW-CHANGE` carries no certificate, and `--auto` prints no `PrintCheckpoints` section |
+| `--fast-path` | off | skip the commit phase when all `3f+1` replicas prepared (§10.2) |
+| `--fast-path-wait` | `100ms` | with `--fast-path`, how long the collector waits for the last prepares before falling back |
+| `--threshold-signatures` | off | Shoup threshold signatures on the votes and certificates (§10.3); off means a certificate is `2f+1` ed25519 votes |
 
 ### Starting a replica by hand
 
@@ -114,7 +125,13 @@ C:\Users\huixu3\tools\go\bin\go.exe test ./...
 C:\Users\huixu3\tools\go\bin\go.exe test -short ./...   # skips the long sets
 ```
 
-`gofmt -l .` is empty.
+`gofmt -l .` is empty. `internal/driver/baseline_test.go` is the regression test
+for the default output (§10.5); it also compares a built binary's `--auto`
+output when it is told where one is:
+
+```powershell
+C:\Users\huixu3\tools\go\bin\go.exe test ./internal/driver -run Baseline -baseline.bin ..\..\bin\pbftbank.exe
+```
 
 ### The race detector
 
@@ -553,15 +570,23 @@ the control RPC and render it; nothing is scraped from replica stdout.
   seven replicas, with the required labels `PP` / `P` / `C` / `E` / `X`. In
   `--auto` mode the driver prints one line per sequence number that any replica
   has a log entry for.
-* **`PrintLog(node)`** — the replica's header (identity, liveness, view, current
-  leader, Byzantine configuration), its counters (executed, pre-prepares sent,
+* **`PrintLog(node)`** — the replica's header (identity, the **liveness the set
+  configured it with** — `alive=true` for a replica in the set's live list,
+  `alive=false` for one left out of it — view, current leader, Byzantine
+  configuration), its counters (executed, pre-prepares sent,
   view-changes sent, new-views sent, invalid signatures dropped, in-dark drops,
   other rejects, foreign-epoch drops), one line per sequence number with the request metadata
   (`seq`, `view`, `status`, digest, the request, client, timestamp, votes
   collected, size of the prepare certificate it holds), the requests still
   pending, and the ordered event trace (pre-prepares, adoptions, rejections,
-  attacks applied, timer expiries, view changes, executions).
-* **`PrintCheckpoints`** — one block per replica: the checkpoint period it is
+  attacks applied, timer expiries, view changes, executions). Three further
+  lines and one further column appear only when the bonus feature they belong to
+  was switched on: the fast path adds `path=` to each row and its four counters
+  (§10.2), threshold signatures add the certificate accounting line (§10.3), and
+  checkpointing adds its own counters (§10.1).
+* **`PrintCheckpoints`** — printed by `--auto` only when `--checkpoint-period`
+  switched checkpointing on, and available at the prompt either way. One block
+  per replica: the checkpoint period it is
   running, how far it has executed, its latest stable checkpoint, then one line
   per sequence number it holds checkpoints for (its own digest, how many of the
   messages it holds agree, whether that is a stable certificate, and who signed
@@ -686,6 +711,13 @@ The specification lists four optional optimisations (§3 of the handout). This
 section covers the ones that are implemented, what each changes about the
 supplied test file, and what it costs.
 
+**All of them are off unless they are asked for.** An optimisation that changed
+the output of a plain run would not be optional, so checkpointing waits for
+`--checkpoint-period`, the fast path for `--fast-path`, threshold signatures for
+`--threshold-signatures`, and the SmallBank workload is only reachable through
+`bench`. With none of them given, the program prints what it printed before any
+of this was written; §10.5 is the test that keeps it that way.
+
 ### 10.1 Checkpointing
 
 Decentralised, PBFT style. After executing every `--checkpoint-period`'th
@@ -768,11 +800,14 @@ n6   period=2    executed-to=4    stable=4 digest=4fb67464
 n7   period=2    executed-to=0    stable=0
 ```
 
-**What it changes about the test file.** The shipped period is **100 executed
-requests**, PBFT's usual window, and no supplied set reaches it — the longest,
-set 10, executes fifty. So `pbftbank run` with its defaults produces exactly the
-results in §12 and checkpointing is inert. Lower the period and one thing
-changes, and only one:
+**What it changes about the test file.** The default period is **0, which
+switches checkpointing off entirely**: no `CHECKPOINT` is multicast, no
+`VIEW-CHANGE` carries a certificate, `min-s` stays 0 everywhere and `--auto`
+prints no `PrintCheckpoints` section, so `pbftbank run` with its defaults
+produces exactly the results in §12. PBFT's usual window is a checkpoint every
+hundredth executed request, which `--checkpoint-period 100` asks for and which
+no supplied set reaches — the longest, set 10, executes fifty. Lower the period
+and one thing changes, and only one:
 
 | run | what changes |
 | --- | --- |
@@ -847,25 +882,31 @@ runs each:
 
 | | throughput | average latency |
 | --- | --- | --- |
-| fast path (default) | 483, 489, 490 replies/s | 3.6, 2.7, 3.0 ms |
-| `--no-fast-path` | 467, 452, 471 replies/s | 4.4, 6.0, 4.3 ms |
+| `--fast-path` | 483, 489, 490 replies/s | 3.6, 2.7, 3.0 ms |
+| shipped default (the commit phase always runs) | 467, 452, 471 replies/s | 4.4, 6.0, 4.3 ms |
 
 A fallback is not free: the collector spends the wait before the commit phase
 even starts, so the sets that cannot take the fast path get slower by roughly
 one wait per pipelined batch of instances — sets 2 and 3 go from 79 ms to
-182 ms, and set 10's fifty instances from 167 ms to 658 ms. `--no-fast-path`
-restores the old behaviour exactly. The wait has to stay well under the
+182 ms, and set 10's fifty instances from 167 ms to 658 ms. **That is why the
+fast path is off by default:** it makes the sets that can take it faster and
+every set that cannot slower, and a bonus feature may do neither to a plain run.
+Without `--fast-path` the collector stops at the `2f+1` quorum, sends the
+ordinary certificate and runs the commit phase, and the per-set timings are the
+original ones. The wait has to stay well under the
 view-change timer for the same reason; 100 ms against a 1200 ms replica timer
 leaves ample room, and no set gains a view change from it.
 
-`PrintLog` names the path each instance took (`path=fast` or `path=normal`) and
-reports the per-replica counters `full-certificates-issued`, `committed-fast`,
-`committed-slow` and `fallbacks`.
+With `--fast-path`, `PrintLog` names the path each instance took (`path=fast` or
+`path=normal`) and reports the per-replica counters `full-certificates-issued`,
+`committed-fast`, `committed-slow` and `fallbacks`. Without it there is only one
+path, so neither the column nor the counters are printed.
 
 ### 10.3 Threshold signatures
 
 Shoup's practical threshold RSA scheme (Eurocrypt 2000), implemented over
-`math/big` in `internal/tsig`, and **on by default**. With it, a `PREPARE` no
+`math/big` in `internal/tsig`, and **off unless `--threshold-signatures` is
+given**. With it, a `PREPARE` no
 longer carries the replica's ed25519 signature: it carries *shares* of a
 threshold signature over the statement the vote makes — "I am prepared for
 `(seq, digest)` in `(epoch, view)`". The collector combines `2f+1` of them into
@@ -943,20 +984,23 @@ binary, three runs each:
 
 | | throughput | average latency | set elapsed |
 | --- | --- | --- | --- |
-| `--threshold-signatures=false` | 81, 81, 81 replies/s | 106 ms | 0.62 s |
-| threshold signatures (default) | 8.8, 9.0, 8.7 replies/s | 1.08 s | 5.5 s |
+| shipped default (ed25519 votes) | 81, 81, 81 replies/s | 106 ms | 0.62 s |
+| `--threshold-signatures` | 8.8, 9.0, 8.7 replies/s | 1.08 s | 5.5 s |
 
 That is an order of magnitude, and it is the honest headline: **the certificate
 gets smaller and the protocol gets slower**, because RSA share generation is
 expensive and ed25519 is not. The whole `testcases.csv` run goes from 41 s to
 46 s and `demo.csv` from 7 s to 11 s.
 
-It is nevertheless on by default, because it is the protocol the specification
-asks for and because **nothing else changes**: every balance in both test files,
-every completed view change and every reply count is identical with it on and
-off. Only the durations move. `--threshold-signatures=false` restores ed25519
-votes, and a replica accepts whichever form it is sent, so the two are
-interoperable per certificate.
+That order of magnitude is why it is off by default: a bonus feature may not
+change what a plain run prints, and a set that takes nine times as long has
+changed it. **Nothing but the durations changes**, though — every balance in
+both test files, every completed view change and every reply count is identical
+with it on and off — so `--threshold-signatures` is a clean A/B, and a replica
+accepts whichever form it is sent, so the two are interoperable per certificate.
+The certificate accounting line of `PrintLog` (`certificates-issued`,
+`authentication`, `mean-encoded-size`, `bad-shares-dropped`) is printed only
+with the flag on, for the same reason.
 
 The tests keep to ed25519 votes (`testTune` sets it off) because three
 exponentiations per vote across every set of every run would multiply the
@@ -1021,8 +1065,8 @@ set 3> bench 200
 ```
 
 `--checking`, `--savings`, `--max-amount`, `--seed` and six `--mix-*` weights
-tune the rest; `--threshold-signatures=false` and `--no-fast-path` are accepted
-too, which is what the comparisons below use. The accounts are funded by the
+tune the rest; `--threshold-signatures` and `--fast-path` are accepted too,
+which is what the comparisons below use. The accounts are funded by the
 per-set flush rather than by a warm-up workload: every replica is handed the
 identical instruction, so they all start from the identical datastore, which is
 what an initial snapshot is, and the funding stays out of the measurement. The
@@ -1034,9 +1078,9 @@ unaffected.
 
 | configuration | throughput | mean | median | p99 | failure rate |
 | --- | --- | --- | --- | --- | --- |
-| shipped defaults | 15.1 ops/s | 629 ms | 681 ms | 1431 ms | 10.0% |
-| `--threshold-signatures=false` | 61.1 ops/s | 34 ms | 21 ms | 34 ms | 12.0% |
-| ...and `--no-fast-path` | 62.8 ops/s | 41 ms | 30 ms | 44 ms | 11.5% |
+| `--threshold-signatures --fast-path` | 15.1 ops/s | 629 ms | 681 ms | 1431 ms | 10.0% |
+| `--fast-path` alone | 61.1 ops/s | 34 ms | 21 ms | 34 ms | 12.0% |
+| shipped defaults (neither) | 62.8 ops/s | 41 ms | 30 ms | 44 ms | 11.5% |
 
 The failure rate is the workload's own: `SendPayment` and `TransactSavings` are
 refused when the account cannot cover them, and with 90% of accesses landing on
@@ -1060,8 +1104,8 @@ Two things in that table need explaining rather than averaging away.
 
 | configuration (write-only mix) | throughput | mean | median | p99 |
 | --- | --- | --- | --- | --- |
-| ed25519 votes, fast path | **336.9 ops/s** | 29 ms | 27 ms | 63 ms |
-| ed25519 votes, `--no-fast-path` | 214.2 ops/s | 46 ms | 42 ms | 86 ms |
+| ed25519 votes, `--fast-path` | **336.9 ops/s** | 29 ms | 27 ms | 63 ms |
+| ed25519 votes, shipped default | 214.2 ops/s | 46 ms | 42 ms | 86 ms |
 
 That is the fast path's real effect on a seven-honest-replica workload: **57%
 more throughput and a third off the latency**, which is what removing one of the
@@ -1069,16 +1113,58 @@ four linear hops buys. It is a better measurement than any of the CSV sets can
 give, because set 10 — the only long one — cannot take the fast path at all
 (§10.2).
 
+### 10.5 The baseline test
+
+The rule the four sections above work to is that a bonus feature may not change
+the output of a plain run. `internal/driver/baseline_test.go` is what enforces
+it. `tests/baseline/testcases.txt` and `tests/baseline/demo.txt` are the reports
+this program produced before any of the bonus work existed, and the test runs
+both CSV files on the shipped defaults and compares its own report against them
+**line for line**.
+
+It compares both deployments: the in-process driver every time, and a built
+binary's `run --auto` when it is told where one is (`-baseline.bin`, or the
+`PBFTBANK_BIN` environment variable). Everything that describes the protocol has
+to match exactly — every per-transaction result line, every `PrintDB` row, the
+`PrintStatus` tables, the `PrintView` contents, the per-sequence `PrintLog` rows
+with their vote counts, the per-replica counters, the pending lists, and the
+money-conservation and agreement verdicts.
+
+Five things are normalised first, and each of them because it is a property of
+the machine or the schedule rather than of the protocol:
+
+| normalised | why |
+| --- | --- |
+| elapsed times, per-transaction latencies, throughput | wall-clock measurements |
+| the `alive=` field of the `PrintLog` header | the baseline has it wrong for all seven replicas in every set — see below. `TestThePrintLogHeaderReportsTheSetsLiveness` checks the corrected field directly instead |
+| the order of one replica's recorded events, and which peers' `VIEW-CHANGE` messages it had logged | the events come from several goroutines, and a replica stops recording view-changes once it has entered the new view. The block is compared as a sorted multiset, with the sender of a `VIEW-CHANGE` and the trigger that started one (own timer, or `f+1` peers already moving) folded together |
+| the consensus order of set 10 of `testcases.csv` and set 5 of `demo.csv` | those are the two sets in which a client submits more than one request in a segment. The stagger fixes the arrival order of each client's *first* request; its later ones follow its own previous reply and race with everybody else's, and three consecutive runs ordered them three different ways. For those two sets the sequence numbers are masked, the log rows and status lines are compared as sorted multisets, and the mid-flight balance a reply reports is masked with them — it moves with the order. What each request did, and the datastore every replica ends with, still have to match exactly |
+| the number of view-change rounds of set 7 of `testcases.csv` | its faulty replica signs everything wrong, so no leader is ever accepted and the replicas rotate until the set ends. How many rotations fit in the wall clock is timing — runs have given five and six — and the counters and events that scale with the rotations go with it. Its replies, datastores, statuses, log rows and pending lists are still compared |
+
+The `NO REPLY` lines are compared without their attempt count and without the
+retry rule's verdict, which names the silence it measured in milliseconds; the
+baseline predates the rule and names nothing (§7.1).
+
+**The `alive=` field was wrong.** `PrintLog`'s header printed `alive=false` for
+all seven replicas in every set of every run, live ones included. It was reading
+the flag that stops a replica making progress, and the driver sets that flag on
+every replica before it collects the logs, so what the header described was the
+collection rather than the set. The flush now records the liveness it installed
+in a field of its own and the header prints that: a replica in the set's live
+list says `alive=true`, one left out says `alive=false`. That is the one place
+the current output deliberately differs from the saved baseline.
+
 ---
 
 ## 11. Known limitations
 
-* **Checkpointing is off at the shipped period.** It is implemented (§10.1), but
-  the default window is a hundred executed requests and no supplied set reaches
-  it, so at the defaults the consequences of not having it are still visible: a
+* **Checkpointing is off unless it is asked for.** It is implemented (§10.1),
+  but `--checkpoint-period` defaults to 0, so at the defaults the consequences of
+  not having it are still visible: a
   replica that a Byzantine leader keeps in the dark (set 4, `n6`) does not catch
   up, and shows `X` and a stale datastore. `--checkpoint-period 3` fixes that
-  and changes nothing else. Nothing is garbage-collected in either case — the
+  and changes nothing else; `--checkpoint-period 2` brings `n6` all the way to
+  the other five replicas' datastore. Nothing is garbage-collected in either case — the
   handout forbids it — so set 8 still shows `PP` entries at sequence numbers
   5–8 after the view change re-ordered the same requests at 1–4.
 * **A replica that catches up by state transfer has no log for the sequence
@@ -1088,11 +1174,12 @@ give, because set 10 — the only long one — cannot take the fast path at all
   the replica never saw. It also sends no replies for those requests, which is
   harmless — the replicas that executed them normally already did.
 * **Threshold signatures cost an order of magnitude in throughput.** They are
-  implemented and on by default (§10.3), and the certificate really does become
+  implemented and switched on by `--threshold-signatures` (§10.3), and the
+  certificate really does become
   constant-size — but producing a 2048-bit share with its correctness proof
   takes about 12 ms, and every replica pays it on every vote. Set 10 drops from
-  81 to 9 replies per second. `--threshold-signatures=false` is the way back,
-  and nothing but the timings differs between the two.
+  81 to 9 replies per second, which is why the flag is off by default; nothing
+  but the timings differs between the two.
 * **A replica that misses a `FULL-PREPARE-CERTIFICATE` stalls until the view
   change.** On the fast path the certificate is the only message that carries
   the instance past `PP`, so a replica that loses it has no second chance the
@@ -1154,8 +1241,9 @@ balances must still add up to 100, whatever else it did.
 
 **Agreement** compares datastores, so it needs a replica to compare against, and
 not every replica may serve. A Byzantine one may hold anything, and one that a
-Byzantine node keeps in the dark legitimately falls behind because there is no
-checkpointing is off at the shipped period (§10.1). The **reference is therefore
+Byzantine node keeps in the dark legitimately falls behind, because
+checkpointing is off unless it is asked for (§10.1). The **reference is
+therefore
 the first live replica that is
 honest, answering and not an in-dark target**, and every other replica meeting
 the same three conditions is compared against it — which is why the report names
@@ -1285,17 +1373,18 @@ that reports "no reply" there is reporting the truth. The rule promises not to
 abandon a cluster that is still answering — which is what the deterministic A/B
 above measures — and it cannot promise to rescue one that has stopped.
 
-Measured on this machine with nothing else running, process deployment and the
-shipped defaults — which include threshold signatures, and they dominate the
-numbers (§10.3). Set 10 runs its 50 transfers in **5.4 s, 9 replies/s at 1.08 s
-average latency**; with `--threshold-signatures=false` the same set takes
-**0.62 s, 81 replies/s at 106 ms**, and with the fast path also off, 0.17 s. The
-whole `testcases.csv` run takes about 46 s, 24 s of which is set 7 waiting out
-the retry rule; `demo.csv` takes about 11 s. On ed25519 votes those are 41 s and
-7 s.
+Measured on this machine, process deployment and the shipped defaults — which
+switch none of the three bonus features on. Set 10 runs its 50 transfers in
+**0.15-0.21 s**, all fifty replied; with `--threshold-signatures` the same set
+takes **5.4 s, 9 replies/s at 1.08 s average latency** (§10.3). The whole
+`testcases.csv` run takes about 39 s, 24 s of which is set 7 waiting out the
+retry rule; `demo.csv` takes about 8 s. With threshold signatures on those are
+46 s and 11 s.
 
-Per-set elapsed on the shipped defaults: 0.47, 0.39, 0.37, 0.96, 1.90, 2.17,
-24.08, 1.64, 4.07, 5.39 s.
+Per-set elapsed on the shipped defaults, three consecutive runs of the real
+binary: 0.08, 0.08, 0.08, 0.68, 1.39, 1.45, 24.08, 1.28, 3.66, 0.15 s. The
+pre-bonus run that §10.5 compares against gave 0.08, 0.08, 0.08, 0.68, 1.35,
+1.48, 27.08, 1.29, 3.67, 0.21 s.
 
 ---
 
