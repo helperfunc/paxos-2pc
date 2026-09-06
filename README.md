@@ -44,7 +44,7 @@ go build -o bin\paxosbank.exe .\cmd\bank
 # only some sets
 .\bin\paxosbank.exe run --tests tests\testcases.csv --auto --sets 1,2,3
 
-# checkpoint more often than the default of every 100 requests (§6)
+# checkpointing is off unless a period is given (§6)
 .\bin\paxosbank.exe run --tests tests\testcases.csv --auto --checkpoint-period 3
 
 # the SmallBank benchmark, against five freshly started replicas (§7)
@@ -111,6 +111,11 @@ processes over TCP. The real binary was checked the same way:
 go build -race -o bin\paxosbank.exe .\cmd\bank
 .\bin\paxosbank.exe run --tests tests\testcases.csv --auto
 ```
+
+`TestDefaultRunMatchesBaselineTestcases` and `TestDefaultRunMatchesBaselineDemo`
+additionally check that the default `--auto` report still has the shape it had
+before the bonus features were written, against the saved outputs in
+`tests/baseline` (§6.6).
 
 That run produced no race report on stderr — from the driver or from any of the
 five race-instrumented child replicas — and the balances of every set matched
@@ -419,7 +424,10 @@ ends in an outcome somebody has reported.
 * **The driver reports both.** Each set's report lists the late outcomes that
   arrived during that set, naming the set the request was issued in (usually an
   earlier one), and after the last set a final report lists any request whose
-  outcome is still unknown. The `N/M replied` line keeps its old meaning:
+  outcome is still unknown. Both are additions to the report and are printed as
+  such: the per-set list comes after every section the set already printed, the
+  final report after the whole run, and a set with no late outcome prints
+  nothing extra at all (§6.6). The `N/M replied` line keeps its old meaning:
   replies that arrived before the client gave up.
 
 The remaining "unknown" case is a request that was still sitting unexecuted in
@@ -452,14 +460,18 @@ brings forward a relay that §4.8 was going to do anyway.
   `printstatus all` prints the same as a table covering every sequence number
   any replica has heard of, which is what `--auto` dumps.
 * **Late outcomes and the final report** — not one of the four required print
-  functions, but printed alongside them: the replies that arrived during this
-  set for requests their client had already given up on, and, once the last set
-  is done, every request whose outcome is still unknown (§4.12).
+  functions, and never in place of one: they are *appended* after everything
+  else a set report prints (§6.6), and only when there is something to say —
+  the replies that arrived during this set for requests their client had
+  already given up on, and, once the last set is done, every request whose
+  outcome is still unknown (§4.12).
 * **`PrintCheckpoints`** — the checkpoints every replica holds: the one in
   force, with its sequence number, digest, the set it was taken in and how the
   replica got it (made it, verified the digest, adopted it, or installed it
   with a state transfer), followed by the ones it has discarded. It is
-  available as `printcheckpoints` at the prompt and is dumped by `--auto`.
+  available as `printcheckpoints` at the prompt whether or not checkpointing
+  is on, and is dumped by `--auto` only when it is - with it off there is
+  nothing to say, and the default report must stay what it always was (§6.6).
   `PrintLog` shows the same boundary as a `checkpointed through n` line, since
   the entries below it no longer exist, and `PrintStatus` reports `E` for those
   sequence numbers because their execution is in the state.
@@ -485,8 +497,11 @@ implemented here.
 
 ### 6.1 Taking a checkpoint
 
-After every `--checkpoint-period` executed requests (default 100, the spec's
-number; the tests use 2 and 3) the **leader** takes the sequence number `n` of
+Checkpointing is a bonus feature, so it is **off unless it is asked for**:
+`--checkpoint-period` defaults to 0, and zero or less disables it altogether
+(§6.6). Given a positive period, after every `--checkpoint-period` executed
+requests (the spec's number is 100; the tests use 2 and 3) the **leader**
+takes the sequence number `n` of
 the last request whose execution is reflected in its state, hashes that state
 into a digest `d`, and sends `<CHECKPOINT, n, d>` to every replica. Precisely:
 the leader checkpoints as soon as its execution point has advanced a whole
@@ -567,17 +582,18 @@ to re-propose the whole history.
 
 ### 6.5 What it costs, and what it does not change
 
-With the default period of 100 neither supplied test file ever reaches a
-checkpoint - `testcases.csv` executes 79 instances and `demo.csv` 10 - so every
-result in §8 is produced by exactly the code paths that produced it before.
-A promise still carries the replica's whole accepted log there, and a new-view
-still starts at sequence number 1.
+With checkpointing off - the default - not a single `CHECKPOINT`,
+`STATE-REQUEST` or `STATE-RESPONSE` message is sent, `PrintLog` prints no
+`checkpointed through` line, `--auto` prints no `PrintCheckpoints` section, and
+every result in §8 is produced by exactly the code paths that produced it
+before this feature existed. A promise carries the replica's whole accepted log
+and a new-view still starts at sequence number 1.
 
 Measured on the same file with `--checkpoint-period 3`
 (`paxosbank run --tests tests/testcases.csv --auto --checkpoint-period 3`), all
 five replicas being real processes:
 
-| | default (period 100) | `--checkpoint-period 3` |
+| | default (off) | `--checkpoint-period 3` |
 |---|---|---|
 | checkpoints taken, per replica | 0 | 26, the last at n=78 |
 | largest `AcceptLog` in a `NEW-VIEW` | 71 entries | 1 entry |
@@ -597,6 +613,29 @@ missing more than a period.
 period of 3 and asserts the same final balances, and
 `internal/node/checkpoint_test.go` covers the digest, the discarding, the
 mismatch path and the state transfer directly.
+
+### 6.6 Off by default, and how that is kept true
+
+A bonus feature must not change what the required run prints, so the default
+run of either CSV file prints exactly the sections it printed before any of
+this was written. `--checkpoint-period 0` (the default) and any negative value
+turn checkpointing off in `run`, `bench` and `node` alike; the driver passes
+the flag on to the replicas only when it was given.
+
+`tests/baseline/testcases.txt` and `tests/baseline/demo.txt` are the outputs of
+`--auto` on the two files from before the bonus features, and
+`internal/driver/baseline_test.go` runs both of them through the in-process
+driver in `--auto` mode and compares. A Paxos run is not reproducible line for
+line - the sequence numbers concurrent clients get, which replica wins an
+election, how many rounds that takes, which node an `LF` fails and every
+duration all vary - so it compares the report's shape: the ordered list of
+section headers across the whole run, and the set of body-line formats with
+the varying parts masked out. Both of those *are* reproducible. The only
+additions it allows are the two sections of §4.12, and only where they are
+appended: after everything a set report already printed, or at the very end of
+the run. `TestBaselineComparisonCatchesAChange` checks the comparison itself by
+feeding it a section inserted in the middle, a changed line format, a dropped
+section and an addition in the wrong place.
 
 ---
 
@@ -810,11 +849,13 @@ for example
 ## 9. Known limitations and deviations
 
 * **Both bonus parts are implemented**: checkpointing (§6) and the SmallBank
-  benchmark (§7). With the default checkpoint period of 100 neither supplied
-  test file reaches a checkpoint, so `AcceptLog` in a promise message is still
-  the replica's whole accepted log there and a new-view still carries one entry
-  per sequence number from 1. Run with `--checkpoint-period 3` to see the
-  bounded version of the same run. The benchmark shares the datastore with the
+  benchmark (§7). Both are off unless asked for, so the default run is exactly
+  what it was before them: `--checkpoint-period` defaults to 0, which disables
+  checkpointing, and `AcceptLog` in a promise message is therefore still the
+  replica's whole accepted log and a new-view still carries one entry per
+  sequence number from 1. Run with `--checkpoint-period 3` to see the bounded
+  version of the same run, and see §6.6 for the test that keeps the default
+  report identical to the saved baseline. The benchmark shares the datastore with the
   ten clients but not its keys, and `PrintDB` still shows A..J unless it is
   asked for `--all`.
 * **The ten clients share only a timestamp counter.** Each client owns its own

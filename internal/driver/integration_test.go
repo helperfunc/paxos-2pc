@@ -38,7 +38,7 @@ type harness struct {
 func newHarness(t *testing.T) *harness { return newHarnessPeriod(t, 0) }
 
 // newHarnessPeriod builds the same harness with an explicit checkpoint period;
-// zero leaves the default of 100, which no CSV run ever reaches.
+// zero, the default, means checkpointing is off.
 func newHarnessPeriod(t *testing.T, period int) *harness {
 	t.Helper()
 	buf := &bytes.Buffer{}

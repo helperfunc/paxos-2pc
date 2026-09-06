@@ -51,7 +51,7 @@ func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   paxosbank node --id n1 --listen 127.0.0.1:9001 --peers n1=...,n5=... --client 127.0.0.1:9000 [--verbose]
   paxosbank run  --tests tests/testcases.csv [--auto] [--sets 1,2,3] [--verbose]
-                 [--checkpoint-period 100]
+                 [--checkpoint-period N]
   paxosbank bench [--ops 1000] [--accounts 100] [--hot 10] [--skew 0.9]
                  [--concurrency 10] [--initial 1000] [--seed 1]
 `)
@@ -116,8 +116,8 @@ func runNode(args []string) {
 	clientAddr := fs.String("client", fmt.Sprintf("%s:%d", defaultHost, defaultClientPort),
 		"address of the client process")
 	verbose := fs.Bool("verbose", false, "log every protocol message")
-	period := fs.Int("checkpoint-period", 100,
-		"committed requests between checkpoints; negative disables checkpointing")
+	period := fs.Int("checkpoint-period", 0,
+		"committed requests between checkpoints; 0 or less disables checkpointing")
 	_ = fs.Parse(args)
 
 	if *id == "" || msg.NodeIndex(*id) == 0 {
@@ -217,8 +217,8 @@ func runBench(args []string) {
 	clientPort := fs.Int("client-port", defaultClientPort, "TCP port the clients listen on")
 	timeout := fs.Duration("client-timeout", time.Second, "client timer duration")
 	maxSends := fs.Int("client-sends", 5, "transmissions before a client gives up")
-	period := fs.Int("checkpoint-period", 100,
-		"committed requests between checkpoints; negative disables checkpointing")
+	period := fs.Int("checkpoint-period", 0,
+		"committed requests between checkpoints; 0 or less disables checkpointing")
 	verbose := fs.Bool("verbose", false, "log every protocol message on the replicas")
 	showDB := fs.Bool("printdb", false, "print the whole datastore afterwards")
 	_ = fs.Parse(args)
@@ -229,7 +229,7 @@ func runBench(args []string) {
 	}
 	r := driver.NewRunner(driver.Options{
 		Cluster: cluster, Clients: Clients, Out: os.Stdout,
-		ClientTimeout: *timeout, MaxSends: *maxSends,
+		ClientTimeout: *timeout, MaxSends: *maxSends, CheckpointPeriod: *period,
 	})
 
 	sig := make(chan os.Signal, 1)
@@ -271,8 +271,8 @@ func runDriver(args []string) {
 	clientPort := fs.Int("client-port", defaultClientPort, "TCP port the clients listen on")
 	timeout := fs.Duration("client-timeout", time.Second, "client timer duration")
 	maxSends := fs.Int("client-sends", 5, "transmissions before a client gives up")
-	period := fs.Int("checkpoint-period", 100,
-		"committed requests between checkpoints; negative disables checkpointing")
+	period := fs.Int("checkpoint-period", 0,
+		"committed requests between checkpoints; 0 or less disables checkpointing")
 	_ = fs.Parse(args)
 
 	sets, err := testcase.ParseFile(*tests)
@@ -302,7 +302,7 @@ func runDriver(args []string) {
 	r := driver.NewRunner(driver.Options{
 		Cluster: cluster, Clients: Clients, Sets: sets, Only: onlyMap,
 		Auto: *auto, Verbose: *verbose, Out: os.Stdout,
-		ClientTimeout: *timeout, MaxSends: *maxSends,
+		ClientTimeout: *timeout, MaxSends: *maxSends, CheckpointPeriod: *period,
 	})
 
 	// Make sure the child processes die with us, including on Ctrl+C.

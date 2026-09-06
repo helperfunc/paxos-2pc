@@ -1,0 +1,281 @@
+loaded 4 sets from tests/demo.csv
+started 5 replicas on 127.0.0.1:9001-9005, clients on 127.0.0.1:9000
+
+================ SET 1 ================
+live nodes: n1, n2, n3
+
+-- transactions --
+  (A, B, 1)    ts=2   success      558 ms (sends=1)
+  (C, D, 1)    ts=1   success      557 ms (sends=1)
+  2/2 replied, avg latency 557 ms, throughput 3.6 txn/s (wall 0.56s)
+
+-- PrintDB --
+  n1  A=9 B=11 C=9 D=11 E=10 F=10 G=10 H=10 I=10 J=10  (total=100)
+  n2  A=9 B=11 C=9 D=11 E=10 F=10 G=10 H=10 I=10 J=10  (total=100)
+  n3  A=9 B=11 C=9 D=11 E=10 F=10 G=10 H=10 I=10 J=10  (total=100)
+  n4* A=10 B=10 C=10 D=10 E=10 F=10 G=10 H=10 I=10 J=10  (total=100)
+  n5* A=10 B=10 C=10 D=10 E=10 F=10 G=10 H=10 I=10 J=10  (total=100)
+  (* = disconnected)
+
+-- PrintView --
+  new-view messages in set 1: 1
+  <NEW-VIEW, (1,n1), AcceptLog> (set 1, 0 entries)
+  total new-view messages since startup: 1
+
+-- PrintStatus (all sequence numbers) --
+  seq  n1  n2  n3  n4  n5
+  1    E   E   E   X   X 
+  2    E   E   E   X   X 
+
+-- PrintLog n1 -- (live=true leader=true view=(1,n1) lastExec=2 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+
+-- PrintLog n2 -- (live=true leader=false view=(1,n1) lastExec=2 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+
+-- PrintLog n3 -- (live=true leader=false view=(1,n1) lastExec=2 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+
+-- PrintLog n4 -- (live=false leader=false view=(-,-) lastExec=0 pending=0)
+  (empty)
+
+-- PrintLog n5 -- (live=false leader=false view=(-,-) lastExec=0 pending=0)
+  (empty)
+
+================ SET 2 ================
+live nodes: n1, n2, n3, n4
+
+-- transactions --
+  (E, F, 1)    ts=4   success        2 ms (sends=1)
+  (G, H, 1)    ts=3   success        1 ms (sends=1)
+  2/2 replied, avg latency 2 ms, throughput 1112.0 txn/s (wall 0.00s)
+
+-- PrintDB --
+  n1  A=9 B=11 C=9 D=11 E=9 F=11 G=9 H=11 I=10 J=10  (total=100)
+  n2  A=9 B=11 C=9 D=11 E=9 F=11 G=9 H=11 I=10 J=10  (total=100)
+  n3  A=9 B=11 C=9 D=11 E=9 F=11 G=9 H=11 I=10 J=10  (total=100)
+  n4  A=9 B=11 C=9 D=11 E=9 F=11 G=9 H=11 I=10 J=10  (total=100)
+  n5* A=10 B=10 C=10 D=10 E=10 F=10 G=10 H=10 I=10 J=10  (total=100)
+  (* = disconnected)
+
+-- PrintView --
+  new-view messages in set 2: 0
+  --- earlier sets (1 more new-view messages) ---
+  <NEW-VIEW, (1,n1), AcceptLog> (set 1, 0 entries)
+  total new-view messages since startup: 1
+
+-- PrintStatus (all sequence numbers) --
+  seq  n1  n2  n3  n4  n5
+  1    E   E   E   E   X 
+  2    E   E   E   E   X 
+  3    E   E   E   E   X 
+  4    E   E   E   E   X 
+
+-- PrintLog n1 -- (live=true leader=true view=(1,n1) lastExec=4 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=G ts=3 (G, H, 1)
+  seq=4   ballot=(1,n1)   status=E result=success  req=E ts=4 (E, F, 1)
+
+-- PrintLog n2 -- (live=true leader=false view=(1,n1) lastExec=4 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=G ts=3 (G, H, 1)
+  seq=4   ballot=(1,n1)   status=E result=success  req=E ts=4 (E, F, 1)
+
+-- PrintLog n3 -- (live=true leader=false view=(1,n1) lastExec=4 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=G ts=3 (G, H, 1)
+  seq=4   ballot=(1,n1)   status=E result=success  req=E ts=4 (E, F, 1)
+
+-- PrintLog n4 -- (live=true leader=false view=(1,n1) lastExec=4 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=G ts=3 (G, H, 1)
+  seq=4   ballot=(1,n1)   status=E result=success  req=E ts=4 (E, F, 1)
+
+-- PrintLog n5 -- (live=false leader=false view=(-,-) lastExec=0 pending=0)
+  (empty)
+
+================ SET 3 ================
+live nodes: n1, n2, n4, n5
+LF: failed the current leader n1
+
+-- transactions --
+  (I, J, 1)    ts=5   success        3 ms (sends=1)
+  (B, A, 1)    ts=6   success     1580 ms (sends=2)
+  2/2 replied, avg latency 791 ms, throughput 1.3 txn/s (wall 1.59s)
+
+-- PrintDB --
+  n1* A=9 B=11 C=9 D=11 E=9 F=11 G=9 H=11 I=9 J=11  (total=100)
+  n2  A=10 B=10 C=9 D=11 E=9 F=11 G=9 H=11 I=9 J=11  (total=100)
+  n3* A=9 B=11 C=9 D=11 E=9 F=11 G=9 H=11 I=10 J=10  (total=100)
+  n4  A=10 B=10 C=9 D=11 E=9 F=11 G=9 H=11 I=9 J=11  (total=100)
+  n5  A=10 B=10 C=9 D=11 E=9 F=11 G=9 H=11 I=9 J=11  (total=100)
+  (* = disconnected)
+
+-- PrintView --
+  new-view messages in set 3: 1
+  <NEW-VIEW, (2,n2), AcceptLog> (set 3, 5 entries)
+      <ACCEPT, (2,n2), 1, C ts=1 (C, D, 1)>
+      <ACCEPT, (2,n2), 2, A ts=2 (A, B, 1)>
+      <ACCEPT, (2,n2), 3, G ts=3 (G, H, 1)>
+      <ACCEPT, (2,n2), 4, E ts=4 (E, F, 1)>
+      <ACCEPT, (2,n2), 5, I ts=5 (I, J, 1)>
+  --- earlier sets (1 more new-view messages) ---
+  <NEW-VIEW, (1,n1), AcceptLog> (set 1, 0 entries)
+  total new-view messages since startup: 2
+
+-- PrintStatus (all sequence numbers) --
+  seq  n1  n2  n3  n4  n5
+  1    E   E   E   E   E 
+  2    E   E   E   E   E 
+  3    E   E   E   E   E 
+  4    E   E   E   E   E 
+  5    E   E   X   E   E 
+  6    X   E   X   E   E 
+
+-- PrintLog n1 -- (live=false leader=true view=(1,n1) lastExec=5 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=G ts=3 (G, H, 1)
+  seq=4   ballot=(1,n1)   status=E result=success  req=E ts=4 (E, F, 1)
+  seq=5   ballot=(1,n1)   status=E result=success  req=I ts=5 (I, J, 1)
+
+-- PrintLog n2 -- (live=true leader=true view=(2,n2) lastExec=6 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=G ts=3 (G, H, 1)
+  seq=4   ballot=(1,n1)   status=E result=success  req=E ts=4 (E, F, 1)
+  seq=5   ballot=(1,n1)   status=E result=success  req=I ts=5 (I, J, 1)
+  seq=6   ballot=(2,n2)   status=E result=success  req=B ts=6 (B, A, 1)
+
+-- PrintLog n3 -- (live=false leader=false view=(1,n1) lastExec=4 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=G ts=3 (G, H, 1)
+  seq=4   ballot=(1,n1)   status=E result=success  req=E ts=4 (E, F, 1)
+
+-- PrintLog n4 -- (live=true leader=false view=(2,n2) lastExec=6 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=G ts=3 (G, H, 1)
+  seq=4   ballot=(1,n1)   status=E result=success  req=E ts=4 (E, F, 1)
+  seq=5   ballot=(1,n1)   status=E result=success  req=I ts=5 (I, J, 1)
+  seq=6   ballot=(2,n2)   status=E result=success  req=B ts=6 (B, A, 1)
+
+-- PrintLog n5 -- (live=true leader=false view=(2,n2) lastExec=6 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=G ts=3 (G, H, 1)
+  seq=4   ballot=(1,n1)   status=E result=success  req=E ts=4 (E, F, 1)
+  seq=5   ballot=(1,n1)   status=E result=success  req=I ts=5 (I, J, 1)
+  seq=6   ballot=(2,n2)   status=E result=success  req=B ts=6 (B, A, 1)
+
+================ SET 4 ================
+live nodes: n1, n2, n3, n5
+LF: failed the current leader n2
+LF: failed the current leader n1
+
+-- transactions --
+  (D, C, 1)    ts=7   success        1 ms (sends=1)
+  (F, E, 1)    ts=9   success      588 ms (sends=1)
+  (H, G, 1)    ts=8   success      588 ms (sends=1)
+  (J, I, 1)    ts=10  no reply    5002 ms (sends=5)
+  3/4 replied, avg latency 393 ms, throughput 0.5 txn/s (wall 5.59s)
+
+-- PrintDB --
+  n1* A=10 B=10 C=10 D=10 E=10 F=10 G=10 H=10 I=9 J=11  (total=100)
+  n2* A=10 B=10 C=10 D=10 E=9 F=11 G=9 H=11 I=9 J=11  (total=100)
+  n3  A=10 B=10 C=10 D=10 E=10 F=10 G=10 H=10 I=9 J=11  (total=100)
+  n4* A=10 B=10 C=9 D=11 E=9 F=11 G=9 H=11 I=9 J=11  (total=100)
+  n5  A=10 B=10 C=10 D=10 E=10 F=10 G=10 H=10 I=9 J=11  (total=100)
+  (* = disconnected)
+
+-- PrintView --
+  new-view messages in set 4: 1
+  <NEW-VIEW, (3,n1), AcceptLog> (set 4, 7 entries)
+      <ACCEPT, (3,n1), 1, C ts=1 (C, D, 1)>
+      <ACCEPT, (3,n1), 2, A ts=2 (A, B, 1)>
+      <ACCEPT, (3,n1), 3, G ts=3 (G, H, 1)>
+      <ACCEPT, (3,n1), 4, E ts=4 (E, F, 1)>
+      <ACCEPT, (3,n1), 5, I ts=5 (I, J, 1)>
+      <ACCEPT, (3,n1), 6, B ts=6 (B, A, 1)>
+      <ACCEPT, (3,n1), 7, D ts=7 (D, C, 1)>
+  --- earlier sets (2 more new-view messages) ---
+  <NEW-VIEW, (1,n1), AcceptLog> (set 1, 0 entries)
+  <NEW-VIEW, (2,n2), AcceptLog> (set 3, 5 entries)
+      <ACCEPT, (2,n2), 1, C ts=1 (C, D, 1)>
+      <ACCEPT, (2,n2), 2, A ts=2 (A, B, 1)>
+      <ACCEPT, (2,n2), 3, G ts=3 (G, H, 1)>
+      <ACCEPT, (2,n2), 4, E ts=4 (E, F, 1)>
+      <ACCEPT, (2,n2), 5, I ts=5 (I, J, 1)>
+  total new-view messages since startup: 3
+
+-- PrintStatus (all sequence numbers) --
+  seq  n1  n2  n3  n4  n5
+  1    E   E   E   E   E 
+  2    E   E   E   E   E 
+  3    E   E   E   E   E 
+  4    E   E   E   E   E 
+  5    E   E   E   E   E 
+  6    E   E   E   E   E 
+  7    E   E   E   X   E 
+  8    E   X   E   X   E 
+  9    E   X   E   X   E 
+
+-- PrintLog n1 -- (live=false leader=true view=(3,n1) lastExec=9 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=G ts=3 (G, H, 1)
+  seq=4   ballot=(1,n1)   status=E result=success  req=E ts=4 (E, F, 1)
+  seq=5   ballot=(1,n1)   status=E result=success  req=I ts=5 (I, J, 1)
+  seq=6   ballot=(2,n2)   status=E result=success  req=B ts=6 (B, A, 1)
+  seq=7   ballot=(2,n2)   status=E result=success  req=D ts=7 (D, C, 1)
+  seq=8   ballot=(3,n1)   status=E result=success  req=H ts=8 (H, G, 1)
+  seq=9   ballot=(3,n1)   status=E result=success  req=F ts=9 (F, E, 1)
+
+-- PrintLog n2 -- (live=false leader=true view=(2,n2) lastExec=7 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=G ts=3 (G, H, 1)
+  seq=4   ballot=(1,n1)   status=E result=success  req=E ts=4 (E, F, 1)
+  seq=5   ballot=(1,n1)   status=E result=success  req=I ts=5 (I, J, 1)
+  seq=6   ballot=(2,n2)   status=E result=success  req=B ts=6 (B, A, 1)
+  seq=7   ballot=(2,n2)   status=E result=success  req=D ts=7 (D, C, 1)
+
+-- PrintLog n3 -- (live=true leader=false view=(3,n1) lastExec=9 pending=1)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=G ts=3 (G, H, 1)
+  seq=4   ballot=(1,n1)   status=E result=success  req=E ts=4 (E, F, 1)
+  seq=5   ballot=(1,n1)   status=E result=success  req=I ts=5 (I, J, 1)
+  seq=6   ballot=(2,n2)   status=E result=success  req=B ts=6 (B, A, 1)
+  seq=7   ballot=(2,n2)   status=E result=success  req=D ts=7 (D, C, 1)
+  seq=8   ballot=(3,n1)   status=E result=success  req=H ts=8 (H, G, 1)
+  seq=9   ballot=(3,n1)   status=E result=success  req=F ts=9 (F, E, 1)
+
+-- PrintLog n4 -- (live=false leader=false view=(2,n2) lastExec=6 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=G ts=3 (G, H, 1)
+  seq=4   ballot=(1,n1)   status=E result=success  req=E ts=4 (E, F, 1)
+  seq=5   ballot=(1,n1)   status=E result=success  req=I ts=5 (I, J, 1)
+  seq=6   ballot=(2,n2)   status=E result=success  req=B ts=6 (B, A, 1)
+
+-- PrintLog n5 -- (live=true leader=false view=(3,n1) lastExec=9 pending=1)
+  seq=1   ballot=(1,n1)   status=E result=success  req=C ts=1 (C, D, 1)
+  seq=2   ballot=(1,n1)   status=E result=success  req=A ts=2 (A, B, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=G ts=3 (G, H, 1)
+  seq=4   ballot=(1,n1)   status=E result=success  req=E ts=4 (E, F, 1)
+  seq=5   ballot=(1,n1)   status=E result=success  req=I ts=5 (I, J, 1)
+  seq=6   ballot=(2,n2)   status=E result=success  req=B ts=6 (B, A, 1)
+  seq=7   ballot=(2,n2)   status=E result=success  req=D ts=7 (D, C, 1)
+  seq=8   ballot=(3,n1)   status=E result=success  req=H ts=8 (H, G, 1)
+  seq=9   ballot=(3,n1)   status=E result=success  req=F ts=9 (F, E, 1)
+
+All 4 sets complete.

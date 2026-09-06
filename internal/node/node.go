@@ -68,8 +68,10 @@ type Config struct {
 	SyncEvery       time.Duration // catch-up probe interval
 
 	// CheckpointPeriod is how many executed requests separate two checkpoints
-	// (spec bonus 1). It defaults to the spec's 100; a negative value turns
-	// checkpointing off altogether.
+	// (spec bonus 1). Checkpointing is a bonus feature and is off unless it is
+	// asked for, so the zero value - like any negative value - disables it: a
+	// replica configured that way never sends a CHECKPOINT, and so never sends
+	// or receives a state transfer either.
 	CheckpointPeriod int
 }
 
@@ -92,9 +94,6 @@ func (c *Config) Defaults() {
 	}
 	if c.InitialBalance == 0 {
 		c.InitialBalance = 10
-	}
-	if c.CheckpointPeriod == 0 {
-		c.CheckpointPeriod = 100
 	}
 }
 

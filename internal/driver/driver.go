@@ -24,6 +24,12 @@ type Options struct {
 	Verbose bool
 	Out     io.Writer
 
+	// CheckpointPeriod is what the replicas were started with. The driver only
+	// needs to know whether it is positive: checkpointing is a bonus feature,
+	// so --auto dumps PrintCheckpoints only when it has been switched on. The
+	// printcheckpoints command is available either way.
+	CheckpointPeriod int
+
 	ClientTimeout   time.Duration
 	MaxSends        int
 	SettleAfterLive time.Duration
@@ -264,19 +270,24 @@ func (r *Runner) reportSet(s testcase.Set, elapsed time.Duration) {
 	} else if len(r.outcomes) > 0 {
 		r.printf("  0/%d replied (wall %.2fs)\n", len(r.outcomes), elapsed.Seconds())
 	}
-	r.reportLate()
 	if _, agree := r.snapshotLive(); !agree {
 		r.printf("  WARNING: connected replicas do not agree on the datastore\n")
 	}
 	if r.opts.Auto {
 		r.PrintDB(false)
-		r.PrintCheckpoints()
+		if r.opts.CheckpointPeriod > 0 {
+			r.PrintCheckpoints()
+		}
 		r.PrintView()
 		r.PrintStatusAll()
 		for _, id := range r.cluster.Nodes() {
 			r.PrintLog(id)
 		}
 	}
+	// Last, and only if there are any: the late outcomes are an addition to
+	// this report, so they are appended after every section the set has always
+	// printed rather than displacing one of them.
+	r.reportLate()
 	_ = s
 }
 
