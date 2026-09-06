@@ -35,17 +35,22 @@ type harness struct {
 	seen    map[int]map[string]bool // seq -> node -> executed, to catch double execution
 }
 
-func newHarness(t *testing.T) *harness {
+func newHarness(t *testing.T) *harness { return newHarnessPeriod(t, 0) }
+
+// newHarnessPeriod builds the same harness with an explicit checkpoint period;
+// zero leaves the default of 100, which no CSV run ever reaches.
+func newHarnessPeriod(t *testing.T, period int) *harness {
 	t.Helper()
 	buf := &bytes.Buffer{}
 	cluster := driver.NewMemCluster(node.Config{
-		Clients:         clients,
-		InitialBalance:  10,
-		Tick:            10 * time.Millisecond,
-		ElectionTimeout: 150 * time.Millisecond,
-		PrepareQuiet:    80 * time.Millisecond,
-		Retransmit:      100 * time.Millisecond,
-		SyncEvery:       200 * time.Millisecond,
+		Clients:          clients,
+		InitialBalance:   10,
+		Tick:             10 * time.Millisecond,
+		ElectionTimeout:  150 * time.Millisecond,
+		PrepareQuiet:     80 * time.Millisecond,
+		Retransmit:       100 * time.Millisecond,
+		SyncEvery:        200 * time.Millisecond,
+		CheckpointPeriod: period,
 	}, nodeIDs)
 	r := driver.NewRunner(driver.Options{
 		Cluster:         cluster,
@@ -164,7 +169,9 @@ func (h *harness) checkNoGaps(setNum int) {
 				executed[l.Seq]++
 			}
 		}
-		for s := 1; s <= st.LastExec; s++ {
+		// Sequence numbers a checkpoint covers are no longer in the log; their
+		// execution is in the state instead.
+		for s := st.Checkpoint + 1; s <= st.LastExec; s++ {
 			if executed[s] != 1 {
 				h.t.Errorf("set %d: %s seq %d executed %d times (lastExec=%d)",
 					setNum, id, s, executed[s], st.LastExec)

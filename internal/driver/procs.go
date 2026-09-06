@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -23,6 +24,9 @@ type ProcOptions struct {
 	ClientAddr string            // where replies are delivered
 	Verbose    bool
 	Stderr     *os.File
+	// CheckpointPeriod, when non-zero, is passed to every replica as
+	// --checkpoint-period.
+	CheckpointPeriod int
 }
 
 // ProcCluster runs each replica as its own OS process and talks to them with
@@ -99,6 +103,9 @@ func NewProcCluster(opts ProcOptions) (*ProcCluster, error) {
 		}
 		if opts.Verbose {
 			args = append(args, "--verbose")
+		}
+		if opts.CheckpointPeriod != 0 {
+			args = append(args, "--checkpoint-period", strconv.Itoa(opts.CheckpointPeriod))
 		}
 		cmd := exec.Command(opts.Exe, args...)
 		cmd.Stdout = opts.Stderr
@@ -189,6 +196,13 @@ func (c *ProcCluster) Views(id string) ([]msg.ViewRecord, error) {
 	var r node.ViewsReply
 	err := c.call(id, "Ctrl.Views", node.Empty{}, &r)
 	return r.Views, err
+}
+
+// Checkpoints implements Cluster.
+func (c *ProcCluster) Checkpoints(id string) ([]msg.CheckpointRecord, error) {
+	var r node.CheckpointsReply
+	err := c.call(id, "Ctrl.Checkpoints", node.Empty{}, &r)
+	return r.Checkpoints, err
 }
 
 // Send implements Cluster.

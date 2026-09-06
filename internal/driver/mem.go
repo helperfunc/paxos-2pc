@@ -122,6 +122,15 @@ func (c *MemCluster) Views(id string) ([]msg.ViewRecord, error) {
 	return n.Views(), nil
 }
 
+// Checkpoints implements Cluster.
+func (c *MemCluster) Checkpoints(id string) ([]msg.CheckpointRecord, error) {
+	n, err := c.get(id)
+	if err != nil {
+		return nil, err
+	}
+	return n.Checkpoints(), nil
+}
+
 // Send implements Cluster.
 func (c *MemCluster) Send(id string, e msg.Envelope) { c.net.Send(id, e) }
 

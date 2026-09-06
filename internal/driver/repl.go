@@ -50,6 +50,7 @@ const helpText = `commands:
   printstatus <s>   print the status of sequence number s at every node
   printstatus all   print the status of every sequence number
   printview         print the new-view messages exchanged (PrintView)
+  printcheckpoints  print the checkpoints every node holds (PrintCheckpoints)
   state             print a compact per-node status table
   help              show this help
   quit              stop the run and shut the nodes down`
@@ -115,6 +116,8 @@ func (r *Runner) repl(in io.Reader, sets []testcase.Set) error {
 			r.PrintStatus(seq)
 		case "printview", "view":
 			r.PrintView()
+		case "printcheckpoints", "checkpoints", "cp":
+			r.PrintCheckpoints()
 		case "state":
 			r.PrintState()
 		case "help", "?", "h":

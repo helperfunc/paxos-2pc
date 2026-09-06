@@ -66,6 +66,11 @@ type Config struct {
 	PrepareQuiet    time.Duration // tp: do not propose if a PREPARE was seen this recently
 	Retransmit      time.Duration // leader re-sends ACCEPT/COMMIT this often
 	SyncEvery       time.Duration // catch-up probe interval
+
+	// CheckpointPeriod is how many executed requests separate two checkpoints
+	// (spec bonus 1). It defaults to the spec's 100; a negative value turns
+	// checkpointing off altogether.
+	CheckpointPeriod int
 }
 
 // Defaults fills in the tuned timer values for any field left at zero.
@@ -87,6 +92,9 @@ func (c *Config) Defaults() {
 	}
 	if c.InitialBalance == 0 {
 		c.InitialBalance = 10
+	}
+	if c.CheckpointPeriod == 0 {
+		c.CheckpointPeriod = 100
 	}
 }
 
@@ -118,7 +126,7 @@ type Node struct {
 	// Election state.
 	electing      bool
 	electB        msg.Ballot
-	acks          map[string][]msg.LogEntry
+	acks          map[string]ackInfo
 	electStart    time.Time
 	electDeadline time.Time // once a promise quorum is in, wait briefly for the rest
 	lastPrepare   time.Time
@@ -132,6 +140,16 @@ type Node struct {
 
 	// Application state.
 	balances map[string]int
+
+	// Checkpointing (spec bonus 1). Only the latest checkpoint is protocol
+	// state; chkHistory is a compact record of the earlier ones so that
+	// PrintCheckpoints can show how the run progressed.
+	chkSeq       int
+	chkDigest    string
+	chkHistory   []msg.CheckpointRecord
+	wantState    int  // a state transfer up to this sequence number is outstanding
+	stateRepair  bool // it is repairing state that failed a digest check
+	lastStateReq time.Time
 
 	// Timers.
 	timerRunning bool
@@ -163,7 +181,7 @@ func New(cfg Config) *Node {
 		pending:  make(map[string]*pendingReq),
 		lastRep:  make(map[string]msg.Envelope),
 		balances: make(map[string]int),
-		acks:     make(map[string][]msg.LogEntry),
+		acks:     make(map[string]ackInfo),
 		stop:     make(chan struct{}),
 	}
 	sort.Strings(n.all)
@@ -243,6 +261,11 @@ func (n *Node) tick(now time.Time) {
 		n.lastSync = now
 		n.sendSync()
 		n.relayPending()
+		// Re-ask for an outstanding state transfer: the node we asked may
+		// have died, and any node that has the state can answer.
+		if n.wantState > 0 {
+			n.retryState(now)
+		}
 	}
 }
 
@@ -327,7 +350,8 @@ func (n *Node) Status() msg.NodeStatus {
 	return msg.NodeStatus{
 		ID: n.id, Live: n.live, IsLeader: n.isLeader, Leader: n.leader,
 		Ballot: n.view, Promised: n.promised, LastExec: n.lastExec,
-		MaxSeq: n.maxSeq, Pending: len(n.pending), Balances: db,
+		MaxSeq: n.maxSeq, Pending: len(n.pending), Checkpoint: n.chkSeq,
+		Balances: db,
 	}
 }
 
@@ -357,10 +381,15 @@ func (n *Node) Log() []msg.LogLine {
 	return out
 }
 
-// SeqStatus returns the A/C/E/X label for one sequence number.
+// SeqStatus returns the A/C/E/X label for one sequence number. A sequence
+// number a checkpoint has covered reports E: the instance itself has been
+// discarded, but its execution is reflected in the checkpointed state.
 func (n *Node) SeqStatus(seq int) string {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if seq <= n.chkSeq {
+		return msg.StatusExecuted
+	}
 	return n.log[seq].Status()
 }
 
@@ -369,6 +398,14 @@ func (n *Node) Views() []msg.ViewRecord {
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	return append([]msg.ViewRecord(nil), n.views...)
+}
+
+// ackInfo is what one promise contributed to an election: the sender's
+// AcceptLog - which holds nothing at or below its own checkpoint - and the
+// sequence number of that checkpoint.
+type ackInfo struct {
+	entries []msg.LogEntry
+	chk     int
 }
 
 // ------------------------------------------------------------------- helpers

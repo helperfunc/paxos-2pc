@@ -128,20 +128,26 @@ const (
 	KReply
 	KSync
 	KSyncResp
+	KCheckpoint
+	KStateReq
+	KStateResp
 )
 
 var kindNames = map[Kind]string{
-	KRequest:  "REQUEST",
-	KPrepare:  "PREPARE",
-	KAck:      "ACK",
-	KNewView:  "NEW-VIEW",
-	KAccept:   "ACCEPT",
-	KAccepted: "ACCEPTED",
-	KNack:     "NACK",
-	KCommit:   "COMMIT",
-	KReply:    "REPLY",
-	KSync:     "SYNC",
-	KSyncResp: "SYNC-RESP",
+	KRequest:    "REQUEST",
+	KPrepare:    "PREPARE",
+	KAck:        "ACK",
+	KNewView:    "NEW-VIEW",
+	KAccept:     "ACCEPT",
+	KAccepted:   "ACCEPTED",
+	KNack:       "NACK",
+	KCommit:     "COMMIT",
+	KReply:      "REPLY",
+	KSync:       "SYNC",
+	KSyncResp:   "SYNC-RESP",
+	KCheckpoint: "CHECKPOINT",
+	KStateReq:   "STATE-REQUEST",
+	KStateResp:  "STATE-RESPONSE",
 }
 
 func (k Kind) String() string {
@@ -169,6 +175,15 @@ const ClientID = "client"
 //	REPLY     From, Ballot, TS, Client, Result
 //	SYNC      From, FromSeq
 //	SYNC-RESP From, Ballot, Entries
+//
+// The checkpointing messages (spec bonus 1) are:
+//
+//	CHECKPOINT     From, Seq, Digest
+//	STATE-REQUEST  From, Seq
+//	STATE-RESPONSE From, Ballot, Seq, Digest, Balances, Replies
+//
+// and a promise (ACK) and a new-view additionally carry ChkSeq, the sequence
+// number of the sender's latest checkpoint.
 type Envelope struct {
 	Kind    Kind
 	From    string
@@ -181,6 +196,12 @@ type Envelope struct {
 	Client  string
 	High    Ballot
 	FromSeq int
+
+	// Checkpointing.
+	Digest   string         // CHECKPOINT, STATE-RESPONSE: SHA-256 of the state
+	ChkSeq   int            // ACK, NEW-VIEW: the sender's latest checkpoint
+	Balances map[string]int // STATE-RESPONSE: the datastore
+	Replies  []ReplyRecord  // STATE-RESPONSE: the last-reply table
 }
 
 func (e Envelope) String() string {
@@ -207,6 +228,12 @@ func (e Envelope) String() string {
 		return fmt.Sprintf("<SYNC from=%s fromSeq=%d>", e.From, e.FromSeq)
 	case KSyncResp:
 		return fmt.Sprintf("<SYNC-RESP from=%s n=%d>", e.From, len(e.Entries))
+	case KCheckpoint:
+		return fmt.Sprintf("<CHECKPOINT %d %s from=%s>", e.Seq, ShortDigest(e.Digest), e.From)
+	case KStateReq:
+		return fmt.Sprintf("<STATE-REQUEST %d from=%s>", e.Seq, e.From)
+	case KStateResp:
+		return fmt.Sprintf("<STATE-RESPONSE %d %s from=%s>", e.Seq, ShortDigest(e.Digest), e.From)
 	}
 	return "<?>"
 }
@@ -231,6 +258,39 @@ const (
 	StatusNone      = "X"
 )
 
+// ReplyRecord is one entry of a replica's per-client last-reply table, as
+// carried by a state transfer.
+type ReplyRecord struct {
+	Client string
+	TS     int64
+	Result string
+	Ballot Ballot
+}
+
+// CheckpointRecord is one checkpoint a replica has taken part in. How says
+// where it came from: "made" (the leader took it), "verified" (the digest
+// matched the state this replica had executed), "adopted" (this replica was
+// already past it, so the digest could not be recomputed) or "state transfer"
+// (the replica was behind and fetched the state).
+type CheckpointRecord struct {
+	Seq    int
+	Digest string
+	Set    int
+	How    string
+}
+
+func (c CheckpointRecord) String() string {
+	return fmt.Sprintf("n=%-4d d=%s (%s, set %d)", c.Seq, ShortDigest(c.Digest), c.How, c.Set)
+}
+
+// ShortDigest abbreviates a hex digest for printing.
+func ShortDigest(d string) string {
+	if len(d) <= 12 {
+		return d
+	}
+	return d[:12] + "..."
+}
+
 // ViewRecord is one new-view message observed by a node, tagged with the test
 // set during which it was exchanged.
 type ViewRecord struct {
@@ -238,6 +298,7 @@ type ViewRecord struct {
 	Ballot  Ballot
 	Entries []LogEntry
 	Origin  string // "sent" or "received"
+	ChkSeq  int    // the checkpoint the new view was built above, 0 if none
 }
 
 // LogLine is one line of a node's PrintLog output.
@@ -260,21 +321,39 @@ func (l LogLine) String() string {
 
 // NodeStatus is the control-plane snapshot of a replica.
 type NodeStatus struct {
-	ID       string
-	Live     bool
-	IsLeader bool
-	Leader   string
-	Ballot   Ballot
-	Promised Ballot
-	LastExec int
-	MaxSeq   int
-	Pending  int
-	Balances map[string]int
+	ID         string
+	Live       bool
+	IsLeader   bool
+	Leader     string
+	Ballot     Ballot
+	Promised   Ballot
+	LastExec   int
+	MaxSeq     int
+	Pending    int
+	Checkpoint int // sequence number of the latest checkpoint held, 0 if none
+	Balances   map[string]int
 }
 
-// FormatDB renders a balance map in a stable A..J order.
+// FormatDB renders a balance map in a stable key order.
 func FormatDB(db map[string]int) string {
-	keys := make([]string, 0, len(db))
+	return FormatDBKeys(db, nil)
+}
+
+// FormatDBKeys renders only the given keys of a balance map, in the order they
+// are given; with no keys it renders the whole map in sorted order. The
+// datastore holds the SmallBank accounts as well as the ten clients, so
+// PrintDB uses this to show A..J unless it is asked for everything.
+func FormatDBKeys(db map[string]int, keys []string) string {
+	if len(keys) > 0 {
+		parts := make([]string, 0, len(keys))
+		total := 0
+		for _, k := range keys {
+			parts = append(parts, fmt.Sprintf("%s=%d", k, db[k]))
+			total += db[k]
+		}
+		return strings.Join(parts, " ") + fmt.Sprintf("  (total=%d)", total)
+	}
+	keys = make([]string, 0, len(db))
 	for k := range db {
 		keys = append(keys, k)
 	}

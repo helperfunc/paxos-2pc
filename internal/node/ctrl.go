@@ -41,6 +41,9 @@ type SeqStatusReply struct{ Status string }
 // ViewsReply carries the recorded new-view messages.
 type ViewsReply struct{ Views []msg.ViewRecord }
 
+// CheckpointsReply carries the checkpoints a replica has recorded.
+type CheckpointsReply struct{ Checkpoints []msg.CheckpointRecord }
+
 // SetLive connects or disconnects the replica.
 func (c *Ctrl) SetLive(a SetLiveArgs, _ *Empty) error { c.n.SetLive(a.Live); return nil }
 
@@ -64,6 +67,13 @@ func (c *Ctrl) SeqStatus(a SeqArgs, r *SeqStatusReply) error {
 
 // Views returns the recorded new-view messages (PrintView).
 func (c *Ctrl) Views(_ Empty, r *ViewsReply) error { r.Views = c.n.Views(); return nil }
+
+// Checkpoints returns the checkpoints the replica has recorded
+// (PrintCheckpoints).
+func (c *Ctrl) Checkpoints(_ Empty, r *CheckpointsReply) error {
+	r.Checkpoints = c.n.Checkpoints()
+	return nil
+}
 
 // Shutdown terminates the replica process.
 func (c *Ctrl) Shutdown(_ Empty, _ *Empty) error {

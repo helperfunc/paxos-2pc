@@ -45,6 +45,12 @@ func (n *Node) Deliver(e msg.Envelope) {
 		n.onSync(e)
 	case msg.KSyncResp:
 		n.onSyncResp(e, now)
+	case msg.KCheckpoint:
+		n.onCheckpoint(e, now)
+	case msg.KStateReq:
+		n.onStateReq(e)
+	case msg.KStateResp:
+		n.onStateResp(e, now)
 	}
 }
 
@@ -198,7 +204,7 @@ func (n *Node) startElection(now time.Time) {
 	if n.leader == n.id {
 		n.leader = ""
 	}
-	n.acks = map[string][]msg.LogEntry{n.id: n.acceptLog()}
+	n.acks = map[string]ackInfo{n.id: {entries: n.acceptLog(), chk: n.chkSeq}}
 	n.vlog("PREPARE %s", b)
 	n.broadcast(msg.Envelope{Kind: msg.KPrepare, Ballot: b})
 }
@@ -252,14 +258,16 @@ func (n *Node) promiseTo(b msg.Ballot, to string) {
 		n.leader = ""
 	}
 	n.vlog("ACK %s -> %s", b, to)
-	n.send(to, msg.Envelope{Kind: msg.KAck, Ballot: b, Entries: n.acceptLog()})
+	n.send(to, msg.Envelope{
+		Kind: msg.KAck, Ballot: b, Entries: n.acceptLog(), ChkSeq: n.chkSeq,
+	})
 }
 
 func (n *Node) onAck(e msg.Envelope, now time.Time) {
 	if !n.electing || e.Ballot.Cmp(n.electB) != 0 {
 		return
 	}
-	n.acks[e.From] = e.Entries
+	n.acks[e.From] = ackInfo{entries: e.Entries, chk: e.ChkSeq}
 	if len(n.acks) < n.quorum {
 		return
 	}
@@ -288,10 +296,25 @@ func (n *Node) becomeLeader() {
 	n.attempts = 0
 	n.stalled = false
 
+	// The new view starts above the highest checkpoint in the promise quorum:
+	// everything at or below it is already reflected in the state, and no node
+	// still keeps accept entries for it (spec bonus 1).
+	chkHigh, chkFrom := n.chkSeq, ""
+	for id, a := range n.acks {
+		if a.chk > chkHigh {
+			chkHigh, chkFrom = a.chk, id
+		}
+	}
 	best := make(map[int]msg.LogEntry)
 	maxS := n.lastExec
-	for _, entries := range n.acks {
-		for _, en := range entries {
+	if chkHigh > maxS {
+		maxS = chkHigh
+	}
+	for _, a := range n.acks {
+		for _, en := range a.entries {
+			if en.Seq <= chkHigh {
+				continue
+			}
 			if cur, ok := best[en.Seq]; !ok || en.Ballot.Cmp(cur.Ballot) > 0 {
 				best[en.Seq] = en
 			}
@@ -300,8 +323,8 @@ func (n *Node) becomeLeader() {
 			}
 		}
 	}
-	entries := make([]msg.LogEntry, 0, maxS)
-	for s := 1; s <= maxS; s++ {
+	entries := make([]msg.LogEntry, 0, maxS-chkHigh)
+	for s := chkHigh + 1; s <= maxS; s++ {
 		req := msg.Request{NoOp: true}
 		if en, ok := best[s]; ok {
 			req = en.Req
@@ -309,18 +332,26 @@ func (n *Node) becomeLeader() {
 		entries = append(entries, msg.LogEntry{Ballot: n.view, Seq: s, Req: req})
 	}
 	n.views = append(n.views, msg.ViewRecord{
-		Set: n.curSet, Ballot: n.view, Entries: entries, Origin: "sent",
+		Set: n.curSet, Ballot: n.view, Entries: entries, Origin: "sent", ChkSeq: chkHigh,
 	})
-	n.vlog("NEW-VIEW %s with %d entries", n.view, len(entries))
-	n.broadcast(msg.Envelope{Kind: msg.KNewView, Ballot: n.view, Entries: entries})
+	n.vlog("NEW-VIEW %s with %d entries above checkpoint %d", n.view, len(entries), chkHigh)
+	n.broadcast(msg.Envelope{
+		Kind: msg.KNewView, Ballot: n.view, Entries: entries, ChkSeq: chkHigh,
+	})
 
 	now := time.Now()
 	for _, en := range entries {
-		inst := n.adopt(n.view, en.Seq, en.Req)
-		inst.votes = map[string]bool{n.id: true}
+		if inst := n.adopt(n.view, en.Seq, en.Req); inst != nil {
+			inst.votes = map[string]bool{n.id: true}
+		}
 		n.noteRequest(en.Req, now)
 	}
 	n.nextSeq = maxS + 1
+	if chkHigh > n.lastExec {
+		// We are behind the checkpoint the quorum agreed on and cannot
+		// execute up to it from our own log; fetch the state.
+		n.requestState(chkHigh, chkFrom, now)
+	}
 	n.tryExecute()
 	n.proposePending()
 	n.lastRetx = time.Time{}
@@ -340,10 +371,20 @@ func (n *Node) onNewView(e msg.Envelope, now time.Time) {
 	n.stalled = false
 	n.views = append(n.views, msg.ViewRecord{
 		Set: n.curSet, Ballot: e.Ballot, Entries: e.Entries, Origin: "received",
+		ChkSeq: e.ChkSeq,
 	})
+	if e.ChkSeq > n.lastExec {
+		// The new view starts above a checkpoint we do not have: the spec's
+		// "it may be missing some request message or a checkpoint" case. Fetch
+		// the state from the new leader.
+		n.requestState(e.ChkSeq, e.From, now)
+	}
 	// Send an accepted message for every entry, even entries we had already
 	// accepted in an earlier view.
 	for _, en := range e.Entries {
+		if en.Seq <= n.chkSeq {
+			continue // our own checkpoint already covers it
+		}
 		n.adopt(e.Ballot, en.Seq, en.Req)
 		n.noteRequest(en.Req, now)
 		n.send(e.From, msg.Envelope{Kind: msg.KAccepted, Ballot: e.Ballot, Seq: en.Seq, Req: en.Req})
@@ -362,6 +403,9 @@ func (n *Node) onAccept(e msg.Envelope, now time.Time) {
 		return
 	}
 	n.adoptView(e.Ballot)
+	if e.Seq <= n.chkSeq {
+		return // a checkpoint already covers this sequence number
+	}
 	n.adopt(e.Ballot, e.Seq, e.Req)
 	n.noteRequest(e.Req, now)
 	n.send(e.From, msg.Envelope{Kind: msg.KAccepted, Ballot: e.Ballot, Seq: e.Seq, Req: e.Req})
@@ -455,6 +499,9 @@ func (n *Node) adoptView(b msg.Ballot) {
 // adopt records an accepted value at seq. A committed value is never
 // overwritten.
 func (n *Node) adopt(b msg.Ballot, seq int, req msg.Request) *Instance {
+	if seq <= n.chkSeq {
+		return nil // discarded by a checkpoint; never resurrect it
+	}
 	inst := n.log[seq]
 	if inst == nil {
 		inst = &Instance{Seq: seq, votes: make(map[string]bool)}
@@ -478,6 +525,9 @@ func (n *Node) adopt(b msg.Ballot, seq int, req msg.Request) *Instance {
 }
 
 func (n *Node) commitValue(b msg.Ballot, seq int, req msg.Request) {
+	if seq <= n.chkSeq {
+		return // discarded by a checkpoint; it is already in the state
+	}
 	inst := n.log[seq]
 	if inst == nil {
 		inst = &Instance{Seq: seq, votes: make(map[string]bool)}
@@ -508,6 +558,7 @@ func (n *Node) tryExecute() {
 		}
 		n.lastExec++
 	}
+	n.maybeCheckpoint()
 	n.updateTimer(time.Now())
 }
 
@@ -607,6 +658,15 @@ func (n *Node) onSync(e msg.Envelope) {
 		from = 1
 	}
 	if from > n.lastExec {
+		return
+	}
+	if from <= n.chkSeq {
+		// What it is asking for has been checkpointed away. Offer it the
+		// checkpoint instead, so that it fetches the state rather than the
+		// log (spec bonus 1).
+		n.send(e.From, msg.Envelope{
+			Kind: msg.KCheckpoint, Seq: n.chkSeq, Digest: n.chkDigest,
+		})
 		return
 	}
 	entries := make([]msg.LogEntry, 0, syncBatch)

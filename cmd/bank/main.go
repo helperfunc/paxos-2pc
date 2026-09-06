@@ -47,6 +47,7 @@ func usage() {
 	fmt.Fprint(os.Stderr, `usage:
   paxosbank node --id n1 --listen 127.0.0.1:9001 --peers n1=...,n5=... --client 127.0.0.1:9000 [--verbose]
   paxosbank run  --tests tests/testcases.csv [--auto] [--sets 1,2,3] [--verbose]
+                 [--checkpoint-period 100]
 `)
 }
 
@@ -107,6 +108,8 @@ func runNode(args []string) {
 	clientAddr := fs.String("client", fmt.Sprintf("%s:%d", defaultHost, defaultClientPort),
 		"address of the client process")
 	verbose := fs.Bool("verbose", false, "log every protocol message")
+	period := fs.Int("checkpoint-period", 100,
+		"committed requests between checkpoints; negative disables checkpointing")
 	_ = fs.Parse(args)
 
 	if *id == "" || msg.NodeIndex(*id) == 0 {
@@ -131,6 +134,7 @@ func runNode(args []string) {
 
 	n := node.New(node.Config{
 		ID: *id, Peers: ids, Clients: Clients, Verbose: *verbose, InitialBalance: 10,
+		CheckpointPeriod: *period,
 	})
 	sendAddrs := make(map[string]string, len(addrs)+1)
 	for k, v := range addrs {
@@ -180,6 +184,8 @@ func runDriver(args []string) {
 	clientPort := fs.Int("client-port", defaultClientPort, "TCP port the clients listen on")
 	timeout := fs.Duration("client-timeout", time.Second, "client timer duration")
 	maxSends := fs.Int("client-sends", 5, "transmissions before a client gives up")
+	period := fs.Int("checkpoint-period", 100,
+		"committed requests between checkpoints; negative disables checkpointing")
 	_ = fs.Parse(args)
 
 	sets, err := testcase.ParseFile(*tests)
@@ -208,9 +214,10 @@ func runDriver(args []string) {
 	clientAddr := fmt.Sprintf("%s:%d", defaultHost, *clientPort)
 
 	cluster, err := driver.NewProcCluster(driver.ProcOptions{
-		NodeAddrs:  addrs,
-		ClientAddr: clientAddr,
-		Verbose:    *verbose,
+		NodeAddrs:        addrs,
+		ClientAddr:       clientAddr,
+		Verbose:          *verbose,
+		CheckpointPeriod: *period,
 	})
 	if err != nil {
 		log.Fatalf("start cluster: %v", err)

@@ -269,6 +269,7 @@ func (r *Runner) reportSet(s testcase.Set, elapsed time.Duration) {
 	}
 	if r.opts.Auto {
 		r.PrintDB()
+		r.PrintCheckpoints()
 		r.PrintView()
 		r.PrintStatusAll()
 		for _, id := range r.cluster.Nodes() {
@@ -344,7 +345,15 @@ func (r *Runner) PrintLog(id string) {
 	st, _ := r.cluster.Status(id)
 	r.printf("\n-- PrintLog %s -- (live=%v leader=%v view=%s lastExec=%d pending=%d)\n",
 		id, st.Live, st.IsLeader, st.Ballot, st.LastExec, st.Pending)
+	if st.Checkpoint > 0 {
+		r.printf("  checkpointed through %d (every entry at or below it is discarded)\n",
+			st.Checkpoint)
+	}
 	if len(lines) == 0 {
+		if st.Checkpoint > 0 {
+			r.printf("  (nothing above the checkpoint)\n")
+			return
+		}
 		r.printf("  (empty)\n")
 		return
 	}
@@ -397,6 +406,29 @@ func (r *Runner) PrintStatusAll() {
 	}
 }
 
+// PrintCheckpoints lists the checkpoints every replica holds. Only the last
+// one of each is protocol state - the spec has a node discard every earlier
+// checkpoint once a new one is installed - but the whole history is kept so
+// that a run can be followed.
+func (r *Runner) PrintCheckpoints() {
+	r.printf("\n-- PrintCheckpoints --\n")
+	for _, id := range r.cluster.Nodes() {
+		cps, err := r.cluster.Checkpoints(id)
+		if err != nil {
+			r.printf("  %s: error: %v\n", id, err)
+			continue
+		}
+		if len(cps) == 0 {
+			r.printf("  %s: no checkpoint yet\n", id)
+			continue
+		}
+		r.printf("  %s: in force %s\n", id, cps[len(cps)-1])
+		for i := len(cps) - 2; i >= 0; i-- {
+			r.printf("      discarded %s\n", cps[i])
+		}
+	}
+}
+
 // PrintView prints every new-view message exchanged, grouped by test set. The
 // records are collected from all replicas and merged by ballot, so a new-view
 // is shown even if the leader that sent it is now disconnected.
@@ -442,7 +474,12 @@ func (r *Runner) PrintView() {
 }
 
 func (r *Runner) printView(v msg.ViewRecord) {
-	r.printf("  <NEW-VIEW, %s, AcceptLog> (set %d, %d entries)\n", v.Ballot, v.Set, len(v.Entries))
+	above := ""
+	if v.ChkSeq > 0 {
+		above = fmt.Sprintf(", above checkpoint %d", v.ChkSeq)
+	}
+	r.printf("  <NEW-VIEW, %s, AcceptLog> (set %d, %d entries%s)\n",
+		v.Ballot, v.Set, len(v.Entries), above)
 	for _, e := range v.Entries {
 		r.printf("      %s\n", e)
 	}

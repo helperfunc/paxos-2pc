@@ -34,10 +34,10 @@ func TestNewViewFillsGapsWithNoOps(t *testing.T) {
 	}
 	n.electB = msg.Ballot{Round: 2, Node: 3}
 	n.electing = true
-	n.acks = map[string][]msg.LogEntry{
-		"n1": promise,
-		"n2": promise,
-		"n3": promise,
+	n.acks = map[string]ackInfo{
+		"n1": {entries: promise},
+		"n2": {entries: promise},
+		"n3": {entries: promise},
 	}
 	n.becomeLeader()
 
@@ -84,9 +84,9 @@ func TestNewViewPrefersHighestBallot(t *testing.T) {
 	hi := msg.Ballot{Round: 3, Node: 4}
 	n.electB = msg.Ballot{Round: 4, Node: 5}
 	n.electing = true
-	n.acks = map[string][]msg.LogEntry{
-		"n1": {{Ballot: lo, Seq: 1, Req: req("A", 1, "A", "B", 1)}},
-		"n2": {{Ballot: hi, Seq: 1, Req: req("C", 2, "C", "D", 7)}},
+	n.acks = map[string]ackInfo{
+		"n1": {entries: []msg.LogEntry{{Ballot: lo, Seq: 1, Req: req("A", 1, "A", "B", 1)}}},
+		"n2": {entries: []msg.LogEntry{{Ballot: hi, Seq: 1, Req: req("C", 2, "C", "D", 7)}}},
 		"n5": {},
 	}
 	n.becomeLeader()

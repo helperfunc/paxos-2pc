@@ -31,6 +31,8 @@ type Cluster interface {
 	SeqStatus(id string, seq int) (string, error)
 	// Views returns the new-view messages a replica sent or accepted.
 	Views(id string) ([]msg.ViewRecord, error)
+	// Checkpoints returns the checkpoints a replica has recorded.
+	Checkpoints(id string) ([]msg.CheckpointRecord, error)
 	// Send delivers a client message to a replica.
 	Send(id string, e msg.Envelope)
 	// Close shuts the cluster down.
