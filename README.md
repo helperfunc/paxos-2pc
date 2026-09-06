@@ -120,21 +120,50 @@ cmake --build build
 ctest --test-dir build --output-on-failure
 ```
 
-Six CTest entries, one per doctest suite. Measured on the development machine:
+One CTest entry per doctest suite. Measured on the development machine:
 
 ```
-1/6 codec ..........  0.08 s
-2/6 testcase .......  0.07 s
-3/6 replica ........  0.13 s
-4/6 client .........  0.42 s
-5/6 integration .... 22.60 s
-6/6 smoke ..........  1.62 s
-100% tests passed out of 6
+1/7 codec ..........  0.08 s
+2/7 testcase .......  0.07 s
+3/7 replica ........  0.13 s
+4/7 client .........  0.42 s
+5/7 integration .... 22.60 s
+6/7 baseline ....... 29.04 s
+7/7 smoke ..........  1.62 s
+100% tests passed out of 7
 ```
 
 A Release build with `-Wall -Wextra -Wpedantic -Wshadow -Wconversion` on all
 project targets is warning-free, and so is a Debug build (which additionally
 defines `_GLIBCXX_ASSERTIONS`).
+
+### The baseline of the default run
+
+`tests/baseline/testcases.txt` and `tests/baseline/demo.txt` are the `--auto`
+output of the two supplied files as it stood before any optional feature was
+written, and `test/test_baseline.cpp` runs both of them through the in-process
+driver in `--auto` mode and compares. This is the guard on the rule that an
+optional feature must never change what the required run prints.
+
+A Paxos run is not reproducible line for line — the sequence numbers the
+concurrent clients get, which replica wins an election, how many rounds that
+takes, which node an `LF` fails and every duration all vary — so the comparison
+is of the report's *shape*:
+
+* the **skeleton**: the ordered list of section headers across the whole run,
+  which catches an added, removed, renamed or moved section;
+* the **line shapes**: every body line with its varying parts (numbers, client
+  letters, node numbers, results, status cells) masked out, which catches a
+  changed line format.
+
+Both of those are exactly reproducible between runs. The comparison drops the
+two lines the process driver prints before the first set (`loaded …`,
+`started …`), which the in-process driver has no equivalent for, and ignores
+the `note:`/`WARNING:` diagnostics a loaded machine can produce — the
+integration suite is what asserts that the replicas really do agree. The test
+also checks *itself*: `the baseline comparison catches a change` feeds the
+comparison a section inserted in the middle, a changed line format, a dropped
+section and an addition in the wrong place, and requires each to be rejected.
 
 ---
 

@@ -1,0 +1,2013 @@
+loaded 10 sets from tests/testcases.csv
+started 5 replicas on 127.0.0.1:9301-9305, clients on 127.0.0.1:9300
+
+================ SET 1 ================
+live nodes: n1, n2, n3, n4, n5
+
+-- transactions --
+  (A, J, 3)    ts=1   success      500 ms (sends=1)
+  (C, D, 1)    ts=2   success      500 ms (sends=1)
+  (B, E, 4)    ts=3   success      500 ms (sends=1)
+  (F, G, 2)    ts=4   success      500 ms (sends=1)
+  (H, I, 2)    ts=5   success      500 ms (sends=1)
+  5/5 replied, avg latency 500 ms, throughput 10.0 txn/s (wall 0.50s)
+
+-- PrintDB --
+  n1  A=7 B=6 C=9 D=11 E=14 F=8 G=12 H=8 I=12 J=13  (total=100)
+  n2  A=7 B=6 C=9 D=11 E=14 F=8 G=12 H=8 I=12 J=13  (total=100)
+  n3  A=7 B=6 C=9 D=11 E=14 F=8 G=12 H=8 I=12 J=13  (total=100)
+  n4  A=7 B=6 C=9 D=11 E=14 F=8 G=12 H=8 I=12 J=13  (total=100)
+  n5  A=7 B=6 C=9 D=11 E=14 F=8 G=12 H=8 I=12 J=13  (total=100)
+  (* = disconnected)
+
+-- PrintView --
+  new-view messages in set 1: 1
+  <NEW-VIEW, (1,n1), AcceptLog> (set 1, 0 entries)
+  total new-view messages since startup: 1
+
+-- PrintStatus (all sequence numbers) --
+  seq  n1  n2  n3  n4  n5
+  1    E   E   E   E   E 
+  2    E   E   E   E   E 
+  3    E   E   E   E   E 
+  4    E   E   E   E   E 
+  5    E   E   E   E   E 
+
+-- PrintLog n1 -- (live=true leader=true view=(1,n1) lastExec=5 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+
+-- PrintLog n2 -- (live=true leader=false view=(1,n1) lastExec=5 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+
+-- PrintLog n3 -- (live=true leader=false view=(1,n1) lastExec=5 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+
+-- PrintLog n4 -- (live=true leader=false view=(1,n1) lastExec=5 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+
+-- PrintLog n5 -- (live=true leader=false view=(1,n1) lastExec=5 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+
+================ SET 2 ================
+live nodes: n1, n2, n3, n4
+
+-- transactions --
+  (B, I, 2)    ts=6   success        1 ms (sends=1)
+  (J, C, 4)    ts=7   success        1 ms (sends=1)
+  2/2 replied, avg latency 1 ms, throughput 1865.7 txn/s (wall 0.00s)
+
+-- PrintDB --
+  n1  A=7 B=4 C=13 D=11 E=14 F=8 G=12 H=8 I=14 J=9  (total=100)
+  n2  A=7 B=4 C=13 D=11 E=14 F=8 G=12 H=8 I=14 J=9  (total=100)
+  n3  A=7 B=4 C=13 D=11 E=14 F=8 G=12 H=8 I=14 J=9  (total=100)
+  n4  A=7 B=4 C=13 D=11 E=14 F=8 G=12 H=8 I=14 J=9  (total=100)
+  n5* A=7 B=6 C=9 D=11 E=14 F=8 G=12 H=8 I=12 J=13  (total=100)
+  (* = disconnected)
+
+-- PrintView --
+  new-view messages in set 2: 0
+  --- earlier sets (1 more new-view messages) ---
+  <NEW-VIEW, (1,n1), AcceptLog> (set 1, 0 entries)
+  total new-view messages since startup: 1
+
+-- PrintStatus (all sequence numbers) --
+  seq  n1  n2  n3  n4  n5
+  1    E   E   E   E   E 
+  2    E   E   E   E   E 
+  3    E   E   E   E   E 
+  4    E   E   E   E   E 
+  5    E   E   E   E   E 
+  6    E   E   E   E   X 
+  7    E   E   E   E   X 
+
+-- PrintLog n1 -- (live=true leader=true view=(1,n1) lastExec=7 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+
+-- PrintLog n2 -- (live=true leader=false view=(1,n1) lastExec=7 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+
+-- PrintLog n3 -- (live=true leader=false view=(1,n1) lastExec=7 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+
+-- PrintLog n4 -- (live=true leader=false view=(1,n1) lastExec=7 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+
+-- PrintLog n5 -- (live=false leader=false view=(1,n1) lastExec=5 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+
+================ SET 3 ================
+live nodes: n1, n3, n5
+
+-- transactions --
+  (B, F, 3)    ts=8   success        1 ms (sends=1)
+  (C, A, 2)    ts=9   success        1 ms (sends=1)
+  2/2 replied, avg latency 1 ms, throughput 1171.6 txn/s (wall 0.00s)
+
+-- PrintDB --
+  n1  A=9 B=1 C=11 D=11 E=14 F=11 G=12 H=8 I=14 J=9  (total=100)
+  n2* A=7 B=4 C=13 D=11 E=14 F=8 G=12 H=8 I=14 J=9  (total=100)
+  n3  A=9 B=1 C=11 D=11 E=14 F=11 G=12 H=8 I=14 J=9  (total=100)
+  n4* A=7 B=4 C=13 D=11 E=14 F=8 G=12 H=8 I=14 J=9  (total=100)
+  n5  A=9 B=1 C=11 D=11 E=14 F=11 G=12 H=8 I=14 J=9  (total=100)
+  (* = disconnected)
+
+-- PrintView --
+  new-view messages in set 3: 0
+  --- earlier sets (1 more new-view messages) ---
+  <NEW-VIEW, (1,n1), AcceptLog> (set 1, 0 entries)
+  total new-view messages since startup: 1
+
+-- PrintStatus (all sequence numbers) --
+  seq  n1  n2  n3  n4  n5
+  1    E   E   E   E   E 
+  2    E   E   E   E   E 
+  3    E   E   E   E   E 
+  4    E   E   E   E   E 
+  5    E   E   E   E   E 
+  6    E   E   E   E   E 
+  7    E   E   E   E   E 
+  8    E   X   E   X   E 
+  9    E   X   E   X   E 
+
+-- PrintLog n1 -- (live=true leader=true view=(1,n1) lastExec=9 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+
+-- PrintLog n2 -- (live=false leader=false view=(1,n1) lastExec=7 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+
+-- PrintLog n3 -- (live=true leader=false view=(1,n1) lastExec=9 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+
+-- PrintLog n4 -- (live=false leader=false view=(1,n1) lastExec=7 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+
+-- PrintLog n5 -- (live=true leader=false view=(1,n1) lastExec=9 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+
+================ SET 4 ================
+live nodes: n1, n2, n3, n5
+
+-- transactions --
+  (B, F, 3)    ts=10  failed         1 ms (sends=1)
+  (A, H, 3)    ts=11  success        1 ms (sends=1)
+  2/2 replied, avg latency 1 ms, throughput 1719.7 txn/s (wall 0.00s)
+
+-- PrintDB --
+  n1  A=6 B=1 C=11 D=11 E=14 F=11 G=12 H=11 I=14 J=9  (total=100)
+  n2  A=6 B=1 C=11 D=11 E=14 F=11 G=12 H=11 I=14 J=9  (total=100)
+  n3  A=6 B=1 C=11 D=11 E=14 F=11 G=12 H=11 I=14 J=9  (total=100)
+  n4* A=7 B=4 C=13 D=11 E=14 F=8 G=12 H=8 I=14 J=9  (total=100)
+  n5  A=6 B=1 C=11 D=11 E=14 F=11 G=12 H=11 I=14 J=9  (total=100)
+  (* = disconnected)
+
+-- PrintView --
+  new-view messages in set 4: 0
+  --- earlier sets (1 more new-view messages) ---
+  <NEW-VIEW, (1,n1), AcceptLog> (set 1, 0 entries)
+  total new-view messages since startup: 1
+
+-- PrintStatus (all sequence numbers) --
+  seq  n1  n2  n3  n4  n5
+  1    E   E   E   E   E 
+  2    E   E   E   E   E 
+  3    E   E   E   E   E 
+  4    E   E   E   E   E 
+  5    E   E   E   E   E 
+  6    E   E   E   E   E 
+  7    E   E   E   E   E 
+  8    E   E   E   X   E 
+  9    E   E   E   X   E 
+  10   E   E   E   X   E 
+  11   E   E   E   X   E 
+
+-- PrintLog n1 -- (live=true leader=true view=(1,n1) lastExec=11 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+
+-- PrintLog n2 -- (live=true leader=false view=(1,n1) lastExec=11 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+
+-- PrintLog n3 -- (live=true leader=false view=(1,n1) lastExec=11 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+
+-- PrintLog n4 -- (live=false leader=false view=(1,n1) lastExec=7 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+
+-- PrintLog n5 -- (live=true leader=false view=(1,n1) lastExec=11 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+
+================ SET 5 ================
+live nodes: n1, n2
+
+-- transactions --
+  (C, B, 1)    ts=12  no reply    5052 ms (sends=5)
+  (D, F, 2)    ts=13  no reply    5052 ms (sends=5)
+  0/2 replied (wall 5.05s)
+
+-- PrintDB --
+  n1  A=6 B=1 C=11 D=11 E=14 F=11 G=12 H=11 I=14 J=9  (total=100)
+  n2  A=6 B=1 C=11 D=11 E=14 F=11 G=12 H=11 I=14 J=9  (total=100)
+  n3* A=6 B=1 C=11 D=11 E=14 F=11 G=12 H=11 I=14 J=9  (total=100)
+  n4* A=7 B=4 C=13 D=11 E=14 F=8 G=12 H=8 I=14 J=9  (total=100)
+  n5* A=6 B=1 C=11 D=11 E=14 F=11 G=12 H=11 I=14 J=9  (total=100)
+  (* = disconnected)
+
+-- PrintView --
+  new-view messages in set 5: 0
+  --- earlier sets (1 more new-view messages) ---
+  <NEW-VIEW, (1,n1), AcceptLog> (set 1, 0 entries)
+  total new-view messages since startup: 1
+
+-- PrintStatus (all sequence numbers) --
+  seq  n1  n2  n3  n4  n5
+  1    E   E   E   E   E 
+  2    E   E   E   E   E 
+  3    E   E   E   E   E 
+  4    E   E   E   E   E 
+  5    E   E   E   E   E 
+  6    E   E   E   E   E 
+  7    E   E   E   E   E 
+  8    E   E   E   X   E 
+  9    E   E   E   X   E 
+  10   E   E   E   X   E 
+  11   E   E   E   X   E 
+  12   A   A   X   X   X 
+  13   A   A   X   X   X 
+
+-- PrintLog n1 -- (live=true leader=false view=(1,n1) lastExec=11 pending=2)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(1,n1)   status=A result=-        req=C ts=12 (C, B, 1)
+  seq=13  ballot=(1,n1)   status=A result=-        req=D ts=13 (D, F, 2)
+
+-- PrintLog n2 -- (live=true leader=false view=(1,n1) lastExec=11 pending=2)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(1,n1)   status=A result=-        req=C ts=12 (C, B, 1)
+  seq=13  ballot=(1,n1)   status=A result=-        req=D ts=13 (D, F, 2)
+
+-- PrintLog n3 -- (live=false leader=false view=(1,n1) lastExec=11 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+
+-- PrintLog n4 -- (live=false leader=false view=(1,n1) lastExec=7 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+
+-- PrintLog n5 -- (live=false leader=false view=(1,n1) lastExec=11 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+
+================ SET 6 ================
+live nodes: n1, n2, n3, n4, n5
+LF: failed the current leader n1
+
+-- transactions --
+  (A, B, 4)    ts=14  success      252 ms (sends=1)
+  (I, D, 2)    ts=15  success     1514 ms (sends=2)
+  (E, J, 2)    ts=16  success     1514 ms (sends=2)
+  3/3 replied, avg latency 1093 ms, throughput 1.7 txn/s (wall 1.77s)
+
+-- PrintDB --
+  n1* A=2 B=6 C=10 D=9 E=14 F=13 G=12 H=11 I=14 J=9  (total=100)
+  n2  A=2 B=6 C=10 D=11 E=12 F=13 G=12 H=11 I=12 J=11  (total=100)
+  n3  A=2 B=6 C=10 D=11 E=12 F=13 G=12 H=11 I=12 J=11  (total=100)
+  n4  A=2 B=6 C=10 D=11 E=12 F=13 G=12 H=11 I=12 J=11  (total=100)
+  n5  A=2 B=6 C=10 D=11 E=12 F=13 G=12 H=11 I=12 J=11  (total=100)
+  (* = disconnected)
+
+-- PrintView --
+  new-view messages in set 6: 2
+  <NEW-VIEW, (11,n1), AcceptLog> (set 6, 13 entries)
+      <ACCEPT, (11,n1), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (11,n1), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (11,n1), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (11,n1), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (11,n1), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (11,n1), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (11,n1), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (11,n1), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (11,n1), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (11,n1), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (11,n1), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (11,n1), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (11,n1), 13, D ts=13 (D, F, 2)>
+  <NEW-VIEW, (12,n5), AcceptLog> (set 6, 14 entries)
+      <ACCEPT, (12,n5), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (12,n5), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (12,n5), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (12,n5), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (12,n5), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (12,n5), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (12,n5), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (12,n5), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (12,n5), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (12,n5), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (12,n5), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (12,n5), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (12,n5), 13, D ts=13 (D, F, 2)>
+      <ACCEPT, (12,n5), 14, A ts=14 (A, B, 4)>
+  --- earlier sets (1 more new-view messages) ---
+  <NEW-VIEW, (1,n1), AcceptLog> (set 1, 0 entries)
+  total new-view messages since startup: 3
+
+-- PrintStatus (all sequence numbers) --
+  seq  n1  n2  n3  n4  n5
+  1    E   E   E   E   E 
+  2    E   E   E   E   E 
+  3    E   E   E   E   E 
+  4    E   E   E   E   E 
+  5    E   E   E   E   E 
+  6    E   E   E   E   E 
+  7    E   E   E   E   E 
+  8    E   E   E   E   E 
+  9    E   E   E   E   E 
+  10   E   E   E   E   E 
+  11   E   E   E   E   E 
+  12   E   E   E   E   E 
+  13   E   E   E   E   E 
+  14   E   E   E   E   E 
+  15   X   E   E   E   E 
+  16   X   E   E   E   E 
+
+-- PrintLog n1 -- (live=false leader=true view=(11,n1) lastExec=14 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+
+-- PrintLog n2 -- (live=true leader=false view=(12,n5) lastExec=16 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+
+-- PrintLog n3 -- (live=true leader=false view=(12,n5) lastExec=16 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+
+-- PrintLog n4 -- (live=true leader=false view=(12,n5) lastExec=16 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+
+-- PrintLog n5 -- (live=true leader=true view=(12,n5) lastExec=16 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+
+================ SET 7 ================
+live nodes: n1, n2, n3, n4, n5
+
+-- transactions --
+  (F, A, 2)    ts=17  success        1 ms (sends=1)
+  (G, H, 1)    ts=18  success        1 ms (sends=1)
+  (J, A, 2)    ts=19  success        1 ms (sends=1)
+  3/3 replied, avg latency 1 ms, throughput 2979.1 txn/s (wall 0.00s)
+
+-- PrintDB --
+  n1  A=6 B=6 C=10 D=11 E=12 F=11 G=11 H=12 I=12 J=9  (total=100)
+  n2  A=6 B=6 C=10 D=11 E=12 F=11 G=11 H=12 I=12 J=9  (total=100)
+  n3  A=6 B=6 C=10 D=11 E=12 F=11 G=11 H=12 I=12 J=9  (total=100)
+  n4  A=6 B=6 C=10 D=11 E=12 F=11 G=11 H=12 I=12 J=9  (total=100)
+  n5  A=6 B=6 C=10 D=11 E=12 F=11 G=11 H=12 I=12 J=9  (total=100)
+  (* = disconnected)
+
+-- PrintView --
+  new-view messages in set 7: 0
+  --- earlier sets (3 more new-view messages) ---
+  <NEW-VIEW, (1,n1), AcceptLog> (set 1, 0 entries)
+  <NEW-VIEW, (11,n1), AcceptLog> (set 6, 13 entries)
+      <ACCEPT, (11,n1), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (11,n1), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (11,n1), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (11,n1), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (11,n1), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (11,n1), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (11,n1), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (11,n1), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (11,n1), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (11,n1), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (11,n1), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (11,n1), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (11,n1), 13, D ts=13 (D, F, 2)>
+  <NEW-VIEW, (12,n5), AcceptLog> (set 6, 14 entries)
+      <ACCEPT, (12,n5), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (12,n5), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (12,n5), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (12,n5), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (12,n5), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (12,n5), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (12,n5), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (12,n5), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (12,n5), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (12,n5), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (12,n5), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (12,n5), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (12,n5), 13, D ts=13 (D, F, 2)>
+      <ACCEPT, (12,n5), 14, A ts=14 (A, B, 4)>
+  total new-view messages since startup: 3
+
+-- PrintStatus (all sequence numbers) --
+  seq  n1  n2  n3  n4  n5
+  1    E   E   E   E   E 
+  2    E   E   E   E   E 
+  3    E   E   E   E   E 
+  4    E   E   E   E   E 
+  5    E   E   E   E   E 
+  6    E   E   E   E   E 
+  7    E   E   E   E   E 
+  8    E   E   E   E   E 
+  9    E   E   E   E   E 
+  10   E   E   E   E   E 
+  11   E   E   E   E   E 
+  12   E   E   E   E   E 
+  13   E   E   E   E   E 
+  14   E   E   E   E   E 
+  15   E   E   E   E   E 
+  16   E   E   E   E   E 
+  17   E   E   E   E   E 
+  18   E   E   E   E   E 
+  19   E   E   E   E   E 
+
+-- PrintLog n1 -- (live=true leader=false view=(12,n5) lastExec=19 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+
+-- PrintLog n2 -- (live=true leader=false view=(12,n5) lastExec=19 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+
+-- PrintLog n3 -- (live=true leader=false view=(12,n5) lastExec=19 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+
+-- PrintLog n4 -- (live=true leader=false view=(12,n5) lastExec=19 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+
+-- PrintLog n5 -- (live=true leader=true view=(12,n5) lastExec=19 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+
+================ SET 8 ================
+live nodes: n1, n2, n3
+LF: failed the current leader n1
+
+-- transactions --
+  (E, A, 3)    ts=20  success     1013 ms (sends=2)
+  (I, B, 2)    ts=21  success     1013 ms (sends=2)
+  (C, D, 2)    ts=22  success      549 ms (sends=1)
+  (G, H, 2)    ts=23  success     1013 ms (sends=2)
+  (F, A, 2)    ts=24  no reply    5069 ms (sends=5)
+  (J, B, 1)    ts=25  no reply    5069 ms (sends=5)
+  4/6 replied, avg latency 897 ms, throughput 0.7 txn/s (wall 6.08s)
+
+-- PrintDB --
+  n1* A=9 B=8 C=8 D=13 E=9 F=11 G=9 H=14 I=10 J=9  (total=100)
+  n2  A=9 B=8 C=8 D=13 E=9 F=11 G=9 H=14 I=10 J=9  (total=100)
+  n3  A=9 B=8 C=8 D=13 E=9 F=11 G=9 H=14 I=10 J=9  (total=100)
+  n4* A=6 B=6 C=10 D=11 E=12 F=11 G=11 H=12 I=12 J=9  (total=100)
+  n5* A=6 B=6 C=10 D=11 E=12 F=11 G=11 H=12 I=12 J=9  (total=100)
+  (* = disconnected)
+
+-- PrintView --
+  new-view messages in set 8: 1
+  <NEW-VIEW, (13,n1), AcceptLog> (set 8, 19 entries)
+      <ACCEPT, (13,n1), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (13,n1), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (13,n1), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (13,n1), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (13,n1), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (13,n1), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (13,n1), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (13,n1), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (13,n1), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (13,n1), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (13,n1), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (13,n1), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (13,n1), 13, D ts=13 (D, F, 2)>
+      <ACCEPT, (13,n1), 14, A ts=14 (A, B, 4)>
+      <ACCEPT, (13,n1), 15, I ts=15 (I, D, 2)>
+      <ACCEPT, (13,n1), 16, E ts=16 (E, J, 2)>
+      <ACCEPT, (13,n1), 17, F ts=17 (F, A, 2)>
+      <ACCEPT, (13,n1), 18, G ts=18 (G, H, 1)>
+      <ACCEPT, (13,n1), 19, J ts=19 (J, A, 2)>
+  --- earlier sets (3 more new-view messages) ---
+  <NEW-VIEW, (1,n1), AcceptLog> (set 1, 0 entries)
+  <NEW-VIEW, (11,n1), AcceptLog> (set 6, 13 entries)
+      <ACCEPT, (11,n1), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (11,n1), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (11,n1), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (11,n1), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (11,n1), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (11,n1), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (11,n1), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (11,n1), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (11,n1), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (11,n1), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (11,n1), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (11,n1), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (11,n1), 13, D ts=13 (D, F, 2)>
+  <NEW-VIEW, (12,n5), AcceptLog> (set 6, 14 entries)
+      <ACCEPT, (12,n5), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (12,n5), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (12,n5), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (12,n5), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (12,n5), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (12,n5), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (12,n5), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (12,n5), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (12,n5), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (12,n5), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (12,n5), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (12,n5), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (12,n5), 13, D ts=13 (D, F, 2)>
+      <ACCEPT, (12,n5), 14, A ts=14 (A, B, 4)>
+  total new-view messages since startup: 4
+
+-- PrintStatus (all sequence numbers) --
+  seq  n1  n2  n3  n4  n5
+  1    E   E   E   E   E 
+  2    E   E   E   E   E 
+  3    E   E   E   E   E 
+  4    E   E   E   E   E 
+  5    E   E   E   E   E 
+  6    E   E   E   E   E 
+  7    E   E   E   E   E 
+  8    E   E   E   E   E 
+  9    E   E   E   E   E 
+  10   E   E   E   E   E 
+  11   E   E   E   E   E 
+  12   E   E   E   E   E 
+  13   E   E   E   E   E 
+  14   E   E   E   E   E 
+  15   E   E   E   E   E 
+  16   E   E   E   E   E 
+  17   E   E   E   E   E 
+  18   E   E   E   E   E 
+  19   E   E   E   E   E 
+  20   E   E   E   X   X 
+  21   E   E   E   X   X 
+  22   E   E   E   X   X 
+  23   E   E   E   X   X 
+
+-- PrintLog n1 -- (live=false leader=true view=(13,n1) lastExec=23 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+  seq=20  ballot=(13,n1)  status=E result=success  req=C ts=22 (C, D, 2)
+  seq=21  ballot=(13,n1)  status=E result=success  req=E ts=20 (E, A, 3)
+  seq=22  ballot=(13,n1)  status=E result=success  req=I ts=21 (I, B, 2)
+  seq=23  ballot=(13,n1)  status=E result=success  req=G ts=23 (G, H, 2)
+
+-- PrintLog n2 -- (live=true leader=false view=(13,n1) lastExec=23 pending=2)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+  seq=20  ballot=(13,n1)  status=E result=success  req=C ts=22 (C, D, 2)
+  seq=21  ballot=(13,n1)  status=E result=success  req=E ts=20 (E, A, 3)
+  seq=22  ballot=(13,n1)  status=E result=success  req=I ts=21 (I, B, 2)
+  seq=23  ballot=(13,n1)  status=E result=success  req=G ts=23 (G, H, 2)
+
+-- PrintLog n3 -- (live=true leader=false view=(13,n1) lastExec=23 pending=2)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+  seq=20  ballot=(13,n1)  status=E result=success  req=C ts=22 (C, D, 2)
+  seq=21  ballot=(13,n1)  status=E result=success  req=E ts=20 (E, A, 3)
+  seq=22  ballot=(13,n1)  status=E result=success  req=I ts=21 (I, B, 2)
+  seq=23  ballot=(13,n1)  status=E result=success  req=G ts=23 (G, H, 2)
+
+-- PrintLog n4 -- (live=false leader=false view=(12,n5) lastExec=19 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+
+-- PrintLog n5 -- (live=false leader=true view=(12,n5) lastExec=19 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+
+================ SET 9 ================
+live nodes: n1, n2, n3, n4, n5
+LF: failed the current leader n3
+LF: failed the current leader n1
+
+-- transactions --
+  (C, H, 3)    ts=26  success       68 ms (sends=1)
+  (E, D, 1)    ts=27  success      531 ms (sends=1)
+  (G, I, 2)    ts=28  success      531 ms (sends=1)
+  (A, J, 1)    ts=29  success     1530 ms (sends=2)
+  4/4 replied, avg latency 665 ms, throughput 1.9 txn/s (wall 2.13s)
+
+-- PrintDB --
+  n1* A=11 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=8  (total=100)
+  n2  A=10 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=9  (total=100)
+  n3* A=11 B=9 C=5 D=13 E=9 F=9 G=9 H=17 I=10 J=8  (total=100)
+  n4  A=10 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=9  (total=100)
+  n5  A=10 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=9  (total=100)
+  (* = disconnected)
+
+-- PrintView --
+  new-view messages in set 9: 3
+  <NEW-VIEW, (21,n3), AcceptLog> (set 9, 23 entries)
+      <ACCEPT, (21,n3), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (21,n3), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (21,n3), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (21,n3), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (21,n3), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (21,n3), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (21,n3), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (21,n3), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (21,n3), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (21,n3), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (21,n3), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (21,n3), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (21,n3), 13, D ts=13 (D, F, 2)>
+      <ACCEPT, (21,n3), 14, A ts=14 (A, B, 4)>
+      <ACCEPT, (21,n3), 15, I ts=15 (I, D, 2)>
+      <ACCEPT, (21,n3), 16, E ts=16 (E, J, 2)>
+      <ACCEPT, (21,n3), 17, F ts=17 (F, A, 2)>
+      <ACCEPT, (21,n3), 18, G ts=18 (G, H, 1)>
+      <ACCEPT, (21,n3), 19, J ts=19 (J, A, 2)>
+      <ACCEPT, (21,n3), 20, C ts=22 (C, D, 2)>
+      <ACCEPT, (21,n3), 21, E ts=20 (E, A, 3)>
+      <ACCEPT, (21,n3), 22, I ts=21 (I, B, 2)>
+      <ACCEPT, (21,n3), 23, G ts=23 (G, H, 2)>
+  <NEW-VIEW, (22,n1), AcceptLog> (set 9, 26 entries)
+      <ACCEPT, (22,n1), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (22,n1), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (22,n1), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (22,n1), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (22,n1), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (22,n1), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (22,n1), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (22,n1), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (22,n1), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (22,n1), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (22,n1), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (22,n1), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (22,n1), 13, D ts=13 (D, F, 2)>
+      <ACCEPT, (22,n1), 14, A ts=14 (A, B, 4)>
+      <ACCEPT, (22,n1), 15, I ts=15 (I, D, 2)>
+      <ACCEPT, (22,n1), 16, E ts=16 (E, J, 2)>
+      <ACCEPT, (22,n1), 17, F ts=17 (F, A, 2)>
+      <ACCEPT, (22,n1), 18, G ts=18 (G, H, 1)>
+      <ACCEPT, (22,n1), 19, J ts=19 (J, A, 2)>
+      <ACCEPT, (22,n1), 20, C ts=22 (C, D, 2)>
+      <ACCEPT, (22,n1), 21, E ts=20 (E, A, 3)>
+      <ACCEPT, (22,n1), 22, I ts=21 (I, B, 2)>
+      <ACCEPT, (22,n1), 23, G ts=23 (G, H, 2)>
+      <ACCEPT, (22,n1), 24, F ts=24 (F, A, 2)>
+      <ACCEPT, (22,n1), 25, J ts=25 (J, B, 1)>
+      <ACCEPT, (22,n1), 26, C ts=26 (C, H, 3)>
+  <NEW-VIEW, (23,n5), AcceptLog> (set 9, 28 entries)
+      <ACCEPT, (23,n5), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (23,n5), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (23,n5), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (23,n5), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (23,n5), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (23,n5), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (23,n5), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (23,n5), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (23,n5), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (23,n5), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (23,n5), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (23,n5), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (23,n5), 13, D ts=13 (D, F, 2)>
+      <ACCEPT, (23,n5), 14, A ts=14 (A, B, 4)>
+      <ACCEPT, (23,n5), 15, I ts=15 (I, D, 2)>
+      <ACCEPT, (23,n5), 16, E ts=16 (E, J, 2)>
+      <ACCEPT, (23,n5), 17, F ts=17 (F, A, 2)>
+      <ACCEPT, (23,n5), 18, G ts=18 (G, H, 1)>
+      <ACCEPT, (23,n5), 19, J ts=19 (J, A, 2)>
+      <ACCEPT, (23,n5), 20, C ts=22 (C, D, 2)>
+      <ACCEPT, (23,n5), 21, E ts=20 (E, A, 3)>
+      <ACCEPT, (23,n5), 22, I ts=21 (I, B, 2)>
+      <ACCEPT, (23,n5), 23, G ts=23 (G, H, 2)>
+      <ACCEPT, (23,n5), 24, F ts=24 (F, A, 2)>
+      <ACCEPT, (23,n5), 25, J ts=25 (J, B, 1)>
+      <ACCEPT, (23,n5), 26, C ts=26 (C, H, 3)>
+      <ACCEPT, (23,n5), 27, E ts=27 (E, D, 1)>
+      <ACCEPT, (23,n5), 28, G ts=28 (G, I, 2)>
+  --- earlier sets (4 more new-view messages) ---
+  <NEW-VIEW, (1,n1), AcceptLog> (set 1, 0 entries)
+  <NEW-VIEW, (11,n1), AcceptLog> (set 6, 13 entries)
+      <ACCEPT, (11,n1), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (11,n1), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (11,n1), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (11,n1), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (11,n1), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (11,n1), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (11,n1), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (11,n1), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (11,n1), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (11,n1), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (11,n1), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (11,n1), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (11,n1), 13, D ts=13 (D, F, 2)>
+  <NEW-VIEW, (12,n5), AcceptLog> (set 6, 14 entries)
+      <ACCEPT, (12,n5), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (12,n5), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (12,n5), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (12,n5), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (12,n5), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (12,n5), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (12,n5), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (12,n5), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (12,n5), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (12,n5), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (12,n5), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (12,n5), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (12,n5), 13, D ts=13 (D, F, 2)>
+      <ACCEPT, (12,n5), 14, A ts=14 (A, B, 4)>
+  <NEW-VIEW, (13,n1), AcceptLog> (set 8, 19 entries)
+      <ACCEPT, (13,n1), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (13,n1), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (13,n1), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (13,n1), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (13,n1), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (13,n1), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (13,n1), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (13,n1), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (13,n1), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (13,n1), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (13,n1), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (13,n1), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (13,n1), 13, D ts=13 (D, F, 2)>
+      <ACCEPT, (13,n1), 14, A ts=14 (A, B, 4)>
+      <ACCEPT, (13,n1), 15, I ts=15 (I, D, 2)>
+      <ACCEPT, (13,n1), 16, E ts=16 (E, J, 2)>
+      <ACCEPT, (13,n1), 17, F ts=17 (F, A, 2)>
+      <ACCEPT, (13,n1), 18, G ts=18 (G, H, 1)>
+      <ACCEPT, (13,n1), 19, J ts=19 (J, A, 2)>
+  total new-view messages since startup: 7
+
+-- PrintStatus (all sequence numbers) --
+  seq  n1  n2  n3  n4  n5
+  1    E   E   E   E   E 
+  2    E   E   E   E   E 
+  3    E   E   E   E   E 
+  4    E   E   E   E   E 
+  5    E   E   E   E   E 
+  6    E   E   E   E   E 
+  7    E   E   E   E   E 
+  8    E   E   E   E   E 
+  9    E   E   E   E   E 
+  10   E   E   E   E   E 
+  11   E   E   E   E   E 
+  12   E   E   E   E   E 
+  13   E   E   E   E   E 
+  14   E   E   E   E   E 
+  15   E   E   E   E   E 
+  16   E   E   E   E   E 
+  17   E   E   E   E   E 
+  18   E   E   E   E   E 
+  19   E   E   E   E   E 
+  20   E   E   E   E   E 
+  21   E   E   E   E   E 
+  22   E   E   E   E   E 
+  23   E   E   E   E   E 
+  24   E   E   E   E   E 
+  25   E   E   E   E   E 
+  26   E   E   E   E   E 
+  27   E   E   X   E   E 
+  28   E   E   X   E   E 
+  29   X   E   X   E   E 
+
+-- PrintLog n1 -- (live=false leader=true view=(22,n1) lastExec=28 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+  seq=20  ballot=(13,n1)  status=E result=success  req=C ts=22 (C, D, 2)
+  seq=21  ballot=(13,n1)  status=E result=success  req=E ts=20 (E, A, 3)
+  seq=22  ballot=(13,n1)  status=E result=success  req=I ts=21 (I, B, 2)
+  seq=23  ballot=(13,n1)  status=E result=success  req=G ts=23 (G, H, 2)
+  seq=24  ballot=(21,n3)  status=E result=success  req=F ts=24 (F, A, 2)
+  seq=25  ballot=(21,n3)  status=E result=success  req=J ts=25 (J, B, 1)
+  seq=26  ballot=(21,n3)  status=E result=success  req=C ts=26 (C, H, 3)
+  seq=27  ballot=(22,n1)  status=E result=success  req=E ts=27 (E, D, 1)
+  seq=28  ballot=(22,n1)  status=E result=success  req=G ts=28 (G, I, 2)
+
+-- PrintLog n2 -- (live=true leader=false view=(23,n5) lastExec=29 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+  seq=20  ballot=(13,n1)  status=E result=success  req=C ts=22 (C, D, 2)
+  seq=21  ballot=(13,n1)  status=E result=success  req=E ts=20 (E, A, 3)
+  seq=22  ballot=(13,n1)  status=E result=success  req=I ts=21 (I, B, 2)
+  seq=23  ballot=(13,n1)  status=E result=success  req=G ts=23 (G, H, 2)
+  seq=24  ballot=(21,n3)  status=E result=success  req=F ts=24 (F, A, 2)
+  seq=25  ballot=(21,n3)  status=E result=success  req=J ts=25 (J, B, 1)
+  seq=26  ballot=(21,n3)  status=E result=success  req=C ts=26 (C, H, 3)
+  seq=27  ballot=(22,n1)  status=E result=success  req=E ts=27 (E, D, 1)
+  seq=28  ballot=(22,n1)  status=E result=success  req=G ts=28 (G, I, 2)
+  seq=29  ballot=(23,n5)  status=E result=success  req=A ts=29 (A, J, 1)
+
+-- PrintLog n3 -- (live=false leader=true view=(21,n3) lastExec=26 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+  seq=20  ballot=(13,n1)  status=E result=success  req=C ts=22 (C, D, 2)
+  seq=21  ballot=(13,n1)  status=E result=success  req=E ts=20 (E, A, 3)
+  seq=22  ballot=(13,n1)  status=E result=success  req=I ts=21 (I, B, 2)
+  seq=23  ballot=(13,n1)  status=E result=success  req=G ts=23 (G, H, 2)
+  seq=24  ballot=(21,n3)  status=E result=success  req=F ts=24 (F, A, 2)
+  seq=25  ballot=(21,n3)  status=E result=success  req=J ts=25 (J, B, 1)
+  seq=26  ballot=(21,n3)  status=E result=success  req=C ts=26 (C, H, 3)
+
+-- PrintLog n4 -- (live=true leader=false view=(23,n5) lastExec=29 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+  seq=20  ballot=(13,n1)  status=E result=success  req=C ts=22 (C, D, 2)
+  seq=21  ballot=(13,n1)  status=E result=success  req=E ts=20 (E, A, 3)
+  seq=22  ballot=(13,n1)  status=E result=success  req=I ts=21 (I, B, 2)
+  seq=23  ballot=(13,n1)  status=E result=success  req=G ts=23 (G, H, 2)
+  seq=24  ballot=(21,n3)  status=E result=success  req=F ts=24 (F, A, 2)
+  seq=25  ballot=(21,n3)  status=E result=success  req=J ts=25 (J, B, 1)
+  seq=26  ballot=(21,n3)  status=E result=success  req=C ts=26 (C, H, 3)
+  seq=27  ballot=(22,n1)  status=E result=success  req=E ts=27 (E, D, 1)
+  seq=28  ballot=(22,n1)  status=E result=success  req=G ts=28 (G, I, 2)
+  seq=29  ballot=(23,n5)  status=E result=success  req=A ts=29 (A, J, 1)
+
+-- PrintLog n5 -- (live=true leader=true view=(23,n5) lastExec=29 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+  seq=20  ballot=(13,n1)  status=E result=success  req=C ts=22 (C, D, 2)
+  seq=21  ballot=(13,n1)  status=E result=success  req=E ts=20 (E, A, 3)
+  seq=22  ballot=(13,n1)  status=E result=success  req=I ts=21 (I, B, 2)
+  seq=23  ballot=(13,n1)  status=E result=success  req=G ts=23 (G, H, 2)
+  seq=24  ballot=(21,n3)  status=E result=success  req=F ts=24 (F, A, 2)
+  seq=25  ballot=(21,n3)  status=E result=success  req=J ts=25 (J, B, 1)
+  seq=26  ballot=(21,n3)  status=E result=success  req=C ts=26 (C, H, 3)
+  seq=27  ballot=(22,n1)  status=E result=success  req=E ts=27 (E, D, 1)
+  seq=28  ballot=(22,n1)  status=E result=success  req=G ts=28 (G, I, 2)
+  seq=29  ballot=(23,n5)  status=E result=success  req=A ts=29 (A, J, 1)
+
+================ SET 10 ================
+live nodes: n1, n2, n3, n4, n5
+
+-- transactions --
+  (A, B, 1)    ts=30  success        1 ms (sends=1)
+  (D, E, 1)    ts=31  success        1 ms (sends=1)
+  (I, J, 1)    ts=32  success        1 ms (sends=1)
+  (J, A, 1)    ts=33  success        1 ms (sends=1)
+  (B, C, 1)    ts=34  success        1 ms (sends=1)
+  (F, G, 1)    ts=35  success        1 ms (sends=1)
+  (H, I, 1)    ts=36  success        1 ms (sends=1)
+  (E, F, 1)    ts=37  success        1 ms (sends=1)
+  (G, H, 1)    ts=38  success        1 ms (sends=1)
+  (C, D, 1)    ts=39  success        1 ms (sends=1)
+  (A, B, 1)    ts=40  success        1 ms (sends=1)
+  (D, E, 1)    ts=42  success        1 ms (sends=1)
+  (I, J, 1)    ts=44  success        1 ms (sends=1)
+  (J, A, 1)    ts=41  success        1 ms (sends=1)
+  (B, C, 1)    ts=46  success        1 ms (sends=1)
+  (F, G, 1)    ts=43  success        1 ms (sends=1)
+  (H, I, 1)    ts=47  success        1 ms (sends=1)
+  (E, F, 1)    ts=48  success        1 ms (sends=1)
+  (G, H, 1)    ts=49  success        1 ms (sends=1)
+  (C, D, 1)    ts=45  success        1 ms (sends=1)
+  (A, B, 1)    ts=50  success        1 ms (sends=1)
+  (D, E, 1)    ts=52  success        1 ms (sends=1)
+  (I, J, 1)    ts=54  success        1 ms (sends=1)
+  (J, A, 1)    ts=51  success        1 ms (sends=1)
+  (B, C, 1)    ts=56  success        1 ms (sends=1)
+  (F, G, 1)    ts=53  success        1 ms (sends=1)
+  (H, I, 1)    ts=57  success        1 ms (sends=1)
+  (E, F, 1)    ts=58  success        1 ms (sends=1)
+  (G, H, 1)    ts=59  success        1 ms (sends=1)
+  (C, D, 1)    ts=55  success        1 ms (sends=1)
+  (A, B, 1)    ts=60  success        1 ms (sends=1)
+  (D, E, 1)    ts=62  success        1 ms (sends=1)
+  (I, J, 1)    ts=64  success        1 ms (sends=1)
+  (J, A, 1)    ts=61  success        1 ms (sends=1)
+  (B, C, 1)    ts=66  success        1 ms (sends=1)
+  (F, G, 1)    ts=63  success        1 ms (sends=1)
+  (H, I, 1)    ts=67  success        1 ms (sends=1)
+  (E, F, 1)    ts=68  success        1 ms (sends=1)
+  (G, H, 1)    ts=69  success        2 ms (sends=1)
+  (C, D, 1)    ts=65  success        2 ms (sends=1)
+  (A, B, 1)    ts=70  success        2 ms (sends=1)
+  (D, E, 1)    ts=72  success        2 ms (sends=1)
+  (I, J, 1)    ts=74  success        1 ms (sends=1)
+  (J, A, 1)    ts=71  success        2 ms (sends=1)
+  (B, C, 1)    ts=76  success        1 ms (sends=1)
+  (F, G, 1)    ts=73  success        1 ms (sends=1)
+  (H, I, 1)    ts=77  success        1 ms (sends=1)
+  (E, F, 1)    ts=78  success        1 ms (sends=1)
+  (G, H, 1)    ts=79  success        1 ms (sends=1)
+  (C, D, 1)    ts=75  success        1 ms (sends=1)
+  50/50 replied, avg latency 1 ms, throughput 9505.7 txn/s (wall 0.01s)
+
+-- PrintDB --
+  n1  A=10 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=9  (total=100)
+  n2  A=10 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=9  (total=100)
+  n3  A=10 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=9  (total=100)
+  n4  A=10 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=9  (total=100)
+  n5  A=10 B=9 C=5 D=14 E=8 F=9 G=7 H=17 I=12 J=9  (total=100)
+  (* = disconnected)
+
+-- PrintView --
+  new-view messages in set 10: 0
+  --- earlier sets (7 more new-view messages) ---
+  <NEW-VIEW, (1,n1), AcceptLog> (set 1, 0 entries)
+  <NEW-VIEW, (11,n1), AcceptLog> (set 6, 13 entries)
+      <ACCEPT, (11,n1), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (11,n1), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (11,n1), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (11,n1), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (11,n1), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (11,n1), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (11,n1), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (11,n1), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (11,n1), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (11,n1), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (11,n1), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (11,n1), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (11,n1), 13, D ts=13 (D, F, 2)>
+  <NEW-VIEW, (12,n5), AcceptLog> (set 6, 14 entries)
+      <ACCEPT, (12,n5), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (12,n5), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (12,n5), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (12,n5), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (12,n5), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (12,n5), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (12,n5), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (12,n5), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (12,n5), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (12,n5), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (12,n5), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (12,n5), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (12,n5), 13, D ts=13 (D, F, 2)>
+      <ACCEPT, (12,n5), 14, A ts=14 (A, B, 4)>
+  <NEW-VIEW, (13,n1), AcceptLog> (set 8, 19 entries)
+      <ACCEPT, (13,n1), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (13,n1), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (13,n1), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (13,n1), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (13,n1), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (13,n1), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (13,n1), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (13,n1), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (13,n1), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (13,n1), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (13,n1), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (13,n1), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (13,n1), 13, D ts=13 (D, F, 2)>
+      <ACCEPT, (13,n1), 14, A ts=14 (A, B, 4)>
+      <ACCEPT, (13,n1), 15, I ts=15 (I, D, 2)>
+      <ACCEPT, (13,n1), 16, E ts=16 (E, J, 2)>
+      <ACCEPT, (13,n1), 17, F ts=17 (F, A, 2)>
+      <ACCEPT, (13,n1), 18, G ts=18 (G, H, 1)>
+      <ACCEPT, (13,n1), 19, J ts=19 (J, A, 2)>
+  <NEW-VIEW, (21,n3), AcceptLog> (set 9, 23 entries)
+      <ACCEPT, (21,n3), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (21,n3), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (21,n3), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (21,n3), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (21,n3), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (21,n3), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (21,n3), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (21,n3), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (21,n3), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (21,n3), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (21,n3), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (21,n3), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (21,n3), 13, D ts=13 (D, F, 2)>
+      <ACCEPT, (21,n3), 14, A ts=14 (A, B, 4)>
+      <ACCEPT, (21,n3), 15, I ts=15 (I, D, 2)>
+      <ACCEPT, (21,n3), 16, E ts=16 (E, J, 2)>
+      <ACCEPT, (21,n3), 17, F ts=17 (F, A, 2)>
+      <ACCEPT, (21,n3), 18, G ts=18 (G, H, 1)>
+      <ACCEPT, (21,n3), 19, J ts=19 (J, A, 2)>
+      <ACCEPT, (21,n3), 20, C ts=22 (C, D, 2)>
+      <ACCEPT, (21,n3), 21, E ts=20 (E, A, 3)>
+      <ACCEPT, (21,n3), 22, I ts=21 (I, B, 2)>
+      <ACCEPT, (21,n3), 23, G ts=23 (G, H, 2)>
+  <NEW-VIEW, (22,n1), AcceptLog> (set 9, 26 entries)
+      <ACCEPT, (22,n1), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (22,n1), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (22,n1), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (22,n1), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (22,n1), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (22,n1), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (22,n1), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (22,n1), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (22,n1), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (22,n1), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (22,n1), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (22,n1), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (22,n1), 13, D ts=13 (D, F, 2)>
+      <ACCEPT, (22,n1), 14, A ts=14 (A, B, 4)>
+      <ACCEPT, (22,n1), 15, I ts=15 (I, D, 2)>
+      <ACCEPT, (22,n1), 16, E ts=16 (E, J, 2)>
+      <ACCEPT, (22,n1), 17, F ts=17 (F, A, 2)>
+      <ACCEPT, (22,n1), 18, G ts=18 (G, H, 1)>
+      <ACCEPT, (22,n1), 19, J ts=19 (J, A, 2)>
+      <ACCEPT, (22,n1), 20, C ts=22 (C, D, 2)>
+      <ACCEPT, (22,n1), 21, E ts=20 (E, A, 3)>
+      <ACCEPT, (22,n1), 22, I ts=21 (I, B, 2)>
+      <ACCEPT, (22,n1), 23, G ts=23 (G, H, 2)>
+      <ACCEPT, (22,n1), 24, F ts=24 (F, A, 2)>
+      <ACCEPT, (22,n1), 25, J ts=25 (J, B, 1)>
+      <ACCEPT, (22,n1), 26, C ts=26 (C, H, 3)>
+  <NEW-VIEW, (23,n5), AcceptLog> (set 9, 28 entries)
+      <ACCEPT, (23,n5), 1, A ts=1 (A, J, 3)>
+      <ACCEPT, (23,n5), 2, C ts=2 (C, D, 1)>
+      <ACCEPT, (23,n5), 3, B ts=3 (B, E, 4)>
+      <ACCEPT, (23,n5), 4, F ts=4 (F, G, 2)>
+      <ACCEPT, (23,n5), 5, H ts=5 (H, I, 2)>
+      <ACCEPT, (23,n5), 6, B ts=6 (B, I, 2)>
+      <ACCEPT, (23,n5), 7, J ts=7 (J, C, 4)>
+      <ACCEPT, (23,n5), 8, B ts=8 (B, F, 3)>
+      <ACCEPT, (23,n5), 9, C ts=9 (C, A, 2)>
+      <ACCEPT, (23,n5), 10, B ts=10 (B, F, 3)>
+      <ACCEPT, (23,n5), 11, A ts=11 (A, H, 3)>
+      <ACCEPT, (23,n5), 12, C ts=12 (C, B, 1)>
+      <ACCEPT, (23,n5), 13, D ts=13 (D, F, 2)>
+      <ACCEPT, (23,n5), 14, A ts=14 (A, B, 4)>
+      <ACCEPT, (23,n5), 15, I ts=15 (I, D, 2)>
+      <ACCEPT, (23,n5), 16, E ts=16 (E, J, 2)>
+      <ACCEPT, (23,n5), 17, F ts=17 (F, A, 2)>
+      <ACCEPT, (23,n5), 18, G ts=18 (G, H, 1)>
+      <ACCEPT, (23,n5), 19, J ts=19 (J, A, 2)>
+      <ACCEPT, (23,n5), 20, C ts=22 (C, D, 2)>
+      <ACCEPT, (23,n5), 21, E ts=20 (E, A, 3)>
+      <ACCEPT, (23,n5), 22, I ts=21 (I, B, 2)>
+      <ACCEPT, (23,n5), 23, G ts=23 (G, H, 2)>
+      <ACCEPT, (23,n5), 24, F ts=24 (F, A, 2)>
+      <ACCEPT, (23,n5), 25, J ts=25 (J, B, 1)>
+      <ACCEPT, (23,n5), 26, C ts=26 (C, H, 3)>
+      <ACCEPT, (23,n5), 27, E ts=27 (E, D, 1)>
+      <ACCEPT, (23,n5), 28, G ts=28 (G, I, 2)>
+  total new-view messages since startup: 7
+
+-- PrintStatus (all sequence numbers) --
+  seq  n1  n2  n3  n4  n5
+  1    E   E   E   E   E 
+  2    E   E   E   E   E 
+  3    E   E   E   E   E 
+  4    E   E   E   E   E 
+  5    E   E   E   E   E 
+  6    E   E   E   E   E 
+  7    E   E   E   E   E 
+  8    E   E   E   E   E 
+  9    E   E   E   E   E 
+  10   E   E   E   E   E 
+  11   E   E   E   E   E 
+  12   E   E   E   E   E 
+  13   E   E   E   E   E 
+  14   E   E   E   E   E 
+  15   E   E   E   E   E 
+  16   E   E   E   E   E 
+  17   E   E   E   E   E 
+  18   E   E   E   E   E 
+  19   E   E   E   E   E 
+  20   E   E   E   E   E 
+  21   E   E   E   E   E 
+  22   E   E   E   E   E 
+  23   E   E   E   E   E 
+  24   E   E   E   E   E 
+  25   E   E   E   E   E 
+  26   E   E   E   E   E 
+  27   E   E   E   E   E 
+  28   E   E   E   E   E 
+  29   E   E   E   E   E 
+  30   E   E   E   E   E 
+  31   E   E   E   E   E 
+  32   E   E   E   E   E 
+  33   E   E   E   E   E 
+  34   E   E   E   E   E 
+  35   E   E   E   E   E 
+  36   E   E   E   E   E 
+  37   E   E   E   E   E 
+  38   E   E   E   E   E 
+  39   E   E   E   E   E 
+  40   E   E   E   E   E 
+  41   E   E   E   E   E 
+  42   E   E   E   E   E 
+  43   E   E   E   E   E 
+  44   E   E   E   E   E 
+  45   E   E   E   E   E 
+  46   E   E   E   E   E 
+  47   E   E   E   E   E 
+  48   E   E   E   E   E 
+  49   E   E   E   E   E 
+  50   E   E   E   E   E 
+  51   E   E   E   E   E 
+  52   E   E   E   E   E 
+  53   E   E   E   E   E 
+  54   E   E   E   E   E 
+  55   E   E   E   E   E 
+  56   E   E   E   E   E 
+  57   E   E   E   E   E 
+  58   E   E   E   E   E 
+  59   E   E   E   E   E 
+  60   E   E   E   E   E 
+  61   E   E   E   E   E 
+  62   E   E   E   E   E 
+  63   E   E   E   E   E 
+  64   E   E   E   E   E 
+  65   E   E   E   E   E 
+  66   E   E   E   E   E 
+  67   E   E   E   E   E 
+  68   E   E   E   E   E 
+  69   E   E   E   E   E 
+  70   E   E   E   E   E 
+  71   E   E   E   E   E 
+  72   E   E   E   E   E 
+  73   E   E   E   E   E 
+  74   E   E   E   E   E 
+  75   E   E   E   E   E 
+  76   E   E   E   E   E 
+  77   E   E   E   E   E 
+  78   E   E   E   E   E 
+  79   E   E   E   E   E 
+
+-- PrintLog n1 -- (live=true leader=false view=(23,n5) lastExec=79 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+  seq=20  ballot=(13,n1)  status=E result=success  req=C ts=22 (C, D, 2)
+  seq=21  ballot=(13,n1)  status=E result=success  req=E ts=20 (E, A, 3)
+  seq=22  ballot=(13,n1)  status=E result=success  req=I ts=21 (I, B, 2)
+  seq=23  ballot=(13,n1)  status=E result=success  req=G ts=23 (G, H, 2)
+  seq=24  ballot=(21,n3)  status=E result=success  req=F ts=24 (F, A, 2)
+  seq=25  ballot=(21,n3)  status=E result=success  req=J ts=25 (J, B, 1)
+  seq=26  ballot=(21,n3)  status=E result=success  req=C ts=26 (C, H, 3)
+  seq=27  ballot=(22,n1)  status=E result=success  req=E ts=27 (E, D, 1)
+  seq=28  ballot=(22,n1)  status=E result=success  req=G ts=28 (G, I, 2)
+  seq=29  ballot=(23,n5)  status=E result=success  req=A ts=29 (A, J, 1)
+  seq=30  ballot=(23,n5)  status=E result=success  req=A ts=30 (A, B, 1)
+  seq=31  ballot=(23,n5)  status=E result=success  req=J ts=33 (J, A, 1)
+  seq=32  ballot=(23,n5)  status=E result=success  req=D ts=31 (D, E, 1)
+  seq=33  ballot=(23,n5)  status=E result=success  req=F ts=35 (F, G, 1)
+  seq=34  ballot=(23,n5)  status=E result=success  req=I ts=32 (I, J, 1)
+  seq=35  ballot=(23,n5)  status=E result=success  req=C ts=39 (C, D, 1)
+  seq=36  ballot=(23,n5)  status=E result=success  req=B ts=34 (B, C, 1)
+  seq=37  ballot=(23,n5)  status=E result=success  req=H ts=36 (H, I, 1)
+  seq=38  ballot=(23,n5)  status=E result=success  req=E ts=37 (E, F, 1)
+  seq=39  ballot=(23,n5)  status=E result=success  req=G ts=38 (G, H, 1)
+  seq=40  ballot=(23,n5)  status=E result=success  req=A ts=40 (A, B, 1)
+  seq=41  ballot=(23,n5)  status=E result=success  req=J ts=41 (J, A, 1)
+  seq=42  ballot=(23,n5)  status=E result=success  req=D ts=42 (D, E, 1)
+  seq=43  ballot=(23,n5)  status=E result=success  req=F ts=43 (F, G, 1)
+  seq=44  ballot=(23,n5)  status=E result=success  req=I ts=44 (I, J, 1)
+  seq=45  ballot=(23,n5)  status=E result=success  req=C ts=45 (C, D, 1)
+  seq=46  ballot=(23,n5)  status=E result=success  req=B ts=46 (B, C, 1)
+  seq=47  ballot=(23,n5)  status=E result=success  req=H ts=47 (H, I, 1)
+  seq=48  ballot=(23,n5)  status=E result=success  req=E ts=48 (E, F, 1)
+  seq=49  ballot=(23,n5)  status=E result=success  req=G ts=49 (G, H, 1)
+  seq=50  ballot=(23,n5)  status=E result=success  req=A ts=50 (A, B, 1)
+  seq=51  ballot=(23,n5)  status=E result=success  req=J ts=51 (J, A, 1)
+  seq=52  ballot=(23,n5)  status=E result=success  req=D ts=52 (D, E, 1)
+  seq=53  ballot=(23,n5)  status=E result=success  req=F ts=53 (F, G, 1)
+  seq=54  ballot=(23,n5)  status=E result=success  req=I ts=54 (I, J, 1)
+  seq=55  ballot=(23,n5)  status=E result=success  req=C ts=55 (C, D, 1)
+  seq=56  ballot=(23,n5)  status=E result=success  req=B ts=56 (B, C, 1)
+  seq=57  ballot=(23,n5)  status=E result=success  req=H ts=57 (H, I, 1)
+  seq=58  ballot=(23,n5)  status=E result=success  req=E ts=58 (E, F, 1)
+  seq=59  ballot=(23,n5)  status=E result=success  req=G ts=59 (G, H, 1)
+  seq=60  ballot=(23,n5)  status=E result=success  req=A ts=60 (A, B, 1)
+  seq=61  ballot=(23,n5)  status=E result=success  req=J ts=61 (J, A, 1)
+  seq=62  ballot=(23,n5)  status=E result=success  req=D ts=62 (D, E, 1)
+  seq=63  ballot=(23,n5)  status=E result=success  req=F ts=63 (F, G, 1)
+  seq=64  ballot=(23,n5)  status=E result=success  req=I ts=64 (I, J, 1)
+  seq=65  ballot=(23,n5)  status=E result=success  req=C ts=65 (C, D, 1)
+  seq=66  ballot=(23,n5)  status=E result=success  req=B ts=66 (B, C, 1)
+  seq=67  ballot=(23,n5)  status=E result=success  req=H ts=67 (H, I, 1)
+  seq=68  ballot=(23,n5)  status=E result=success  req=E ts=68 (E, F, 1)
+  seq=69  ballot=(23,n5)  status=E result=success  req=G ts=69 (G, H, 1)
+  seq=70  ballot=(23,n5)  status=E result=success  req=A ts=70 (A, B, 1)
+  seq=71  ballot=(23,n5)  status=E result=success  req=J ts=71 (J, A, 1)
+  seq=72  ballot=(23,n5)  status=E result=success  req=D ts=72 (D, E, 1)
+  seq=73  ballot=(23,n5)  status=E result=success  req=F ts=73 (F, G, 1)
+  seq=74  ballot=(23,n5)  status=E result=success  req=I ts=74 (I, J, 1)
+  seq=75  ballot=(23,n5)  status=E result=success  req=C ts=75 (C, D, 1)
+  seq=76  ballot=(23,n5)  status=E result=success  req=B ts=76 (B, C, 1)
+  seq=77  ballot=(23,n5)  status=E result=success  req=H ts=77 (H, I, 1)
+  seq=78  ballot=(23,n5)  status=E result=success  req=E ts=78 (E, F, 1)
+  seq=79  ballot=(23,n5)  status=E result=success  req=G ts=79 (G, H, 1)
+
+-- PrintLog n2 -- (live=true leader=false view=(23,n5) lastExec=79 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+  seq=20  ballot=(13,n1)  status=E result=success  req=C ts=22 (C, D, 2)
+  seq=21  ballot=(13,n1)  status=E result=success  req=E ts=20 (E, A, 3)
+  seq=22  ballot=(13,n1)  status=E result=success  req=I ts=21 (I, B, 2)
+  seq=23  ballot=(13,n1)  status=E result=success  req=G ts=23 (G, H, 2)
+  seq=24  ballot=(21,n3)  status=E result=success  req=F ts=24 (F, A, 2)
+  seq=25  ballot=(21,n3)  status=E result=success  req=J ts=25 (J, B, 1)
+  seq=26  ballot=(21,n3)  status=E result=success  req=C ts=26 (C, H, 3)
+  seq=27  ballot=(22,n1)  status=E result=success  req=E ts=27 (E, D, 1)
+  seq=28  ballot=(22,n1)  status=E result=success  req=G ts=28 (G, I, 2)
+  seq=29  ballot=(23,n5)  status=E result=success  req=A ts=29 (A, J, 1)
+  seq=30  ballot=(23,n5)  status=E result=success  req=A ts=30 (A, B, 1)
+  seq=31  ballot=(23,n5)  status=E result=success  req=J ts=33 (J, A, 1)
+  seq=32  ballot=(23,n5)  status=E result=success  req=D ts=31 (D, E, 1)
+  seq=33  ballot=(23,n5)  status=E result=success  req=F ts=35 (F, G, 1)
+  seq=34  ballot=(23,n5)  status=E result=success  req=I ts=32 (I, J, 1)
+  seq=35  ballot=(23,n5)  status=E result=success  req=C ts=39 (C, D, 1)
+  seq=36  ballot=(23,n5)  status=E result=success  req=B ts=34 (B, C, 1)
+  seq=37  ballot=(23,n5)  status=E result=success  req=H ts=36 (H, I, 1)
+  seq=38  ballot=(23,n5)  status=E result=success  req=E ts=37 (E, F, 1)
+  seq=39  ballot=(23,n5)  status=E result=success  req=G ts=38 (G, H, 1)
+  seq=40  ballot=(23,n5)  status=E result=success  req=A ts=40 (A, B, 1)
+  seq=41  ballot=(23,n5)  status=E result=success  req=J ts=41 (J, A, 1)
+  seq=42  ballot=(23,n5)  status=E result=success  req=D ts=42 (D, E, 1)
+  seq=43  ballot=(23,n5)  status=E result=success  req=F ts=43 (F, G, 1)
+  seq=44  ballot=(23,n5)  status=E result=success  req=I ts=44 (I, J, 1)
+  seq=45  ballot=(23,n5)  status=E result=success  req=C ts=45 (C, D, 1)
+  seq=46  ballot=(23,n5)  status=E result=success  req=B ts=46 (B, C, 1)
+  seq=47  ballot=(23,n5)  status=E result=success  req=H ts=47 (H, I, 1)
+  seq=48  ballot=(23,n5)  status=E result=success  req=E ts=48 (E, F, 1)
+  seq=49  ballot=(23,n5)  status=E result=success  req=G ts=49 (G, H, 1)
+  seq=50  ballot=(23,n5)  status=E result=success  req=A ts=50 (A, B, 1)
+  seq=51  ballot=(23,n5)  status=E result=success  req=J ts=51 (J, A, 1)
+  seq=52  ballot=(23,n5)  status=E result=success  req=D ts=52 (D, E, 1)
+  seq=53  ballot=(23,n5)  status=E result=success  req=F ts=53 (F, G, 1)
+  seq=54  ballot=(23,n5)  status=E result=success  req=I ts=54 (I, J, 1)
+  seq=55  ballot=(23,n5)  status=E result=success  req=C ts=55 (C, D, 1)
+  seq=56  ballot=(23,n5)  status=E result=success  req=B ts=56 (B, C, 1)
+  seq=57  ballot=(23,n5)  status=E result=success  req=H ts=57 (H, I, 1)
+  seq=58  ballot=(23,n5)  status=E result=success  req=E ts=58 (E, F, 1)
+  seq=59  ballot=(23,n5)  status=E result=success  req=G ts=59 (G, H, 1)
+  seq=60  ballot=(23,n5)  status=E result=success  req=A ts=60 (A, B, 1)
+  seq=61  ballot=(23,n5)  status=E result=success  req=J ts=61 (J, A, 1)
+  seq=62  ballot=(23,n5)  status=E result=success  req=D ts=62 (D, E, 1)
+  seq=63  ballot=(23,n5)  status=E result=success  req=F ts=63 (F, G, 1)
+  seq=64  ballot=(23,n5)  status=E result=success  req=I ts=64 (I, J, 1)
+  seq=65  ballot=(23,n5)  status=E result=success  req=C ts=65 (C, D, 1)
+  seq=66  ballot=(23,n5)  status=E result=success  req=B ts=66 (B, C, 1)
+  seq=67  ballot=(23,n5)  status=E result=success  req=H ts=67 (H, I, 1)
+  seq=68  ballot=(23,n5)  status=E result=success  req=E ts=68 (E, F, 1)
+  seq=69  ballot=(23,n5)  status=E result=success  req=G ts=69 (G, H, 1)
+  seq=70  ballot=(23,n5)  status=E result=success  req=A ts=70 (A, B, 1)
+  seq=71  ballot=(23,n5)  status=E result=success  req=J ts=71 (J, A, 1)
+  seq=72  ballot=(23,n5)  status=E result=success  req=D ts=72 (D, E, 1)
+  seq=73  ballot=(23,n5)  status=E result=success  req=F ts=73 (F, G, 1)
+  seq=74  ballot=(23,n5)  status=E result=success  req=I ts=74 (I, J, 1)
+  seq=75  ballot=(23,n5)  status=E result=success  req=C ts=75 (C, D, 1)
+  seq=76  ballot=(23,n5)  status=E result=success  req=B ts=76 (B, C, 1)
+  seq=77  ballot=(23,n5)  status=E result=success  req=H ts=77 (H, I, 1)
+  seq=78  ballot=(23,n5)  status=E result=success  req=E ts=78 (E, F, 1)
+  seq=79  ballot=(23,n5)  status=E result=success  req=G ts=79 (G, H, 1)
+
+-- PrintLog n3 -- (live=true leader=false view=(23,n5) lastExec=79 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+  seq=20  ballot=(13,n1)  status=E result=success  req=C ts=22 (C, D, 2)
+  seq=21  ballot=(13,n1)  status=E result=success  req=E ts=20 (E, A, 3)
+  seq=22  ballot=(13,n1)  status=E result=success  req=I ts=21 (I, B, 2)
+  seq=23  ballot=(13,n1)  status=E result=success  req=G ts=23 (G, H, 2)
+  seq=24  ballot=(21,n3)  status=E result=success  req=F ts=24 (F, A, 2)
+  seq=25  ballot=(21,n3)  status=E result=success  req=J ts=25 (J, B, 1)
+  seq=26  ballot=(21,n3)  status=E result=success  req=C ts=26 (C, H, 3)
+  seq=27  ballot=(22,n1)  status=E result=success  req=E ts=27 (E, D, 1)
+  seq=28  ballot=(22,n1)  status=E result=success  req=G ts=28 (G, I, 2)
+  seq=29  ballot=(23,n5)  status=E result=success  req=A ts=29 (A, J, 1)
+  seq=30  ballot=(23,n5)  status=E result=success  req=A ts=30 (A, B, 1)
+  seq=31  ballot=(23,n5)  status=E result=success  req=J ts=33 (J, A, 1)
+  seq=32  ballot=(23,n5)  status=E result=success  req=D ts=31 (D, E, 1)
+  seq=33  ballot=(23,n5)  status=E result=success  req=F ts=35 (F, G, 1)
+  seq=34  ballot=(23,n5)  status=E result=success  req=I ts=32 (I, J, 1)
+  seq=35  ballot=(23,n5)  status=E result=success  req=C ts=39 (C, D, 1)
+  seq=36  ballot=(23,n5)  status=E result=success  req=B ts=34 (B, C, 1)
+  seq=37  ballot=(23,n5)  status=E result=success  req=H ts=36 (H, I, 1)
+  seq=38  ballot=(23,n5)  status=E result=success  req=E ts=37 (E, F, 1)
+  seq=39  ballot=(23,n5)  status=E result=success  req=G ts=38 (G, H, 1)
+  seq=40  ballot=(23,n5)  status=E result=success  req=A ts=40 (A, B, 1)
+  seq=41  ballot=(23,n5)  status=E result=success  req=J ts=41 (J, A, 1)
+  seq=42  ballot=(23,n5)  status=E result=success  req=D ts=42 (D, E, 1)
+  seq=43  ballot=(23,n5)  status=E result=success  req=F ts=43 (F, G, 1)
+  seq=44  ballot=(23,n5)  status=E result=success  req=I ts=44 (I, J, 1)
+  seq=45  ballot=(23,n5)  status=E result=success  req=C ts=45 (C, D, 1)
+  seq=46  ballot=(23,n5)  status=E result=success  req=B ts=46 (B, C, 1)
+  seq=47  ballot=(23,n5)  status=E result=success  req=H ts=47 (H, I, 1)
+  seq=48  ballot=(23,n5)  status=E result=success  req=E ts=48 (E, F, 1)
+  seq=49  ballot=(23,n5)  status=E result=success  req=G ts=49 (G, H, 1)
+  seq=50  ballot=(23,n5)  status=E result=success  req=A ts=50 (A, B, 1)
+  seq=51  ballot=(23,n5)  status=E result=success  req=J ts=51 (J, A, 1)
+  seq=52  ballot=(23,n5)  status=E result=success  req=D ts=52 (D, E, 1)
+  seq=53  ballot=(23,n5)  status=E result=success  req=F ts=53 (F, G, 1)
+  seq=54  ballot=(23,n5)  status=E result=success  req=I ts=54 (I, J, 1)
+  seq=55  ballot=(23,n5)  status=E result=success  req=C ts=55 (C, D, 1)
+  seq=56  ballot=(23,n5)  status=E result=success  req=B ts=56 (B, C, 1)
+  seq=57  ballot=(23,n5)  status=E result=success  req=H ts=57 (H, I, 1)
+  seq=58  ballot=(23,n5)  status=E result=success  req=E ts=58 (E, F, 1)
+  seq=59  ballot=(23,n5)  status=E result=success  req=G ts=59 (G, H, 1)
+  seq=60  ballot=(23,n5)  status=E result=success  req=A ts=60 (A, B, 1)
+  seq=61  ballot=(23,n5)  status=E result=success  req=J ts=61 (J, A, 1)
+  seq=62  ballot=(23,n5)  status=E result=success  req=D ts=62 (D, E, 1)
+  seq=63  ballot=(23,n5)  status=E result=success  req=F ts=63 (F, G, 1)
+  seq=64  ballot=(23,n5)  status=E result=success  req=I ts=64 (I, J, 1)
+  seq=65  ballot=(23,n5)  status=E result=success  req=C ts=65 (C, D, 1)
+  seq=66  ballot=(23,n5)  status=E result=success  req=B ts=66 (B, C, 1)
+  seq=67  ballot=(23,n5)  status=E result=success  req=H ts=67 (H, I, 1)
+  seq=68  ballot=(23,n5)  status=E result=success  req=E ts=68 (E, F, 1)
+  seq=69  ballot=(23,n5)  status=E result=success  req=G ts=69 (G, H, 1)
+  seq=70  ballot=(23,n5)  status=E result=success  req=A ts=70 (A, B, 1)
+  seq=71  ballot=(23,n5)  status=E result=success  req=J ts=71 (J, A, 1)
+  seq=72  ballot=(23,n5)  status=E result=success  req=D ts=72 (D, E, 1)
+  seq=73  ballot=(23,n5)  status=E result=success  req=F ts=73 (F, G, 1)
+  seq=74  ballot=(23,n5)  status=E result=success  req=I ts=74 (I, J, 1)
+  seq=75  ballot=(23,n5)  status=E result=success  req=C ts=75 (C, D, 1)
+  seq=76  ballot=(23,n5)  status=E result=success  req=B ts=76 (B, C, 1)
+  seq=77  ballot=(23,n5)  status=E result=success  req=H ts=77 (H, I, 1)
+  seq=78  ballot=(23,n5)  status=E result=success  req=E ts=78 (E, F, 1)
+  seq=79  ballot=(23,n5)  status=E result=success  req=G ts=79 (G, H, 1)
+
+-- PrintLog n4 -- (live=true leader=false view=(23,n5) lastExec=79 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+  seq=20  ballot=(13,n1)  status=E result=success  req=C ts=22 (C, D, 2)
+  seq=21  ballot=(13,n1)  status=E result=success  req=E ts=20 (E, A, 3)
+  seq=22  ballot=(13,n1)  status=E result=success  req=I ts=21 (I, B, 2)
+  seq=23  ballot=(13,n1)  status=E result=success  req=G ts=23 (G, H, 2)
+  seq=24  ballot=(21,n3)  status=E result=success  req=F ts=24 (F, A, 2)
+  seq=25  ballot=(21,n3)  status=E result=success  req=J ts=25 (J, B, 1)
+  seq=26  ballot=(21,n3)  status=E result=success  req=C ts=26 (C, H, 3)
+  seq=27  ballot=(22,n1)  status=E result=success  req=E ts=27 (E, D, 1)
+  seq=28  ballot=(22,n1)  status=E result=success  req=G ts=28 (G, I, 2)
+  seq=29  ballot=(23,n5)  status=E result=success  req=A ts=29 (A, J, 1)
+  seq=30  ballot=(23,n5)  status=E result=success  req=A ts=30 (A, B, 1)
+  seq=31  ballot=(23,n5)  status=E result=success  req=J ts=33 (J, A, 1)
+  seq=32  ballot=(23,n5)  status=E result=success  req=D ts=31 (D, E, 1)
+  seq=33  ballot=(23,n5)  status=E result=success  req=F ts=35 (F, G, 1)
+  seq=34  ballot=(23,n5)  status=E result=success  req=I ts=32 (I, J, 1)
+  seq=35  ballot=(23,n5)  status=E result=success  req=C ts=39 (C, D, 1)
+  seq=36  ballot=(23,n5)  status=E result=success  req=B ts=34 (B, C, 1)
+  seq=37  ballot=(23,n5)  status=E result=success  req=H ts=36 (H, I, 1)
+  seq=38  ballot=(23,n5)  status=E result=success  req=E ts=37 (E, F, 1)
+  seq=39  ballot=(23,n5)  status=E result=success  req=G ts=38 (G, H, 1)
+  seq=40  ballot=(23,n5)  status=E result=success  req=A ts=40 (A, B, 1)
+  seq=41  ballot=(23,n5)  status=E result=success  req=J ts=41 (J, A, 1)
+  seq=42  ballot=(23,n5)  status=E result=success  req=D ts=42 (D, E, 1)
+  seq=43  ballot=(23,n5)  status=E result=success  req=F ts=43 (F, G, 1)
+  seq=44  ballot=(23,n5)  status=E result=success  req=I ts=44 (I, J, 1)
+  seq=45  ballot=(23,n5)  status=E result=success  req=C ts=45 (C, D, 1)
+  seq=46  ballot=(23,n5)  status=E result=success  req=B ts=46 (B, C, 1)
+  seq=47  ballot=(23,n5)  status=E result=success  req=H ts=47 (H, I, 1)
+  seq=48  ballot=(23,n5)  status=E result=success  req=E ts=48 (E, F, 1)
+  seq=49  ballot=(23,n5)  status=E result=success  req=G ts=49 (G, H, 1)
+  seq=50  ballot=(23,n5)  status=E result=success  req=A ts=50 (A, B, 1)
+  seq=51  ballot=(23,n5)  status=E result=success  req=J ts=51 (J, A, 1)
+  seq=52  ballot=(23,n5)  status=E result=success  req=D ts=52 (D, E, 1)
+  seq=53  ballot=(23,n5)  status=E result=success  req=F ts=53 (F, G, 1)
+  seq=54  ballot=(23,n5)  status=E result=success  req=I ts=54 (I, J, 1)
+  seq=55  ballot=(23,n5)  status=E result=success  req=C ts=55 (C, D, 1)
+  seq=56  ballot=(23,n5)  status=E result=success  req=B ts=56 (B, C, 1)
+  seq=57  ballot=(23,n5)  status=E result=success  req=H ts=57 (H, I, 1)
+  seq=58  ballot=(23,n5)  status=E result=success  req=E ts=58 (E, F, 1)
+  seq=59  ballot=(23,n5)  status=E result=success  req=G ts=59 (G, H, 1)
+  seq=60  ballot=(23,n5)  status=E result=success  req=A ts=60 (A, B, 1)
+  seq=61  ballot=(23,n5)  status=E result=success  req=J ts=61 (J, A, 1)
+  seq=62  ballot=(23,n5)  status=E result=success  req=D ts=62 (D, E, 1)
+  seq=63  ballot=(23,n5)  status=E result=success  req=F ts=63 (F, G, 1)
+  seq=64  ballot=(23,n5)  status=E result=success  req=I ts=64 (I, J, 1)
+  seq=65  ballot=(23,n5)  status=E result=success  req=C ts=65 (C, D, 1)
+  seq=66  ballot=(23,n5)  status=E result=success  req=B ts=66 (B, C, 1)
+  seq=67  ballot=(23,n5)  status=E result=success  req=H ts=67 (H, I, 1)
+  seq=68  ballot=(23,n5)  status=E result=success  req=E ts=68 (E, F, 1)
+  seq=69  ballot=(23,n5)  status=E result=success  req=G ts=69 (G, H, 1)
+  seq=70  ballot=(23,n5)  status=E result=success  req=A ts=70 (A, B, 1)
+  seq=71  ballot=(23,n5)  status=E result=success  req=J ts=71 (J, A, 1)
+  seq=72  ballot=(23,n5)  status=E result=success  req=D ts=72 (D, E, 1)
+  seq=73  ballot=(23,n5)  status=E result=success  req=F ts=73 (F, G, 1)
+  seq=74  ballot=(23,n5)  status=E result=success  req=I ts=74 (I, J, 1)
+  seq=75  ballot=(23,n5)  status=E result=success  req=C ts=75 (C, D, 1)
+  seq=76  ballot=(23,n5)  status=E result=success  req=B ts=76 (B, C, 1)
+  seq=77  ballot=(23,n5)  status=E result=success  req=H ts=77 (H, I, 1)
+  seq=78  ballot=(23,n5)  status=E result=success  req=E ts=78 (E, F, 1)
+  seq=79  ballot=(23,n5)  status=E result=success  req=G ts=79 (G, H, 1)
+
+-- PrintLog n5 -- (live=true leader=true view=(23,n5) lastExec=79 pending=0)
+  seq=1   ballot=(1,n1)   status=E result=success  req=A ts=1 (A, J, 3)
+  seq=2   ballot=(1,n1)   status=E result=success  req=C ts=2 (C, D, 1)
+  seq=3   ballot=(1,n1)   status=E result=success  req=B ts=3 (B, E, 4)
+  seq=4   ballot=(1,n1)   status=E result=success  req=F ts=4 (F, G, 2)
+  seq=5   ballot=(1,n1)   status=E result=success  req=H ts=5 (H, I, 2)
+  seq=6   ballot=(1,n1)   status=E result=success  req=B ts=6 (B, I, 2)
+  seq=7   ballot=(1,n1)   status=E result=success  req=J ts=7 (J, C, 4)
+  seq=8   ballot=(1,n1)   status=E result=success  req=B ts=8 (B, F, 3)
+  seq=9   ballot=(1,n1)   status=E result=success  req=C ts=9 (C, A, 2)
+  seq=10  ballot=(1,n1)   status=E result=failed   req=B ts=10 (B, F, 3)
+  seq=11  ballot=(1,n1)   status=E result=success  req=A ts=11 (A, H, 3)
+  seq=12  ballot=(11,n1)  status=E result=success  req=C ts=12 (C, B, 1)
+  seq=13  ballot=(11,n1)  status=E result=success  req=D ts=13 (D, F, 2)
+  seq=14  ballot=(11,n1)  status=E result=success  req=A ts=14 (A, B, 4)
+  seq=15  ballot=(12,n5)  status=E result=success  req=I ts=15 (I, D, 2)
+  seq=16  ballot=(12,n5)  status=E result=success  req=E ts=16 (E, J, 2)
+  seq=17  ballot=(12,n5)  status=E result=success  req=F ts=17 (F, A, 2)
+  seq=18  ballot=(12,n5)  status=E result=success  req=G ts=18 (G, H, 1)
+  seq=19  ballot=(12,n5)  status=E result=success  req=J ts=19 (J, A, 2)
+  seq=20  ballot=(13,n1)  status=E result=success  req=C ts=22 (C, D, 2)
+  seq=21  ballot=(13,n1)  status=E result=success  req=E ts=20 (E, A, 3)
+  seq=22  ballot=(13,n1)  status=E result=success  req=I ts=21 (I, B, 2)
+  seq=23  ballot=(13,n1)  status=E result=success  req=G ts=23 (G, H, 2)
+  seq=24  ballot=(21,n3)  status=E result=success  req=F ts=24 (F, A, 2)
+  seq=25  ballot=(21,n3)  status=E result=success  req=J ts=25 (J, B, 1)
+  seq=26  ballot=(21,n3)  status=E result=success  req=C ts=26 (C, H, 3)
+  seq=27  ballot=(22,n1)  status=E result=success  req=E ts=27 (E, D, 1)
+  seq=28  ballot=(22,n1)  status=E result=success  req=G ts=28 (G, I, 2)
+  seq=29  ballot=(23,n5)  status=E result=success  req=A ts=29 (A, J, 1)
+  seq=30  ballot=(23,n5)  status=E result=success  req=A ts=30 (A, B, 1)
+  seq=31  ballot=(23,n5)  status=E result=success  req=J ts=33 (J, A, 1)
+  seq=32  ballot=(23,n5)  status=E result=success  req=D ts=31 (D, E, 1)
+  seq=33  ballot=(23,n5)  status=E result=success  req=F ts=35 (F, G, 1)
+  seq=34  ballot=(23,n5)  status=E result=success  req=I ts=32 (I, J, 1)
+  seq=35  ballot=(23,n5)  status=E result=success  req=C ts=39 (C, D, 1)
+  seq=36  ballot=(23,n5)  status=E result=success  req=B ts=34 (B, C, 1)
+  seq=37  ballot=(23,n5)  status=E result=success  req=H ts=36 (H, I, 1)
+  seq=38  ballot=(23,n5)  status=E result=success  req=E ts=37 (E, F, 1)
+  seq=39  ballot=(23,n5)  status=E result=success  req=G ts=38 (G, H, 1)
+  seq=40  ballot=(23,n5)  status=E result=success  req=A ts=40 (A, B, 1)
+  seq=41  ballot=(23,n5)  status=E result=success  req=J ts=41 (J, A, 1)
+  seq=42  ballot=(23,n5)  status=E result=success  req=D ts=42 (D, E, 1)
+  seq=43  ballot=(23,n5)  status=E result=success  req=F ts=43 (F, G, 1)
+  seq=44  ballot=(23,n5)  status=E result=success  req=I ts=44 (I, J, 1)
+  seq=45  ballot=(23,n5)  status=E result=success  req=C ts=45 (C, D, 1)
+  seq=46  ballot=(23,n5)  status=E result=success  req=B ts=46 (B, C, 1)
+  seq=47  ballot=(23,n5)  status=E result=success  req=H ts=47 (H, I, 1)
+  seq=48  ballot=(23,n5)  status=E result=success  req=E ts=48 (E, F, 1)
+  seq=49  ballot=(23,n5)  status=E result=success  req=G ts=49 (G, H, 1)
+  seq=50  ballot=(23,n5)  status=E result=success  req=A ts=50 (A, B, 1)
+  seq=51  ballot=(23,n5)  status=E result=success  req=J ts=51 (J, A, 1)
+  seq=52  ballot=(23,n5)  status=E result=success  req=D ts=52 (D, E, 1)
+  seq=53  ballot=(23,n5)  status=E result=success  req=F ts=53 (F, G, 1)
+  seq=54  ballot=(23,n5)  status=E result=success  req=I ts=54 (I, J, 1)
+  seq=55  ballot=(23,n5)  status=E result=success  req=C ts=55 (C, D, 1)
+  seq=56  ballot=(23,n5)  status=E result=success  req=B ts=56 (B, C, 1)
+  seq=57  ballot=(23,n5)  status=E result=success  req=H ts=57 (H, I, 1)
+  seq=58  ballot=(23,n5)  status=E result=success  req=E ts=58 (E, F, 1)
+  seq=59  ballot=(23,n5)  status=E result=success  req=G ts=59 (G, H, 1)
+  seq=60  ballot=(23,n5)  status=E result=success  req=A ts=60 (A, B, 1)
+  seq=61  ballot=(23,n5)  status=E result=success  req=J ts=61 (J, A, 1)
+  seq=62  ballot=(23,n5)  status=E result=success  req=D ts=62 (D, E, 1)
+  seq=63  ballot=(23,n5)  status=E result=success  req=F ts=63 (F, G, 1)
+  seq=64  ballot=(23,n5)  status=E result=success  req=I ts=64 (I, J, 1)
+  seq=65  ballot=(23,n5)  status=E result=success  req=C ts=65 (C, D, 1)
+  seq=66  ballot=(23,n5)  status=E result=success  req=B ts=66 (B, C, 1)
+  seq=67  ballot=(23,n5)  status=E result=success  req=H ts=67 (H, I, 1)
+  seq=68  ballot=(23,n5)  status=E result=success  req=E ts=68 (E, F, 1)
+  seq=69  ballot=(23,n5)  status=E result=success  req=G ts=69 (G, H, 1)
+  seq=70  ballot=(23,n5)  status=E result=success  req=A ts=70 (A, B, 1)
+  seq=71  ballot=(23,n5)  status=E result=success  req=J ts=71 (J, A, 1)
+  seq=72  ballot=(23,n5)  status=E result=success  req=D ts=72 (D, E, 1)
+  seq=73  ballot=(23,n5)  status=E result=success  req=F ts=73 (F, G, 1)
+  seq=74  ballot=(23,n5)  status=E result=success  req=I ts=74 (I, J, 1)
+  seq=75  ballot=(23,n5)  status=E result=success  req=C ts=75 (C, D, 1)
+  seq=76  ballot=(23,n5)  status=E result=success  req=B ts=76 (B, C, 1)
+  seq=77  ballot=(23,n5)  status=E result=success  req=H ts=77 (H, I, 1)
+  seq=78  ballot=(23,n5)  status=E result=success  req=E ts=78 (E, F, 1)
+  seq=79  ballot=(23,n5)  status=E result=success  req=G ts=79 (G, H, 1)
+
+All 10 sets complete.
