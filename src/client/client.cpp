@@ -1,9 +1,15 @@
 #include "client/client.hpp"
 
+#include <algorithm>
 #include <chrono>
+#include <format>
 #include <utility>
 
 namespace pb::client {
+
+std::string Abandoned::str() const {
+    return std::format("{} ts={} {} (issued in set {})", client, ts, txn.str(), set);
+}
 
 Hub::Hub(Config cfg) : cfg_(std::move(cfg)) {
     if (cfg_.timeout.count() == 0) cfg_.timeout = Millis(1000);
@@ -13,6 +19,7 @@ Hub::Hub(Config cfg) : cfg_(std::move(cfg)) {
         s.id = c;
         clients_.emplace(c, std::move(s));
         hint_snapshot_[c] = kFirstLeader;
+        abandoned_[c];
     }
 }
 
@@ -76,6 +83,10 @@ void Hub::start_next(State& c) {
     ++ts_;
     c.req = msg::Request{c.id, ts_, j.txn, false};
     c.sends = 1;
+    {
+        std::lock_guard lk(late_mu_);
+        c.set = cur_set_;
+    }
     c.start = Clock::now();
     transmit(c, /*broadcast=*/c.hint_leader.empty());
     arm_timer(c);
@@ -109,6 +120,10 @@ void Hub::arm_timer(State& c) {
 void Hub::on_timeout(const std::string& id, EventLoop::TimerId /*timer*/) {
     State& c = clients_.at(id);
     if (c.sends >= cfg_.max_sends) {
+        // Give up, but remember the timestamp: the request may still commit
+        // later, and the reply must not be thrown away when it finally
+        // arrives.
+        abandon(c);
         finish(c, kNoReply);
         return;
     }
@@ -125,6 +140,58 @@ void Hub::finish(State& c, const std::string& result) {
     c.busy = false;
     c.done.set_value(o);
     start_next(c);
+}
+
+// ------------------------------------------------- abandoned requests
+
+void Hub::begin_set(int n) {
+    std::lock_guard lk(late_mu_);
+    cur_set_ = n;
+}
+
+// abandon records the request its client has just given up on.
+void Hub::abandon(const State& c) {
+    std::lock_guard lk(late_mu_);
+    auto tbl = abandoned_.find(c.id);
+    if (tbl == abandoned_.end()) return;
+    tbl->second[c.req.ts] =
+        AbandonedReq{Abandoned{c.id, c.req.txn, c.req.ts, c.set, c.sends}, Clock::now(), {}};
+}
+
+// note_late attributes a reply to an abandoned request, if there is one with
+// that timestamp whose outcome is still unknown. It is idempotent: the first
+// reply for a timestamp wins, so the same late outcome is never reported twice,
+// no matter how many copies of the reply arrive.
+void Hub::note_late(const msg::Envelope& e) {
+    if (e.kind != msg::Kind::Reply || e.client.empty()) return;
+    std::lock_guard lk(late_mu_);
+    auto tbl = abandoned_.find(e.client);
+    if (tbl == abandoned_.end()) return;
+    auto it = tbl->second.find(e.ts);
+    if (it == tbl->second.end() || !it->second.result.empty()) return;
+    it->second.result = e.result;
+    late_.push_back(LateOutcome{
+        it->second.req, e.result,
+        std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - it->second.gave_up)});
+}
+
+std::vector<LateOutcome> Hub::take_late() {
+    std::lock_guard lk(late_mu_);
+    std::vector<LateOutcome> out;
+    out.swap(late_);
+    return out;
+}
+
+std::vector<Abandoned> Hub::unresolved() const {
+    std::lock_guard lk(late_mu_);
+    std::vector<Abandoned> out;
+    for (const auto& [id, tbl] : abandoned_) {
+        for (const auto& [ts, a] : tbl) {
+            if (a.result.empty()) out.push_back(a.req);
+        }
+    }
+    std::ranges::sort(out, [](const Abandoned& a, const Abandoned& b) { return a.ts < b.ts; });
+    return out;
 }
 
 void Hub::note_leader(State& c, const msg::Ballot& b) {
@@ -144,6 +211,10 @@ void Hub::note_leader(State& c, const msg::Ballot& b) {
 void Hub::deliver(const msg::Envelope& e) {
     if (e.kind != msg::Kind::Reply && e.kind != msg::Kind::Nack) return;
     loop_.post([this, e] {
+        // A reply for a timestamp its client has given up on is recorded here,
+        // because that client may well be idle - or busy with a later request -
+        // when it arrives, and would otherwise drop it as stale.
+        note_late(e);
         auto it = clients_.find(e.client);
         if (it == clients_.end()) return;
         State& c = it->second;

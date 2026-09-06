@@ -51,6 +51,10 @@ public:
     void print_view();
     void print_state();
 
+    // final_report closes the run: any late outcome that arrived after the last
+    // set was reported, and then every request whose fate is still unknown.
+    void final_report();
+
     [[nodiscard]] const std::vector<client::Outcome>& outcomes() const { return outcomes_; }
     [[nodiscard]] const std::vector<testcase::Set>& sets() const { return opts_.sets; }
     [[nodiscard]] client::Hub& clients() { return *hub_; }
@@ -65,6 +69,7 @@ private:
     // they currently agree.
     std::pair<std::string, bool> snapshot_live();
     void report_set(const testcase::Set& s, double elapsed_seconds);
+    void report_late();
     void print_view_record(const msg::ViewRecord& v);
 
     void emit(const std::string& text);

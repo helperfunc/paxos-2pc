@@ -101,9 +101,11 @@ void Runner::run(std::istream& in) {
     if (opts_.automatic) {
         for (const auto& s : sets) run_set(s);
         emit(std::format("\nAll {} sets complete.\n", sets.size()));
+        final_report();
         return;
     }
     repl(in, sets);
+    final_report();
 }
 
 // ---------------------------------------------------------------- set running
@@ -116,6 +118,7 @@ void Runner::run_set(const testcase::Set& s) {
 
     std::set<std::string> wanted(s.live_nodes.begin(), s.live_nodes.end());
     for (const auto& id : cluster_->nodes()) cluster_->begin_set(id, s.number);
+    hub_->begin_set(s.number);
     // Disconnect first, then reconnect, so a quorum is never briefly oversized.
     for (const auto& id : cluster_->nodes()) {
         if (!wanted.contains(id)) {
@@ -254,6 +257,43 @@ void Runner::report_set(const testcase::Set& /*s*/, double elapsed_seconds) {
         print_status_all();
         for (const auto& id : cluster_->nodes()) print_log(id);
     }
+    // Last, and only if there are any: the late outcomes are an addition to
+    // this report, so they are appended after every section the set has always
+    // printed rather than displacing one of them.
+    report_late();
+}
+
+// report_late lists the replies that arrived during this set for requests whose
+// client had already given up - including requests issued in an earlier set,
+// which is the normal case: an abandoned request completes once a quorum comes
+// back (sets 5 -> 6 of testcases.csv), or is reported superseded once a newer
+// request from the same client has committed ahead of it.
+void Runner::report_late() {
+    const auto late = hub_->take_late();
+    if (late.empty()) return;
+    emit("\n-- late outcomes (replies for requests their client had given up on) --\n");
+    for (const auto& l : late) {
+        emit(std::format(
+            "  {} {:<12} ts={:<3} {:<10} (issued in set {}, {:.0f} ms after giving up)\n",
+            l.req.client, l.req.txn.str(), l.req.ts, l.result, l.req.set,
+            static_cast<double>(l.after.count()) / 1000.0));
+    }
+}
+
+// final_report closes the run: it reports any late outcome that arrived after
+// the last set was reported, and then every request whose fate is still
+// unknown. Together with the per-set late outcomes this accounts for every
+// request the clients ever issued.
+void Runner::final_report() {
+    emit("\n================ FINAL REPORT ================\n");
+    report_late();
+    const auto left = hub_->unresolved();
+    if (left.empty()) {
+        emit("every request issued in this run ended in a reported state\n");
+        return;
+    }
+    emit(std::format("requests whose outcome is still unknown ({}):\n", left.size()));
+    for (const auto& a : left) emit(std::format("  {}\n", a.str()));
 }
 
 // ------------------------------------------------------------ print functions

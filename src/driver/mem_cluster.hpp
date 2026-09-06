@@ -21,6 +21,9 @@ public:
     ~MemCluster() override;
 
     [[nodiscard]] std::vector<std::string> nodes() const override { return order_; }
+    // net returns the in-process network, so that a test can install a delivery
+    // hook and hold messages back.
+    MemNet& net() { return net_; }
     bool set_live(const std::string& id, bool live) override;
     bool begin_set(const std::string& id, int set) override;
     std::optional<msg::NodeStatus> status(const std::string& id) override;

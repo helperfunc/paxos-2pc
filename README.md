@@ -123,14 +123,15 @@ ctest --test-dir build --output-on-failure
 One CTest entry per doctest suite. Measured on the development machine:
 
 ```
-1/7 codec ..........  0.08 s
-2/7 testcase .......  0.07 s
-3/7 replica ........  0.13 s
-4/7 client .........  0.42 s
-5/7 integration .... 22.60 s
-6/7 baseline ....... 29.04 s
-7/7 smoke ..........  1.62 s
-100% tests passed out of 7
+1/8 codec ..........  0.04 s
+2/8 testcase .......  0.04 s
+3/8 replica ........  0.04 s
+4/8 client .........  0.37 s
+5/8 integration .... 20.60 s
+6/8 abandoned ...... 10.70 s
+7/8 baseline ....... 18.63 s
+8/8 smoke ..........  6.99 s
+100% tests passed out of 8
 ```
 
 A Release build with `-Wall -Wextra -Wpedantic -Wshadow -Wconversion` on all
@@ -441,6 +442,59 @@ request (§5.8) and the leader's reply comes straight back — and the backup al
 answers the client with a `NACK` carrying its current view, so the client
 repairs its hint immediately. A request *relayed* by a peer is not redirected:
 the client never addressed that replica, so its hint is not the stale one.
+
+### 5.12 Abandoned requests always end in a reported state
+
+A client gives up on a request after five transmissions (§5.7), but the request
+itself does not go away: a replica may still be holding it, and it may still
+commit later — that is exactly what sets 5 → 6 and 8 → 9 of `testcases.csv`
+depend on. Three things make sure that every request the clients ever issue
+ends in an outcome somebody has reported.
+
+* **The client keeps the timestamp.** Giving up puts the request into a
+  per-client *abandoned* table keyed by its timestamp instead of forgetting it.
+  Every reply the hub receives — whether that client is idle or busy with a
+  later request — is matched against the table, and the first reply for an
+  abandoned timestamp is recorded as the request's *late outcome*. The match is
+  by timestamp, so a late reply is never mistaken for the reply to the request
+  the client is waiting on now.
+* **A no-op execution is reported too.** When an instance is executed as a
+  no-op because the client's last replied timestamp is already *higher* than the
+  instance's, the leader answers the client `<REPLY, b, τ, c, superseded>`. That
+  is the case that used to be silent: the client had moved on to a newer
+  request, the newer request committed at a lower sequence number and executed
+  first, and the older one could then never take effect. The reply table is not
+  touched by this — it must keep the newest reply — so exactly-once is
+  unaffected. A request with the *same* timestamp as the stored reply is a
+  duplicate rather than a superseded request, and continues to be answered from
+  the reply table, as does any retransmission that reaches a replica.
+* **The driver reports both.** Each set's report lists the late outcomes that
+  arrived during that set, naming the set the request was issued in (usually an
+  earlier one), and after the last set a final report lists any request whose
+  outcome is still unknown. Both are *additions* to the report and are printed
+  as such: the per-set list comes after every section the set already printed,
+  the final report after the whole run, and a set with no late outcome prints
+  nothing extra at all. The `N/M replied` line keeps its old meaning: replies
+  that arrived before the client gave up.
+
+The remaining "unknown" case is a request that was still sitting unexecuted in
+some replica's log when the run ended — for example the last transaction of
+`demo.csv`, whose set leaves only two connected replicas. The final report names
+it instead of leaving it unaccounted for.
+
+One supporting change on the replica: a node that learns who leads the current
+view relays everything it is still holding to that leader immediately, instead
+of waiting for its next catch-up tick. That is what gets the abandoned request
+out of a reconnected node quickly enough to be proposed, and it only ever brings
+forward a relay that §5.8 was going to do anyway.
+
+Both halves are tested deterministically in `test/test_abandoned.cpp`. The
+superseded case cannot be produced by either CSV file, so it is built with the
+in-memory transport's hold-back hook (`MemNet::set_hook` / `MemNet::inject`):
+the test mutes the leader, lets the client abandon a request, disconnects the
+leader, holds back the `ACCEPTED` messages for the sequence number that carries
+the *newer* request until the reconnected node has relayed the older one, then
+releases them so that the two commit in the opposite order to their timestamps.
 
 ---
 

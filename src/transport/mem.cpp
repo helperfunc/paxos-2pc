@@ -23,16 +23,33 @@ void MemNet::register_inbox(const std::string& id, std::shared_ptr<Inbox> in) {
     boxes_[id] = std::move(in);
 }
 
+std::shared_ptr<Inbox> MemNet::box(const std::string& to) const {
+    std::lock_guard lk(mu_);
+    if (closed_) return nullptr;
+    auto it = boxes_.find(to);
+    if (it == boxes_.end()) return nullptr;  // unknown destination: drop
+    return it->second;
+}
+
 void MemNet::send(const std::string& to, const msg::Envelope& e) {
-    std::shared_ptr<Inbox> in;
+    Hook hook;
     {
         std::lock_guard lk(mu_);
-        if (closed_) return;
-        auto it = boxes_.find(to);
-        if (it == boxes_.end()) return;  // unknown destination: drop
-        in = it->second;
+        hook = hook_;
     }
+    auto in = box(to);
+    if (!in) return;
+    if (hook && !hook(to, e)) return;
     in->deliver(e);
+}
+
+void MemNet::set_hook(Hook h) {
+    std::lock_guard lk(mu_);
+    hook_ = std::move(h);
+}
+
+void MemNet::inject(const std::string& to, const msg::Envelope& e) {
+    if (auto in = box(to)) in->deliver(e);
 }
 
 std::shared_ptr<Transport> MemNet::view(const std::string& self) {
@@ -43,6 +60,7 @@ void MemNet::close() {
     std::lock_guard lk(mu_);
     closed_ = true;
     boxes_.clear();
+    hook_ = nullptr;
 }
 
 }  // namespace pb

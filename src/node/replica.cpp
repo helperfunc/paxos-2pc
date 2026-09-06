@@ -583,8 +583,17 @@ void Replica::adopt_view(const msg::Ballot& b) {
         stalled_ = false;
     }
     if (b.leader_id() != id_) {
+        const bool changed = leader_ != b.leader_id();
         leader_ = b.leader_id();
         is_leader_ = false;
+        if (changed) {
+            // We have just learned who leads this view. Hand it everything we
+            // are still waiting on straight away instead of on the next
+            // catch-up tick, so a request we picked up before we were
+            // disconnected reaches the new leader while it can still be
+            // proposed.
+            relay_pending();
+        }
     } else if (!is_leader_) {
         leader_.clear();  // we are not really the leader of this ballot any more
     }
@@ -638,9 +647,34 @@ void Replica::execute(Instance& inst) {
     }
     auto last = last_rep_.find(r.client);
     if (last != last_rep_.end() && r.ts <= last->second.ts) {
-        // Already executed for this client: do not apply it a second time.
-        inst.result = (r.ts == last->second.ts) ? last->second.result : msg::kResultDuplicate;
+        // Already answered for this client: do not apply the transfer a second
+        // time.
+        if (r.ts == last->second.ts) {
+            // The same request committed at two sequence numbers; the client
+            // already holds the reply this instance would produce.
+            inst.result = last->second.result;
+            pending_.erase(r.key());
+            return;
+        }
+        // The client gave up on this request and moved on, and the newer
+        // request committed first, so this one can never take effect. Tell the
+        // client, so that no request ends without an outcome. The reply table
+        // is left alone: it must keep the newest reply.
+        inst.result = msg::kResultSuperseded;
         pending_.erase(r.key());
+        if (cfg_.verbose) {
+            vlog(std::format("execute seq={} {} -> {}", inst.seq, r.str(),
+                             msg::kResultSuperseded));
+        }
+        if (is_leader_) {
+            msg::Envelope rep;
+            rep.kind = msg::Kind::Reply;
+            rep.ballot = view_;
+            rep.ts = r.ts;
+            rep.client = r.client;
+            rep.result = msg::kResultSuperseded;
+            send(msg::kClientID, rep);
+        }
         return;
     }
     std::string res = msg::kResultFailed;

@@ -47,6 +47,28 @@ struct Outcome {
     int sends = 0;
 };
 
+// Abandoned is a request whose client gave up before any reply arrived. The
+// hub keeps it in a per-client table keyed by timestamp instead of forgetting
+// it, so that a reply arriving later - success, failed or superseded - can
+// still be attributed to it.
+struct Abandoned {
+    std::string client;
+    msg::Txn txn;
+    std::int64_t ts = 0;
+    int set = 0;    // the test set the request was issued in
+    int sends = 0;  // how many times it had been transmitted when the client gave up
+
+    [[nodiscard]] std::string str() const;
+};
+
+// LateOutcome is the outcome of an abandoned request, learned from a reply
+// that arrived after its client had already given up.
+struct LateOutcome {
+    Abandoned req;
+    std::string result;                  // success, failed or superseded
+    std::chrono::microseconds after{0};  // how long after giving up the reply arrived
+};
+
 struct Config {
     std::vector<std::string> clients;  // "A".."J"
     std::vector<std::string> nodes;    // "n1".."n5"
@@ -73,6 +95,16 @@ public:
     void deliver(const msg::Envelope& e);
     std::shared_ptr<Inbox> inbox();
 
+    // begin_set tags requests submitted from now on with the given test-set
+    // number, so that a late outcome can name the set its request came from.
+    void begin_set(int n);
+    // take_late returns the late outcomes that have arrived since it was last
+    // called, oldest first, and clears them.
+    std::vector<LateOutcome> take_late();
+    // unresolved returns every abandoned request whose outcome is still
+    // unknown, in issue order.
+    [[nodiscard]] std::vector<Abandoned> unresolved() const;
+
     // leader is the node most recently reported as leader to any client. It is
     // the driver's fallback when no connected replica admits to being leader;
     // the clients themselves never route by it.
@@ -94,10 +126,22 @@ private:
         bool busy = false;
         msg::Request req;
         int sends = 0;
+        int set = 0;  // the test set the current request was issued in
         TimePoint start{};
         EventLoop::TimerId timer = 0;
         std::promise<Outcome> done;
     };
+
+    // AbandonedReq is the table entry behind an Abandoned request; result stays
+    // empty until a late reply arrives.
+    struct AbandonedReq {
+        Abandoned req;
+        TimePoint gave_up{};
+        std::string result;
+    };
+
+    void abandon(const State& c);
+    void note_late(const msg::Envelope& e);
 
     void start_next(State& c);
     void transmit(State& c, bool broadcast);
@@ -115,6 +159,17 @@ private:
     mutable std::mutex hint_mu_;
     std::map<std::string, std::string> hint_snapshot_;
     std::string recent_ = kFirstLeader;
+
+    // The abandoned-request bookkeeping. It is written on the hub's loop
+    // thread and read by the driver thread, so it has its own lock: cur_set_ is
+    // the set requests are currently being issued in, abandoned_ holds, per
+    // client and keyed by timestamp, every request that client gave up on, and
+    // late_ collects the outcomes that have arrived for them since the driver
+    // last asked.
+    mutable std::mutex late_mu_;
+    int cur_set_ = 0;
+    std::map<std::string, std::map<std::int64_t, AbandonedReq>> abandoned_;
+    std::vector<LateOutcome> late_;
 };
 
 }  // namespace pb::client

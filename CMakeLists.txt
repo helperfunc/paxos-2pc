@@ -64,6 +64,7 @@ add_executable(paxos_tests
   test/test_replica.cpp
   test/test_client.cpp
   test/test_integration.cpp
+  test/test_abandoned.cpp
   test/test_baseline.cpp
   test/test_smoke.cpp
 )
@@ -80,7 +81,7 @@ target_compile_definitions(paxos_tests PRIVATE
 
 # Register the doctest cases as separate CTest entries, grouped by suite so a
 # failure names the area rather than the whole binary.
-foreach(suite codec testcase replica client integration baseline smoke)
+foreach(suite codec testcase replica client integration abandoned baseline smoke)
   add_test(NAME ${suite} COMMAND paxos_tests --test-suite=${suite} --no-skipped-summary)
   set_tests_properties(${suite} PROPERTIES TIMEOUT 300)
 endforeach()

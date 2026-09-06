@@ -127,6 +127,11 @@ inline constexpr const char* kResultSuccess = "success";
 inline constexpr const char* kResultFailed = "failed";
 inline constexpr const char* kResultNoOp = "no-op";
 inline constexpr const char* kResultDuplicate = "duplicate";
+// kResultSuperseded is the outcome of an instance that is executed as a no-op
+// because the client that issued it has already been answered for a newer
+// timestamp: the request can never take effect, and the client is told so
+// instead of being left without an outcome.
+inline constexpr const char* kResultSuperseded = "superseded";
 
 // Status codes reported by PrintStatus.
 inline constexpr const char* kStatusAccepted = "A";
