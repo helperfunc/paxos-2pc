@@ -68,6 +68,7 @@ func (n *Node) onPromise(m *msg.Message) {
 		n.promises = map[string][]msg.Entry{}
 	}
 	n.promises[m.From] = m.Entries
+	n.noteAck(m.From)
 	n.checkPromises(m.Ballot)
 }
 
@@ -224,7 +225,59 @@ func (n *Node) onHeartbeat(m *msg.Message) {
 	n.candidate = false
 	n.isLeader = m.From == n.id
 	n.lastLeader = time.Now()
+	// Answering says "I have promised nothing above your ballot", which is the
+	// half of the leader's lease it cannot see for itself.
+	n.send(m.From, &msg.Message{Kind: msg.HeartbeatAck, Ballot: m.Ballot})
 	n.syncIfBehind(m.CommitUpto)
+}
+
+// onHeartbeatAck refreshes the lease entry for one peer.
+func (n *Node) onHeartbeatAck(m *msg.Message) {
+	if !n.isLeader || m.Ballot != n.ballot {
+		return
+	}
+	n.noteAck(m.From)
+}
+
+// noteAck records that a peer has just recognised our ballot.
+func (n *Node) noteAck(from string) {
+	if from == "" || from == n.id {
+		return
+	}
+	if n.acks == nil {
+		n.acks = map[string]time.Time{}
+	}
+	n.acks[from] = time.Now()
+}
+
+// leaseOK reports whether a majority of this cluster has recognised our ballot
+// within the last heartbeat period, counting ourselves.  Any message a follower
+// only sends while it has promised nothing higher counts: a PROMISE, an
+// ACCEPTED for the current ballot, or a HEARTBEAT-ACK.  Under load the pipeline
+// keeps the entries fresh on its own and the check is free; when a cluster is
+// idle it is the heartbeat that refreshes them.
+func (n *Node) leaseOK(now time.Time) bool {
+	if !n.isLeader {
+		return false
+	}
+	live := 1 // ourselves
+	for _, p := range n.peers {
+		if p == n.id {
+			continue
+		}
+		if at, ok := n.acks[p]; ok && now.Sub(at) <= n.tm.Heartbeat {
+			live++
+		}
+	}
+	return live >= n.quor
+}
+
+// probeLease sends an out-of-turn heartbeat round so that a leader which has
+// not heard from a majority recently can confirm its leadership now instead of
+// waiting for the next scheduled beat.
+func (n *Node) probeLease(now time.Time) {
+	n.lastBeat = now
+	n.broadcast(&msg.Message{Kind: msg.Heartbeat, Ballot: n.ballot, CommitUpto: n.lastExec})
 }
 
 // ------------------------------------------------------------ replication --
@@ -298,6 +351,7 @@ func (n *Node) onAccepted(m *msg.Message) {
 	if !n.isLeader || m.Ballot != n.ballot {
 		return
 	}
+	n.noteAck(m.From)
 	k := msg.Key{Seq: m.Seq, Phase: m.Phase, Second: m.Second}
 	v := n.votes[k]
 	if v == nil {

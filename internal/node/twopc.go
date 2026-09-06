@@ -109,6 +109,10 @@ func (n *Node) startCross(t msg.Txn, rc int) {
 	}
 	n.propose(msg.Entry{Seq: seq, Phase: msg.Prep, Txn: t})
 	n.broadcastCluster(rc, &msg.Message{Kind: msg.TPCPrepare, Txn: t})
+	// An eventual-consistency transfer is answered here, once the coordinator's
+	// prepare entry has been accepted; the two-phase commit runs behind the
+	// reply exactly as the intra-shard consensus does.
+	n.replyAccepted(t)
 }
 
 // onTwoPC handles every cross-cluster message.  Cross-cluster traffic is

@@ -21,6 +21,10 @@ const (
 	Sync     // lagging replica -> leader, "send me everything"
 	SyncRep  // leader -> lagging replica
 	Heartbeat
+	// HeartbeatAck is a follower's answer to a heartbeat.  It is what lets a
+	// leader prove, before it answers a linearizable read, that a majority of
+	// its cluster still recognises its ballot.
+	HeartbeatAck
 
 	// --- client protocol ---
 	Request // client -> leader
@@ -52,6 +56,7 @@ const (
 	AdminImport
 	AdminDelete
 	AdminSetMapping
+	AdminOutcome // final status of writes the client only saw "accepted" for
 	AdminShutdown
 	AdminReply
 )
@@ -76,6 +81,8 @@ func (k Kind) String() string {
 		return "SYNC-REPLY"
 	case Heartbeat:
 		return "HEARTBEAT"
+	case HeartbeatAck:
+		return "HEARTBEAT-ACK"
 	case Request:
 		return "REQUEST"
 	case Reply:
@@ -151,6 +158,42 @@ func (p Phase) String() string {
 // sequence-number order.
 func (p Phase) Sequenced() bool { return p == Noop || p == Intra || p == Prep }
 
+// The three consistency levels a client may ask for, one per transaction.
+// Section 5 of the README spells out what each of them promises.
+const (
+	// Linearizable is the default: a read is served by the cluster leader from
+	// committed state, and only after the leader has confirmed that it still
+	// leads; a write replies once it has committed and executed.
+	Linearizable = "linearizable"
+	// Sequential lets any replica serve a read out of its own executed state.
+	// That state is always a prefix of the one total order the cluster agrees
+	// on, so the answer may be stale but never inconsistent.  Writes are as
+	// under Linearizable.
+	Sequential = "sequential"
+	// Eventual is Sequential plus asynchronous writes: the leader answers
+	// "accepted" as soon as it has appended the entry and broadcast ACCEPT,
+	// and consensus and execution run behind the reply.
+	Eventual = "eventual"
+)
+
+// NormLevel maps a level name -- possibly empty, possibly unknown -- onto one
+// of the three.  An omitted level means linearizable, which is why every test
+// file that names no level at all is processed exactly as it was before.
+func NormLevel(s string) string {
+	switch s {
+	case Sequential:
+		return Sequential
+	case Eventual:
+		return Eventual
+	}
+	return Linearizable
+}
+
+// IsLevel reports whether s names a consistency level.
+func IsLevel(s string) bool {
+	return s == Linearizable || s == Sequential || s == Eventual
+}
+
 // Txn is a client transaction.  ReadOnly transactions carry only Sender.
 type Txn struct {
 	ID       string // "c:<clientID>:<ts>", stable across retries
@@ -160,7 +203,15 @@ type Txn struct {
 	ReadOnly bool
 	Client   string
 	TS       int64 // client timestamp, unique per client
+
+	// Level is the consistency level the client asked for.  Empty means
+	// Linearizable; always read it through NormLevel.
+	Level string
 }
+
+// Stale reports whether this transaction may be served by a replica that is
+// not the leader, out of whatever it has executed so far.
+func (t Txn) Stale() bool { return t.ReadOnly && NormLevel(t.Level) != Linearizable }
 
 // Key identifies a log entry.  Second distinguishes the two consensus rounds
 // of a cross-shard transaction, which share a sequence number.
@@ -210,6 +261,12 @@ const (
 	StatusAborted   = "aborted"   // 2PC abort / lock conflict skip
 	StatusNotLeader = "notleader" // hint only, client retargets
 	StatusReadOK    = "read"
+
+	// StatusAccepted answers an eventual-consistency write: the leader has
+	// appended the entry and broadcast ACCEPT, and the transfer will go on to
+	// succeed or fail behind the reply.  A later read observes the outcome,
+	// and the driver reports it at the end of the set.
+	StatusAccepted = "accepted"
 )
 
 // Reasons refine an aborted Reply.  They tell the client whether the outcome
@@ -258,6 +315,11 @@ type Message struct {
 	Views   []NewViewRecord
 	OK      bool
 	Outcome string
+
+	// AdminOutcome names transactions in TxnIDs and answers with the final
+	// status the replica recorded for each of them in Statuses.
+	TxnIDs   []string
+	Statuses []string
 }
 
 // Config is the cluster layout, sent to every node on flush.

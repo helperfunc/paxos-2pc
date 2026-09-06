@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"shardbank/internal/msg"
 	"shardbank/internal/testcase"
 )
 
@@ -19,6 +20,7 @@ const helpText = `commands:
   performance                throughput and latency of the last run
   printreshard [n]           reshard using the last n transactions (default: all)
   bench [--n N] [--read P] [--cross P] [--skew S] [--window W] [--seed X]
+        [--consistency linearizable|sequential|eventual]
                              run the benchmark on a freshly flushed system
   status                     per-node leader/ballot/lock summary
   verify                     check the global balance invariant
@@ -153,6 +155,12 @@ func parseBench(args []string) (BenchParams, error) {
 			p.Window, err = strconv.Atoi(val)
 		case "seed":
 			p.Seed, err = strconv.ParseInt(val, 10, 64)
+		case "consistency", "level":
+			v := strings.ToLower(strings.TrimSpace(val))
+			if !msg.IsLevel(v) {
+				return p, fmt.Errorf("bench: unknown consistency level %q", val)
+			}
+			p.Level = v
 		default:
 			return p, fmt.Errorf("bench: unknown option %q", a)
 		}

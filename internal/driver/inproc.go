@@ -44,6 +44,9 @@ type InProcOptions struct {
 	// parallel fsyncs, which on a busy machine takes far longer than any
 	// protocol step and has nothing to do with what the test is measuring.
 	AdminWait time.Duration
+
+	// Consistency is the default level for commands that name none.
+	Consistency string
 }
 
 // NewInProc builds and starts a deployment.  Close must be called by the
@@ -95,7 +98,8 @@ func NewInProc(o InProcOptions) (*InProc, error) {
 	cl.SetTransport(tr)
 	p.Client = cl
 	p.trs = append(p.trs, tr)
-	p.Driver = New(Options{Client: cl, Out: o.Out, Window: o.Window, Serial: o.Serial, Verbose: o.Verbose})
+	p.Driver = New(Options{Client: cl, Out: o.Out, Window: o.Window,
+		Serial: o.Serial, Verbose: o.Verbose, Consistency: o.Consistency})
 	return p, nil
 }
 

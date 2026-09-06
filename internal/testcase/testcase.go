@@ -7,6 +7,14 @@
 //	(sender)                     a read-only balance request
 //	-sender                      a read-only balance request (alternate form)
 //	F(ni) / R(ni)                fail or recover a node
+//
+// A transfer or a read may name the consistency level it wants as a final
+// field, as the specification's bonus 1 spells it:
+//
+//	(sender, receiver, amount, linearizable)
+//	(sender, sequential)
+//
+// When the level is left out the driver's default applies.
 package testcase
 
 import (
@@ -16,6 +24,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"shardbank/internal/msg"
 )
 
 // Op is the kind of a command.
@@ -37,15 +47,23 @@ type Cmd struct {
 	Amount   int64
 	Node     string
 	Raw      string
+
+	// Level is the consistency level the row asked for, or "" when the row
+	// named none and the driver's default applies.
+	Level string
 }
 
 // String renders the command the way the input file spells it.
 func (c Cmd) String() string {
+	suffix := ""
+	if c.Level != "" {
+		suffix = ", " + c.Level
+	}
 	switch c.Op {
 	case Transfer:
-		return fmt.Sprintf("(%d, %d, %d)", c.Sender, c.Receiver, c.Amount)
+		return fmt.Sprintf("(%d, %d, %d%s)", c.Sender, c.Receiver, c.Amount, suffix)
 	case Read:
-		return fmt.Sprintf("(%d)", c.Sender)
+		return fmt.Sprintf("(%d%s)", c.Sender, suffix)
 	case Fail:
 		return "F(" + c.Node + ")"
 	case Recover:
@@ -198,9 +216,25 @@ func ParseCmd(s string) (Cmd, error) {
 		}
 		return c, nil
 	}
-	// The alternate read-only spelling: a bare negative item id.
-	if strings.HasPrefix(raw, "-") {
-		v, err := strconv.Atoi(strings.TrimSpace(raw[1:]))
+	body := strings.TrimSpace(strings.Trim(raw, "()"))
+	fields := strings.Split(body, ",")
+	// A trailing non-numeric field names the consistency level.  Taking it off
+	// before the numbers are parsed keeps the error message for a genuinely
+	// malformed number intact.
+	if len(fields) > 1 {
+		last := strings.ToLower(strings.TrimSpace(fields[len(fields)-1]))
+		if last != "" && !isNumber(last) {
+			if !msg.IsLevel(last) {
+				return c, fmt.Errorf("unknown consistency level %q in %q", last, raw)
+			}
+			c.Level = last
+			fields = fields[:len(fields)-1]
+		}
+	}
+	// The alternate read-only spelling: a bare negative item id, optionally
+	// with a level after it.
+	if first := strings.TrimSpace(fields[0]); strings.HasPrefix(first, "-") && len(fields) == 1 {
+		v, err := strconv.Atoi(strings.TrimSpace(first[1:]))
 		if err != nil {
 			return c, fmt.Errorf("bad read command %q", raw)
 		}
@@ -208,8 +242,6 @@ func ParseCmd(s string) (Cmd, error) {
 		c.Sender = v
 		return c, nil
 	}
-	body := strings.TrimSpace(strings.Trim(raw, "()"))
-	fields := strings.Split(body, ",")
 	nums := make([]int64, 0, 3)
 	for _, f := range fields {
 		f = strings.TrimSpace(f)
@@ -238,4 +270,10 @@ func ParseCmd(s string) (Cmd, error) {
 		return c, fmt.Errorf("unrecognised command %q", raw)
 	}
 	return c, nil
+}
+
+// isNumber reports whether s parses as the integer a command field holds.
+func isNumber(s string) bool {
+	_, err := strconv.ParseInt(s, 10, 64)
+	return err == nil
 }

@@ -26,6 +26,10 @@ type Options struct {
 	Window  int  // maximum number of transactions in flight
 	Serial  bool // closed-loop client: one transaction at a time
 	Verbose bool
+
+	// Consistency is the level given to a command whose CSV row names none.
+	// Empty means linearizable, which is what every supplied test file gets.
+	Consistency string
 }
 
 // Driver executes test sets and the interactive commands.
@@ -34,6 +38,7 @@ type Driver struct {
 	out   io.Writer
 	win   int
 	vb    bool
+	lvl   string // default consistency level for rows that name none
 	cfg   msg.Config
 	epoch int64 // incremented by every flush and handed to all endpoints
 	last  *SetResult
@@ -46,6 +51,11 @@ type SetResult struct {
 	Events  []string // one report line per F/R command, in CSV order
 	Wall    time.Duration
 	Stats   client.Stats
+
+	// Final holds, per transaction id, the outcome the leader ended up
+	// recording for an eventual-consistency write the client only saw
+	// "accepted" for.
+	Final map[string]string
 }
 
 // New creates a driver.
@@ -57,7 +67,17 @@ func New(o Options) *Driver {
 	if o.Serial {
 		w = 1
 	}
-	return &Driver{cl: o.Client, out: o.Out, win: w, vb: o.Verbose, cfg: o.Client.Config()}
+	return &Driver{cl: o.Client, out: o.Out, win: w, vb: o.Verbose,
+		lvl: msg.NormLevel(o.Consistency), cfg: o.Client.Config()}
+}
+
+// levelOf reports the consistency level a command runs at: the one the CSV row
+// named, or the driver's default.
+func (d *Driver) levelOf(c testcase.Cmd) string {
+	if c.Level != "" {
+		return c.Level
+	}
+	return d.lvl
 }
 
 func (d *Driver) printf(f string, a ...any) { fmt.Fprintf(d.out, f, a...) }
@@ -134,9 +154,45 @@ func (d *Driver) RunSet(s testcase.Set) (*SetResult, error) {
 	res.Wall = time.Since(start)
 	res.Stats = d.cl.Snapshot(res.Wall)
 	d.settle(4 * time.Second)
+	res.Final = d.finalOutcomes(res.Results)
 	d.last = res
 	d.reportSet(res)
 	return res, nil
+}
+
+// finalOutcomes asks the replicas what became of the writes the client was only
+// told "accepted" for.  It runs after settle, so every transaction of the set
+// has reached a decision by the time the question is asked.  Any replica of the
+// sender's cluster can answer -- the outcome is in the exactly-once reply cache
+// every replica keeps -- so the first definite answer wins.
+func (d *Driver) finalOutcomes(res []client.Result) map[string]string {
+	var ids []string
+	for _, r := range res {
+		if r.Accepted() {
+			ids = append(ids, r.Txn.ID)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	reps := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
+		return &msg.Message{Kind: msg.AdminOutcome, TxnIDs: ids}
+	})
+	out := make(map[string]string, len(ids))
+	for _, id := range ids {
+		out[id] = "unknown"
+	}
+	for _, r := range reps {
+		for i, id := range r.TxnIDs {
+			if i >= len(r.Statuses) || r.Statuses[i] == "pending" {
+				continue
+			}
+			if cur, ok := out[id]; ok && cur == "unknown" {
+				out[id] = r.Statuses[i]
+			}
+		}
+	}
+	return out
 }
 
 // settle waits for the replicas to finish resolving transactions the client
@@ -202,7 +258,8 @@ func (d *Driver) runSegment(cmds []testcase.Cmd) []client.Result {
 		go func(i int, c testcase.Cmd) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			out[i] = d.cl.Submit(c.Sender, c.Receiver, c.Amount, c.Op == testcase.Read)
+			out[i] = d.cl.SubmitAt(c.Sender, c.Receiver, c.Amount,
+				c.Op == testcase.Read, d.levelOf(c))
 		}(i, c)
 	}
 	wg.Wait()
@@ -248,17 +305,55 @@ func (d *Driver) reportSet(r *SetResult) {
 		switch {
 		case c.Op == testcase.Read:
 			if res.Status == msg.StatusReadOK {
-				d.printf("  %-22s -> %d\n", c.String(), res.Balance)
+				d.printf("  %-26s -> %d (%s)\n", c.String(), res.Balance, orDash(res.From))
 			} else {
-				d.printf("  %-22s -> %s\n", c.String(), res.Status)
+				d.printf("  %-26s -> %s\n", c.String(), res.Status)
 			}
 		default:
-			d.printf("  %-22s -> %s (%.0fms, %s%s)\n", c.String(), res.Status,
-				float64(res.Latency.Microseconds())/1000, orDash(res.From), retryText(res.Retries))
+			d.printf("  %-26s -> %s (%.0fms, %s%s)%s\n", c.String(), res.Status,
+				float64(res.Latency.Microseconds())/1000, orDash(res.From),
+				retryText(res.Retries), finalText(r.Final, res))
 		}
 	}
-	d.printf("  set wall time %.3fs, %d/%d committed\n",
-		r.Wall.Seconds(), r.Stats.Commits, r.Stats.Total)
+	d.printf("  set wall time %.3fs, %d/%d committed", r.Wall.Seconds(), r.Stats.Commits, r.Stats.Total)
+	if r.Stats.Accepted > 0 {
+		d.printf(", %d accepted (%s)", r.Stats.Accepted, tallyFinal(r.Final))
+	}
+	d.printf("\n")
+}
+
+// finalText names, next to an "accepted" reply, the outcome the leader ended up
+// recording for it -- the answer a later read would give.
+func finalText(final map[string]string, res client.Result) string {
+	if !res.Accepted() {
+		return ""
+	}
+	st, ok := final[res.Txn.ID]
+	if !ok {
+		return ""
+	}
+	return " -> " + st
+}
+
+// tallyFinal summarises the eventual writes of a set by their final outcome.
+func tallyFinal(final map[string]string) string {
+	if len(final) == 0 {
+		return "no outcome recorded"
+	}
+	counts := map[string]int{}
+	for _, st := range final {
+		counts[st]++
+	}
+	keys := make([]string, 0, len(counts))
+	for k := range counts {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, fmt.Sprintf("%d %s", counts[k], k))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // retryText names the re-submissions a transfer needed to get past a lock.
@@ -496,8 +591,11 @@ func (d *Driver) Performance() {
 	d.printf("  transactions submitted : %d\n", s.Total)
 	d.printf("  replies received       : %d\n", s.Replied)
 	d.printf("  committed              : %d\n", s.Commits)
+	if s.Accepted > 0 {
+		d.printf("  accepted (eventual)    : %d (%s)\n", s.Accepted, tallyFinal(d.last.Final))
+	}
 	d.printf("  wall time              : %.3f s\n", s.Wall.Seconds())
-	d.printf("  throughput             : %.1f committed txn/s\n", s.Throughp)
+	d.printf("  throughput             : %.1f completed txn/s\n", s.Throughp)
 	d.printf("  latency  mean/median   : %.2f ms / %.2f ms\n", ms(s.Mean), ms(s.Median))
 	d.printf("  latency  p99/max       : %.2f ms / %.2f ms\n", ms(s.P99), ms(s.Max))
 }
@@ -648,6 +746,10 @@ type BenchParams struct {
 	Skew     float64
 	Window   int
 	Seed     int64
+
+	// Level is the consistency level every generated transaction runs at.
+	// Empty falls back to the driver's default.
+	Level string
 }
 
 // Benchmark generates a YCSB-style workload, submits it and reports the
@@ -663,14 +765,18 @@ func (d *Driver) Benchmark(p BenchParams) {
 	if p.Seed == 0 {
 		p.Seed = time.Now().UnixNano()
 	}
+	if p.Level == "" {
+		p.Level = d.lvl
+	}
+	p.Level = msg.NormLevel(p.Level)
 	g := bench.New(bench.Params{
 		N: p.N, ReadPct: p.ReadPct, CrossPct: p.CrossPct, Skew: p.Skew,
 		Items: cfg.Items, Clusters: cfg.Clusters, Amount: 1, Seed: p.Seed,
 	})
 	ops := g.All()
 	reads, intra, cross := bench.Describe(ops, cfg)
-	d.printf("Benchmark: n=%d read=%d%% cross=%d%% skew=%.2f window=%d\n",
-		p.N, p.ReadPct, p.CrossPct, p.Skew, p.Window)
+	d.printf("Benchmark: n=%d read=%d%% cross=%d%% skew=%.2f window=%d consistency=%s\n",
+		p.N, p.ReadPct, p.CrossPct, p.Skew, p.Window, p.Level)
 	d.printf("  generated mix: %d read-only, %d intra-shard, %d cross-shard\n", reads, intra, cross)
 
 	live := map[string]bool{}
@@ -695,7 +801,7 @@ func (d *Driver) Benchmark(p BenchParams) {
 		go func(i int, o bench.Op) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			t := d.cl.NextTxn(o.Sender, o.Receiver, o.Amount, o.ReadOnly)
+			t := d.cl.NextTxnAt(o.Sender, o.Receiver, o.Amount, o.ReadOnly, p.Level)
 			res[i] = d.cl.Do(t)
 		}(i, o)
 	}
@@ -703,6 +809,13 @@ func (d *Driver) Benchmark(p BenchParams) {
 	wall := time.Since(start)
 	stats := d.cl.Snapshot(wall)
 	d.last = &SetResult{Wall: wall, Stats: stats, Results: res}
+	// An eventual run is only finished once the writes it answered early have
+	// worked their way through consensus, so wait for the locks to go before
+	// asking what became of them.
+	if stats.Accepted > 0 {
+		d.settle(10 * time.Second)
+	}
+	d.last.Final = d.finalOutcomes(res)
 
 	var aborted, failed, noreply int
 	for _, r := range res {
@@ -717,8 +830,12 @@ func (d *Driver) Benchmark(p BenchParams) {
 	}
 	d.printf("  outcomes: %d committed, %d read, %d aborted, %d insufficient funds, %d no reply\n",
 		stats.Commits, reads, aborted, failed, noreply)
+	if stats.Accepted > 0 {
+		d.printf("  accepted before consensus: %d, final outcome %s\n",
+			stats.Accepted, tallyFinal(d.last.Final))
+	}
 	d.printf("  wall time %.3f s\n", wall.Seconds())
-	d.printf("  throughput %.1f committed txn/s (%.1f replies/s, %.1f per cluster)\n",
+	d.printf("  throughput %.1f completed txn/s (%.1f replies/s, %.1f per cluster)\n",
 		stats.Throughp, float64(stats.Replied)/wall.Seconds(), stats.Throughp/float64(cfg.Clusters))
 	d.printf("  latency mean %.2f ms, median %.2f ms, p99 %.2f ms, max %.2f ms\n",
 		ms(stats.Mean), ms(stats.Median), ms(stats.P99), ms(stats.Max))

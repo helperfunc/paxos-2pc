@@ -72,6 +72,7 @@ type pendingRead struct {
 	txn      msg.Txn
 	waitSeq  int
 	deadline time.Time
+	probed   bool // a heartbeat round has been sent to confirm leadership
 }
 
 // Node is one replica.
@@ -104,6 +105,13 @@ type Node struct {
 	candidate  bool
 	promises   map[string][]msg.Entry
 	electAt    time.Time // zero when no election is scheduled
+
+	// acks records, per peer, when it last confirmed this replica's current
+	// ballot -- through a PROMISE, an ACCEPTED or a HEARTBEAT-ACK.  A peer
+	// only sends any of those while it has promised nothing higher, so a
+	// majority of recent entries is proof that no other replica can have been
+	// elected in the meantime.  It is the lease a linearizable read needs.
+	acks map[string]time.Time
 
 	seqLog map[int]*msg.Entry // Noop / Intra / Prep / standalone abort vote
 	caLog  map[int]*msg.Entry // second-round Cmt / Abrt of a cross-shard txn
@@ -247,6 +255,7 @@ func (n *Node) reset(cfg msg.Config) {
 	n.candidate = false
 	n.promises = nil
 	n.electAt = time.Time{}
+	n.acks = map[string]time.Time{}
 	n.seqLog = map[int]*msg.Entry{}
 	n.caLog = map[int]*msg.Entry{}
 	n.votes = map[msg.Key]map[string]bool{}
@@ -358,6 +367,8 @@ func (n *Node) Handle(m *msg.Message) {
 		n.onSyncRep(m)
 	case msg.Heartbeat:
 		n.onHeartbeat(m)
+	case msg.HeartbeatAck:
+		n.onHeartbeatAck(m)
 	case msg.Request:
 		n.onRequest(m)
 	case msg.TPCPrepare, msg.TPCPrepared, msg.TPCAbortVote, msg.TPCCommit,
@@ -521,6 +532,20 @@ func (n *Node) handleAdmin(m *msg.Message) {
 		rep.OK = n.db.Put(vals) == nil
 	case msg.AdminDelete:
 		rep.OK = n.db.Delete(m.Items) == nil
+	case msg.AdminOutcome:
+		// What became of transactions the client was only told "accepted" for.
+		// The answer is the reply this replica would give a duplicate request:
+		// the entry in the exactly-once cache, or "pending" while the
+		// transaction is still working its way through consensus.
+		rep.TxnIDs = append([]string(nil), m.TxnIDs...)
+		rep.Statuses = make([]string, len(m.TxnIDs))
+		for i, id := range m.TxnIDs {
+			if r, ok := n.done[id]; ok {
+				rep.Statuses[i] = r.status
+			} else {
+				rep.Statuses[i] = "pending"
+			}
+		}
 	case msg.AdminSetMapping:
 		if n.cfg.Overrides == nil {
 			n.cfg.Overrides = map[int]int{}

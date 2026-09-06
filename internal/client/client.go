@@ -36,6 +36,11 @@ type Result struct {
 // Committed reports whether the transaction changed the database.
 func (r Result) Committed() bool { return r.Status == msg.StatusSuccess }
 
+// Accepted reports whether this is an eventual-consistency write the leader
+// acknowledged before running consensus.  Its real outcome is observed later,
+// by a read or by the driver's end-of-set report.
+func (r Result) Accepted() bool { return r.Status == msg.StatusAccepted }
+
 // LockedOut reports whether the transaction was refused only because one of
 // its records was locked by another in-flight transaction: the leader skipped
 // it, or a two-phase commit aborted on the participant's lock.  Such an
@@ -88,11 +93,12 @@ type Client struct {
 	seq   atomic.Int64
 	reqID atomic.Int64
 
-	statMu  sync.Mutex
-	lat     []time.Duration
-	commits int
-	total   int
-	history []msg.Txn // transaction history for the resharding function
+	statMu   sync.Mutex
+	lat      []time.Duration
+	commits  int
+	accepted int
+	total    int
+	history  []msg.Txn // transaction history for the resharding function
 }
 
 // New creates a client for the given layout.
@@ -263,6 +269,7 @@ func (c *Client) ResetStats() {
 	c.statMu.Lock()
 	c.lat = nil
 	c.commits = 0
+	c.accepted = 0
 	c.total = 0
 	c.statMu.Unlock()
 	c.resetLeaders()
@@ -287,13 +294,18 @@ func (c *Client) Handle(m *msg.Message) {
 			c.mu.Unlock()
 			return
 		}
-		if m.Leader != "" {
-			if cl := msg.ClusterOfNode(msg.NodeIndex(m.Leader), c.cfg.PerCluster); cl > 0 {
-				c.leaders[cl] = m.Leader
-			}
-		} else if m.From != "" && m.Status != msg.StatusNotLeader {
-			if cl := msg.ClusterOfNode(msg.NodeIndex(m.From), c.cfg.PerCluster); cl > 0 {
-				c.leaders[cl] = m.From
+		// A sequential or eventual read is answered by whichever replica was
+		// asked, so its sender says nothing about who leads.  Learning a
+		// leader from it would point every later write at a follower.
+		if !m.Txn.Stale() {
+			if m.Leader != "" {
+				if cl := msg.ClusterOfNode(msg.NodeIndex(m.Leader), c.cfg.PerCluster); cl > 0 {
+					c.leaders[cl] = m.Leader
+				}
+			} else if m.From != "" && m.Status != msg.StatusNotLeader {
+				if cl := msg.ClusterOfNode(msg.NodeIndex(m.From), c.cfg.PerCluster); cl > 0 {
+					c.leaders[cl] = m.From
+				}
 			}
 		}
 		p := c.pends[m.Txn.ID]
@@ -325,8 +337,15 @@ func (c *Client) Handle(m *msg.Message) {
 	}
 }
 
-// NextTxn builds a transaction with a fresh client timestamp.
+// NextTxn builds a transaction with a fresh client timestamp, at the default
+// (linearizable) consistency level.
 func (c *Client) NextTxn(sender, receiver int, amount int64, readOnly bool) msg.Txn {
+	return c.NextTxnAt(sender, receiver, amount, readOnly, "")
+}
+
+// NextTxnAt is NextTxn with an explicit consistency level.  An empty level
+// means linearizable.
+func (c *Client) NextTxnAt(sender, receiver int, amount int64, readOnly bool, level string) msg.Txn {
 	ts := c.seq.Add(1)
 	return msg.Txn{
 		ID:       Endpoint + ":" + itoa64(ts),
@@ -336,6 +355,7 @@ func (c *Client) NextTxn(sender, receiver int, amount int64, readOnly bool) msg.
 		ReadOnly: readOnly,
 		Client:   Endpoint,
 		TS:       ts,
+		Level:    msg.NormLevel(level),
 	}
 }
 
@@ -358,12 +378,18 @@ func (c *Client) Do(t msg.Txn) Result {
 // The reported latency covers the whole sequence, from the first send to the
 // final reply.
 func (c *Client) Submit(sender, receiver int, amount int64, readOnly bool) Result {
+	return c.SubmitAt(sender, receiver, amount, readOnly, "")
+}
+
+// SubmitAt is Submit at an explicit consistency level; an empty level means
+// linearizable.
+func (c *Client) SubmitAt(sender, receiver int, amount int64, readOnly bool, level string) Result {
 	start := time.Now()
-	r := c.attempt(c.NextTxn(sender, receiver, amount, readOnly))
+	r := c.attempt(c.NextTxnAt(sender, receiver, amount, readOnly, level))
 	for r.Retries < c.opts.RetryLocked && r.LockedOut() {
 		tries := r.Retries + 1
 		time.Sleep(backoff(tries))
-		r = c.attempt(c.NextTxn(sender, receiver, amount, readOnly))
+		r = c.attempt(c.NextTxnAt(sender, receiver, amount, readOnly, level))
 		r.Retries = tries
 	}
 	r.Sent = start
@@ -394,6 +420,14 @@ func (c *Client) attempt(t msg.Txn) Result {
 	cl := c.cfg.ClusterOf(t.Sender)
 	first := msg.NodeID((cl-1)*c.cfg.PerCluster + 1)
 	target := c.leaders[cl]
+	if t.Stale() {
+		// A sequential or eventual read goes to any replica of the cluster,
+		// picked round robin so the load spreads and so that consecutive reads
+		// of a set genuinely visit different replicas.
+		c.rr[cl]++
+		nodes := c.candidates(cl)
+		target = nodes[c.rr[cl]%len(nodes)]
+	}
 	epoch := c.epoch
 	c.mu.Unlock()
 	defer func() {
@@ -438,7 +472,11 @@ func (c *Client) attempt(t msg.Txn) Result {
 			c.rr[cl]++
 			nodes := c.candidates(cl)
 			target = nodes[c.rr[cl]%len(nodes)]
-			c.leaders[cl] = target
+			if !t.Stale() {
+				// A stale read is meant to visit an arbitrary replica, so the
+				// one it moves on to must not be recorded as the leader.
+				c.leaders[cl] = target
+			}
 			c.mu.Unlock()
 		}
 	}
@@ -455,6 +493,9 @@ func (c *Client) record(r Result) {
 	}
 	if r.Committed() {
 		c.commits++
+	}
+	if r.Accepted() {
+		c.accepted++
 	}
 	if !r.Txn.ReadOnly {
 		c.history = append(c.history, r.Txn)
@@ -483,9 +524,14 @@ func (c *Client) ClearHistory() {
 
 // Stats summarises the measurements taken since the last ResetStats.
 type Stats struct {
-	Total    int
-	Replied  int
-	Commits  int
+	Total   int
+	Replied int
+	Commits int
+	// Accepted counts eventual-consistency writes the leader acknowledged
+	// before running consensus.  Throughp counts them alongside Commits,
+	// because "accepted" is what the client waited for; under the other two
+	// levels it is zero and the figure is unchanged.
+	Accepted int
 	Mean     time.Duration
 	Median   time.Duration
 	P99      time.Duration
@@ -499,7 +545,8 @@ type Stats struct {
 func (c *Client) Snapshot(wall time.Duration) Stats {
 	c.statMu.Lock()
 	lat := append([]time.Duration(nil), c.lat...)
-	s := Stats{Total: c.total, Replied: len(c.lat), Commits: c.commits, Wall: wall}
+	s := Stats{Total: c.total, Replied: len(c.lat), Commits: c.commits,
+		Accepted: c.accepted, Wall: wall}
 	c.statMu.Unlock()
 	if len(lat) == 0 {
 		return s
@@ -514,7 +561,7 @@ func (c *Client) Snapshot(wall time.Duration) Stats {
 	s.P99 = lat[(len(lat)*99)/100]
 	s.Max = lat[len(lat)-1]
 	if wall > 0 {
-		s.Throughp = float64(s.Commits) / wall.Seconds()
+		s.Throughp = float64(s.Commits+s.Accepted) / wall.Seconds()
 	}
 	return s
 }

@@ -54,7 +54,7 @@ func usage() {
   shardbank node --id nI --listen HOST:PORT --peers n1=addr,... --client addr [options]
   shardbank run  --tests FILE [--clusters K] [--per-cluster M] [--auto] [--sets 1,2]
                  [--window N] [--serial] [--retry-locked N] [--decision-retry D]
-                 [--verbose]
+                 [--default-consistency LEVEL] [--verbose]
 `)
 }
 
@@ -129,8 +129,13 @@ func runDriver(args []string) error {
 	dataDir := fs.String("data", "data", "directory for the bbolt databases")
 	decision := fs.Duration("decision-retry", node.DefaultTimers().Decision,
 		"how often an in-doubt participant asks the coordinator cluster for the decision")
+	consistency := fs.String("default-consistency", msg.Linearizable,
+		"consistency level for rows that name none: linearizable, sequential or eventual")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if !msg.IsLevel(*consistency) {
+		return fmt.Errorf("run: unknown consistency level %q", *consistency)
 	}
 	sets, err := testcase.Load(*tests)
 	if err != nil {
@@ -199,7 +204,8 @@ func runDriver(args []string) error {
 		_ = tr.Close()
 	}()
 
-	d := driver.New(driver.Options{Client: cl, Out: os.Stdout, Window: *window, Serial: *serial, Verbose: *verbose})
+	d := driver.New(driver.Options{Client: cl, Out: os.Stdout, Window: *window,
+		Serial: *serial, Verbose: *verbose, Consistency: *consistency})
 	if err := d.WaitReady(15 * time.Second); err != nil {
 		return err
 	}

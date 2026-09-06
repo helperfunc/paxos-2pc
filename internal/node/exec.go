@@ -61,6 +61,14 @@ func (n *Node) onRequest(m *msg.Message) {
 		n.reply(t, r.status, r.reason, r.balance) // exactly-once: replay the cached reply
 		return
 	}
+	// A sequential or eventual read is answered by whichever replica the client
+	// happened to pick, out of that replica's own executed state.  It never
+	// goes to the leader, never waits for the log to drain and never waits for
+	// a lock, which is precisely what makes it cheap -- and possibly stale.
+	if t.Stale() {
+		n.replicaRead(t)
+		return
+	}
 	if !n.isLeader {
 		if n.leader != "" && n.leader != n.id && time.Since(n.lastLeader) <= n.tm.Election {
 			c := *m
@@ -110,9 +118,42 @@ func (n *Node) startIntra(t msg.Txn) {
 	n.nextSeq++
 	n.live[t.ID] = true
 	n.propose(msg.Entry{Seq: seq, Phase: msg.Intra, Txn: t})
+	n.replyAccepted(t)
+}
+
+// replyAccepted answers an eventual-consistency write the moment its entry has
+// been appended and its ACCEPT broadcast.  Consensus and execution carry on
+// behind the reply; the real outcome lands in the reply cache, where a later
+// read -- or the driver's end-of-set report -- picks it up.  Nothing is written
+// to that cache here, so the final status still overwrites this one.
+func (n *Node) replyAccepted(t msg.Txn) {
+	if msg.NormLevel(t.Level) != msg.Eventual {
+		return
+	}
+	n.vlog("accepted %s without waiting for consensus", t.ID)
+	n.reply(t, msg.StatusAccepted, "", 0)
 }
 
 // --------------------------------------------------------------- read-only --
+
+// replicaRead answers a sequential or eventual read from this replica's own
+// state.  Whatever it has executed is a prefix of the cluster's single total
+// order, so the answer can be behind the leader's but never disagrees with it
+// about the order things happened in.
+//
+// A locked record is read as it stands.  The lock means a prepare entry has
+// committed and executed here and its decision has not, so the value on show is
+// the prepared one -- already part of the agreed prefix, not a half-written
+// state.
+func (n *Node) replicaRead(t msg.Txn) {
+	v, ok := n.db.Get(t.Sender)
+	st := msg.StatusReadOK
+	if !ok {
+		st = msg.StatusNotLeader // this replica does not hold the item
+	}
+	n.done[t.ID] = result{status: st, balance: v}
+	n.reply(t, st, "", v)
+}
 
 func (n *Node) startRead(t msg.Txn) {
 	n.reads = append(n.reads, &pendingRead{
@@ -123,18 +164,51 @@ func (n *Node) startRead(t msg.Txn) {
 	n.tickReads(time.Now())
 }
 
-// tickReads answers read-only requests once the log has drained past every
-// transaction accepted before the read arrived and the record is unlocked, so
-// a read never observes a half-finished transfer.
+// tickReads answers linearizable read-only requests.  Three things have to be
+// true first:
+//
+//   - the log has drained past every transaction accepted before the read
+//     arrived, so the read cannot miss a transfer the client was already told
+//     about;
+//   - the record is unlocked, so the read does not observe a half-finished
+//     two-phase commit;
+//   - and we are still the leader.
+//
+// The last one is not free.  A leader that has been partitioned away still
+// believes it leads, and answering out of its own database would let a client
+// read a value a newer leader has already changed.  So the read is served only
+// while the lease holds: a majority of the cluster has recognised this ballot
+// within the last *heartbeat* period, through a PROMISE, an ACCEPTED or a
+// HEARTBEAT-ACK.  One heartbeat is a safe window because an election only
+// starts after a full election timeout of silence from the leader (300 ms
+// against 60 ms), so no rival can have been elected inside it.  If the window
+// has lapsed the read sends one heartbeat round of its own and waits for the
+// answers -- the "quick round trip", well under a millisecond on loopback.
+//
+// A leader that still cannot confirm itself by the deadline answers nothing.
+// Guessing would break the very promise the level makes, and staying silent is
+// what a partitioned leader looks like from outside anyway: the client's
+// timeout moves it on to another replica, and the reply is not cached, so the
+// leader can serve the same read the moment it recovers its majority.
 func (n *Node) tickReads(now time.Time) {
 	if len(n.reads) == 0 {
 		return
 	}
+	lease := n.leaseOK(now)
 	keep := n.reads[:0]
+	probe := false
 	for _, r := range n.reads {
-		ready := n.lastExec >= r.waitSeq && !n.locked(r.txn.Sender)
-		if !ready && now.Before(r.deadline) {
+		drained := n.lastExec >= r.waitSeq && !n.locked(r.txn.Sender)
+		if !lease && !r.probed {
+			r.probed = true
+			probe = true
+		}
+		if (!drained || !lease) && now.Before(r.deadline) {
 			keep = append(keep, r)
+			continue
+		}
+		if !lease {
+			n.vlog("read of %d dropped: cannot confirm leadership", r.txn.Sender)
 			continue
 		}
 		v, ok := n.db.Get(r.txn.Sender)
@@ -146,6 +220,9 @@ func (n *Node) tickReads(now time.Time) {
 		n.reply(r.txn, st, "", v)
 	}
 	n.reads = keep
+	if probe {
+		n.probeLease(now)
+	}
 }
 
 // ----------------------------------------------------------- execution ----

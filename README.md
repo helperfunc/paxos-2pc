@@ -60,6 +60,7 @@ the driver exits (also on Ctrl+C).
 | `--serial` | off | closed-loop client (one transaction at a time) |
 | `--retry-locked N` | 8 | re-submissions of a transfer that was skipped or aborted because a record was locked; `0` disables |
 | `--decision-retry D` | `500ms` | how often an in-doubt participant asks the coordinator cluster for the outcome (section 5) |
+| `--default-consistency L` | `linearizable` | level for rows that name none: `linearizable`, `sequential` or `eventual` (section 7) |
 | `--verbose` | off | protocol logging on the replicas |
 | `--data DIR` | `data` | where the bbolt files live |
 
@@ -72,6 +73,7 @@ shardbank.exe run --tests tests\testcases_new.csv --auto --sets 1,2,3,4,5,6,7,8,
 shardbank.exe run --tests tests\testcases_new.csv --auto --sets 15 --clusters 5 --per-cluster 5
 shardbank.exe run --tests tests\testcases.csv     --auto --serial --sets 4,9
 shardbank.exe run --tests tests\testcases.csv     --auto --sets 9 --retry-locked 0
+shardbank.exe run --tests tests\testcases.csv     --auto --sets 2 --default-consistency sequential
 ```
 
 A replica can also be started by hand:
@@ -89,7 +91,7 @@ Sockets are bound to `127.0.0.1` only. Node `nI` listens on port `9200 + I`
 
 By default the client is **not** closed-loop: it keeps up to `--window`
 transactions of a segment in flight, which is what makes the throughput numbers
-in section 8 possible. The specification requires the leader to *skip* a
+in section 9 possible. The specification requires the leader to *skip* a
 transfer whose sender or receiver is already locked, so with a burst of
 conflicting transactions in flight some of them are legitimately skipped.
 
@@ -104,6 +106,7 @@ status, and the client retries exactly the two outcomes a lock caused:
 | 2PC aborted because the participant's receiver was locked | `locked` | yes |
 | 2PC aborted on the coordinator's 2 s timeout, or by a new leader resolving an in-doubt entry | — | no |
 | `failed`: the sender did not have the money | — | no |
+| `accepted`: an eventual-consistency write (section 7) | — | no |
 | no reply at all (the cluster lost its quorum) | — | no |
 
 Each re-submission is a **new** request with a fresh client timestamp, so the
@@ -232,7 +235,8 @@ The fields that matter per message kind:
 | `COMMIT` | `Ballot`, `Seq`, `Phase`, `Second`, `Entries[0]`, `CommitUpto` |
 | `SYNC` / `SYNC-REPLY` | `Seq` / `Entries`, `CommitUpto` |
 | `HEARTBEAT` | `Ballot`, `CommitUpto` |
-| `REQUEST` | `Txn` (id, sender, receiver, amount, read-only flag, client, timestamp) |
+| `HEARTBEAT-ACK` | `Ballot` (the leader's lease, section 7) |
+| `REQUEST` | `Txn` (id, sender, receiver, amount, read-only flag, client, timestamp, consistency level) |
 | `REPLY` | `Txn`, `Status`, `Balance`, `Leader`, `Ballot` |
 | `2PC-PREPARE` / `PREPARED` / `ABORT-VOTE` / `COMMIT` / `ABORT` / `ACK` | `Txn`, `Seq` |
 | `2PC-DECISION-REQUEST` / `2PC-DECISION` | `Txn`, `Seq` / `Txn`, `Outcome` (`"C"` or `"A"`) |
@@ -324,7 +328,7 @@ stream. A heartbeat never makes an entry committed by itself: only the leader's
 `COMMIT`, or a `SYNC-REPLY` — which carries only entries the leader has
 committed — decides one. Nothing is sent when nothing is missing: a `--verbose`
 benchmark of 3 000 cross-shard transactions logs no `SYNC` at all, and the
-throughput numbers in section 8 are unchanged. The four tests in
+throughput numbers in section 9 are unchanged. The four tests in
 `internal/driver/catchup_test.go` hold a `COMMIT` back from one replica — an
 intra-shard entry, a participant's `P` entry, a participant's decision entry,
 and one across an `F`/`R` pair whose recovery `SYNC` is lost as well — and
@@ -533,7 +537,190 @@ timeout still aborts, leaving no lock behind.
 
 ---
 
-## 7. The required functions
+## 7. Multiple consistency levels (bonus 1)
+
+Every transaction carries the consistency level it wants. A row that names none
+runs at the driver's `--default-consistency`, which is `linearizable`, so the
+three supplied test files — none of which names a level anywhere — behave
+exactly as they did before this existed.
+
+### Syntax
+
+The specification's spelling: the level is the last field of the command.
+
+```
+(1001, 3001, 1, linearizable)     transfer, the default behaviour
+(1001, 3001, 1, sequential)
+(1001, 3001, 1, eventual)
+(1002, linearizable)              read
+(1002, sequential)
+(1002, eventual)
+-1002, sequential                 the alternate read spelling takes one too
+(1001, 3001, 1)                   no level: --default-consistency applies
+```
+
+The level is case-insensitive, and an unknown one is a parse error rather than a
+silent fall-back to the default. Two more places name a level:
+
+```
+shardbank.exe run --tests tests\testcases.csv --auto --default-consistency sequential
+bench --n 9000 --read 30 --cross 20 --window 64 --consistency eventual
+```
+
+### What each level promises
+
+| level | reads | writes |
+|---|---|---|
+| `linearizable` | the cluster leader, from committed state, after confirming it still leads | reply after the entry has committed **and executed** |
+| `sequential` | any replica of the cluster, from its own executed state | as linearizable |
+| `eventual` | as sequential | reply `accepted` as soon as the leader has appended the entry and broadcast `ACCEPT` |
+
+**`linearizable`** is the behaviour of every earlier section, plus one thing
+that was missing: the leader now proves it is still the leader before it
+answers a read. A leader that has been partitioned away still believes it
+leads, and reading out of its own database would hand the client a value a
+newer leader has already changed.
+
+The proof is a lease. Every message a follower only sends while it has promised
+nothing higher — a `PROMISE`, an `ACCEPTED` for the current ballot, or the new
+`HEARTBEAT-ACK` — is recorded against that follower. The read is served when a
+**majority of the cluster, counting the leader itself, has been recorded within
+the last heartbeat period** (60 ms). One heartbeat is a safe window because an
+election only begins after a full election timeout of silence from the leader
+(300 ms), so no rival can have been elected inside it; the two majorities also
+intersect, so a follower that recognised our ballot cannot simultaneously have
+promised a higher one. Under load the pipeline's own `ACCEPTED`s keep the
+records fresh and the check costs nothing.
+
+If the window has lapsed — an idle cluster, or a leader that has genuinely lost
+contact — the read sends **one heartbeat round of its own** and waits for the
+answers. That is the "quick round trip", and on loopback it is well under a
+millisecond. A leader that still cannot confirm itself before the 800 ms read
+deadline answers **nothing**: guessing would break the promise the level makes,
+and silence is what a partitioned leader looks like from outside anyway. The
+client's timeout moves it to another replica, and the refusal is not cached, so
+the same read is served the moment the leader recovers its majority.
+
+**`sequential`** hands the read to whichever replica the client picked — round
+robin over the cluster, so consecutive reads of a set genuinely visit different
+replicas — and that replica answers out of its own executed state without
+waiting for anything. What it has executed is always a *prefix* of the one total
+order its cluster agreed on, so the answer may be behind the leader's but never
+disagrees with it about the order things happened in. A locked record is read as
+it stands: the lock means a prepare entry has committed and executed here while
+its decision has not, so the value on show is the prepared one, already part of
+the agreed prefix and not a half-written state. Writes are unchanged — only
+reads are relaxed.
+
+**`eventual`** relaxes writes too. The leader takes the locks, assigns the
+sequence number and broadcasts `ACCEPT` exactly as before, and then answers the
+client `accepted` without waiting for the quorum. Consensus and execution run
+behind the reply. The real outcome lands in the same exactly-once reply cache
+every replica keeps, where two things pick it up: a later read of the record,
+and the driver, which asks every replica at the end of the set what became of
+the transactions the client was only told `accepted` for. The set report shows
+both:
+
+```
+  (1001, 1002, 1, eventual)  -> accepted (10ms, n1) -> success
+  set wall time 2.318s, 0/7 committed, 5 accepted (3 success, 2 unknown)
+```
+
+`unknown` is the honest answer when no replica ever recorded an outcome, which
+happens when the cluster lost its majority before the entry could commit.
+
+Because "accepted" is what the client actually waited for, `Performance` and the
+benchmark count accepted writes alongside committed ones in the throughput
+figure; at the other two levels the accepted count is zero and the figure is
+unchanged.
+
+### Cross-shard transfers
+
+A cross-shard transfer takes a level like any other. Under `eventual` the
+coordinator answers once its own prepare entry has been accepted and the
+`2PC-PREPARE` is on its way, so the client is released before either cluster
+has voted; the two-phase commit then runs to completion behind the reply, and
+its outcome is observed the same way. Under the other two levels the reply waits
+for the 2PC outcome, as in section 5.
+
+### The three levels on one test set
+
+Set 2 of `testcases.csv` shows all three at once. Its two clusters each lose
+their majority mid-set (`F(n2)` leaves c1 with n1 alone, `F(n5)` leaves c2 with
+n4), and its last two rows are reads of records those crippled leaders hold.
+
+```
+--default-consistency linearizable
+  (1005, 1006, 1)            -> noreply (4002ms, -)
+  (3004)                     -> noreply
+  (1005)                     -> noreply
+  set wall time 16.312s, 3/7 committed
+
+--default-consistency sequential
+  (3004)                     -> 10 (n4)
+  (1005)                     -> 10 (n1)
+  set wall time 10.324s, 3/7 committed
+
+--default-consistency eventual
+  (1001, 4001, 1)            -> accepted (10ms, n1) -> success
+  (1005, 1006, 1)            -> accepted (1ms, n1) -> unknown
+  (3004)                     -> 10 (n4)
+  set wall time 2.318s, 0/7 committed, 5 accepted (3 success, 2 unknown)
+```
+
+Under `linearizable` n1 and n4 cannot reach a majority, so they refuse the
+reads — correctly, because with no quorum they cannot know whether someone else
+has moved the record on. Under `sequential` and `eventual` the same replicas
+answer 10 straight away, which is a true prefix of their cluster's order and is
+exactly the trade the level names. Under `eventual` the whole set finishes in
+2.3 s instead of 16.3 s, because the two transfers whose cluster lost its
+quorum are acknowledged instead of being waited on — and the end-of-set report
+is where their `unknown` fate shows up.
+
+### Measured
+
+Nine replica processes plus the client on loopback, 9000 transactions per run,
+window 64. This machine is shared with other work, so each figure is the
+**median of interleaved repetitions** — five per level for the mixed workload,
+three for the read-heavy one — rather than a single run.
+
+Mixed workload, 30 % read-only and 20 % of the transfers cross-shard:
+
+| level | throughput (txn/s) | median latency | spread over the five runs |
+|---|---|---|---|
+| `linearizable` | 6 021 | 6.42 ms | 2 937 – 12 520 |
+| `sequential` | 5 923 | 6.13 ms | 4 654 – 11 184 |
+| `eventual` | 6 855 | 4.06 ms | 6 644 – 8 285 |
+
+Read-heavy workload, 70 % read-only and 20 % of the transfers cross-shard
+(throughput here is reported as replies per second, since a read commits
+nothing):
+
+| level | replies/s | median latency |
+|---|---|---|
+| `linearizable` | 12 219 | 4.12 ms |
+| `sequential` | 12 981 | 3.06 ms |
+| `eventual` | 16 529 | 2.54 ms |
+
+Three things are worth reading out of these numbers.
+
+* **Relaxing reads pays off in proportion to how many reads there are.** At 30 %
+  reads `sequential` and `linearizable` are indistinguishable; at 70 % reads
+  `sequential` is about 6 % ahead on throughput and a full millisecond ahead on
+  median latency, because the reads stop queueing behind one leader.
+* **Relaxing writes pays off everywhere**, and it is the bigger effect:
+  `eventual` takes roughly a third off the median latency in both mixes,
+  because the reply no longer waits for a round trip to a quorum plus the
+  execution of every entry ahead of it.
+* **The relaxed levels are far steadier.** `linearizable` swings between 2 937
+  and 12 520 txn/s on a busy machine while `eventual` stays inside 6 644 – 8 285.
+  Waiting for consensus means inheriting every scheduling delay in the cluster;
+  answering on the local append does not.
+
+The bonus target of 1 000 read-write transactions per second per cluster is met
+at every level.
+
+## 8. The required functions
 
 * **PrintBalance(id)** — asks every replica of the item's cluster in parallel
   and prints `n4: 8, n5: 8, n6: 10`.
@@ -549,12 +736,14 @@ timeout still aborts, leaving no lock behind.
   moment a transaction is first sent to the moment its final reply arrives
   (a transfer re-submitted after a lock conflict counts once, and its latency
   covers the whole sequence): number submitted, replies received, committed,
-  wall time, committed transactions per second, and mean / median / p99 / max
-  latency.
+  wall time, completed transactions per second, and mean / median / p99 / max
+  latency. An `eventual` set adds a line naming how many writes were answered
+  `accepted` and what became of each of them (section 7).
 * **PrintReshard** — runs the resharding function over the recorded transaction
   history, prints the moved records as `(2007, c1, c2)` triplets, then performs
   the movement.
-* **Benchmark** — `bench --n N --read P --cross P --skew S --window W --seed X`.
+* **Benchmark** — `bench --n N --read P --cross P --skew S --window W --seed X
+  --consistency LEVEL`.
 * **verify** / **status** — extra debugging commands: the global balance
   invariant and a per-replica leader/ballot/lock summary.
 
@@ -571,10 +760,16 @@ A YCSB-style generator with the three required knobs:
   that the intra/cross ratio stays exactly as configured while hot spots still
   form.
 
-The benchmark flushes the system, warms the leaders up (one cheap read per
-cluster, so the elections are not counted), then submits the workload with
-`--window` transactions in flight and reports the outcome mix, throughput and
-latency.
+and a fourth knob for this project's first bonus:
+
+* `--consistency LEVEL` — the level every generated transaction runs at
+  (section 7). It defaults to `--default-consistency`.
+
+The benchmark flushes the system, warms the leaders up (one cheap linearizable
+read per cluster, so the elections are not counted), then submits the workload
+with `--window` transactions in flight and reports the outcome mix, throughput
+and latency. An `eventual` run waits for the locks to clear before it asks the
+replicas what became of the writes it acknowledged early, and reports that too.
 
 ### Resharding
 
@@ -614,7 +809,7 @@ c1 as a plain intra-shard transaction. The integration test
 
 ---
 
-## 8. Timers and measured performance
+## 9. Timers and measured performance
 
 | timer | value |
 |---|---|
@@ -626,15 +821,19 @@ c1 as a plain intra-shard transaction. The integration test
 | 2PC coordinator waiting for `PREPARED` | 2 s |
 | 2PC decision resend until `ACK` | 500 ms |
 | read-only request waiting for the log to drain | 800 ms |
+| leadership lease a linearizable read needs (= one heartbeat) | 60 ms |
 | termination protocol: in-doubt participant re-asking (`--decision-retry`) | 500 ms |
 | client per-attempt timeout / attempts | 1 s / 4 |
 | admin request timeout | 3 s |
 | client lock-conflict backoff (jittered), re-submissions | 10 ms doubling to 200 ms, 8 |
 
 Measured on this machine (Windows 11, 9 replica processes plus the client on
-loopback, `--items 9000`, `bbolt` with `NoSync`), 9000 transactions per run:
+loopback, `--items 9000`, `bbolt` with `NoSync`), 9000 transactions per run, at
+the default `linearizable` level. Section 7 compares the three levels; these
+figures were taken on an otherwise idle machine and a busy one halves them, so
+treat them as the shape of the curve rather than a constant:
 
-| workload | window | throughput (committed txn/s) | per cluster | mean latency |
+| workload | window | throughput (completed txn/s) | per cluster | mean latency |
 |---|---|---|---|---|
 | 100 % intra-shard | 64 | 20 444 | 6 815 | 3.04 ms |
 | 100 % intra-shard | 128 | 20 590 | 6 863 | 5.93 ms |
@@ -663,7 +862,7 @@ deployment would either turn `NoSync` off or group-commit with an explicit
 
 ---
 
-## 9. Results of the supplied test files
+## 10. Results of the supplied test files
 
 `shardbank.exe run --tests tests\testcases.csv --auto` — every set preserves the
 global balance invariant (90 000 units) and every up-to-date replica of a
@@ -672,7 +871,7 @@ cluster agrees on every modified item.
 | set | outcome |
 |---|---|
 | 1 | 1001=9 1002=11 on n1–n3, 3001=9 3002=11 on n4–n6, 6001=9 6002=11 on n7–n9; both reads return 11 |
-| 2 | after `F(n2)` c1 has one live replica and after `F(n5)` c2 has one, so `(1005,1006,1)` and `(3003,3004,1)` get no reply; reads return 10 |
+| 2 | after `F(n2)` c1 has one live replica and after `F(n5)` c2 has one, so `(1005,1006,1)` and `(3003,3004,1)` get no reply. The two reads get no reply either: a leader with no majority cannot confirm that it still leads, and a linearizable read is not served on a guess (section 7). `--default-consistency sequential` answers them from the same crippled replicas, 10 and 10 |
 | 3 | `F(n9)`, `R(n9)` (n9 catches up and matches n8), `F(n7)` → c3 elects n8 under ballot (2,8) with a 5-entry new view; 7/7 transfers commit |
 | 4 | serial: success, success, success, failed (3001 has 9 < 10). Concurrent: `(3001,3003,10)` wins the race for 3001, so `(3001,3002,1)` is skipped, re-submitted, and then fails on the emptied balance: 3001=0 3002=10 3003=20 3004=0 3005=11 3006=19 |
 | 5 | three cross-shard transfers with two of three replicas live per cluster: 1001=9 3001=11, 3002=9 6001=11, 6002=9 1002=11; n3/n6/n9 stay at 10 |
@@ -696,7 +895,7 @@ spelling of a read-only request is accepted throughout):
 
 | set | outcome |
 |---|---|
-| 1-4, 6, 10 | identical to `testcases.csv` |
+| 1-4, 6, 10 | identical to `testcases.csv`, set 2's reads included |
 | 5 | six cross-shard transfers with two of three replicas live per cluster: 6/6 commit |
 | 7 | `F(n4)`, `F(n7)` and `F(n1)` leave c2 and c3 with one replica each; the transfers into them abort by coordinator timeout and the last two get no reply. 3/6 commit: the first two both go into 3001, and the one that is skipped on the lock commits when it is re-submitted |
 | 8 | `R(n2)` then `F(n1)`, `F(n4)`, `F(n7)`: c1 keeps working through the recovered n2 and every transfer that still has a quorum commits, 7/8 |
@@ -715,7 +914,7 @@ request as required.
 
 ---
 
-## 10. Design decisions and deviations
+## 11. Design decisions and deviations
 
 * **Transport.** Messages are streamed as gob over one persistent TCP
   connection per directed pair rather than over `net/rpc`. The protocol is pure
@@ -733,12 +932,18 @@ request as required.
   section 1). Concurrency, not the retry, is what reorders a burst; the retry
   only keeps a legitimate transfer from being dropped because it lost a race.
   `--retry-locked 0` gives the plain behaviour the specification describes.
-* **Read-only requests wait for the log to drain.** A read is answered once the
-  leader has executed every entry it had accepted when the read arrived and the
-  record is unlocked (or after 800 ms). Without this a read issued concurrently
-  with a transfer could return a value the client has not been told about yet.
-  The driver additionally treats a read-only row in a set as a barrier: the
-  transfers submitted before it are allowed to finish first.
+* **Read-only requests wait for the log to drain, and for the leader to prove
+  itself.** A linearizable read is answered once the leader has executed every
+  entry it had accepted when the read arrived, the record is unlocked, and a
+  majority has recognised its ballot within the last heartbeat period (section
+  7). Without the first two a read issued concurrently with a transfer could
+  return a value the client has not been told about yet; without the third a
+  partitioned leader could serve a value a newer leader has already changed. A
+  leader that cannot confirm itself within 800 ms answers nothing rather than
+  guessing, which is what makes set 2 of `testcases.csv` end with two unanswered
+  reads. The driver additionally treats a read-only row in a set as a barrier:
+  the transfers submitted before it are allowed to finish first. `sequential`
+  and `eventual` reads skip all three conditions by design.
 * **Execution-time balance check on the coordinator.** The leader checks
   `balance(s) >= amt` when it admits a cross-shard transaction, but its database
   may still be behind its own pipeline. Every replica therefore re-checks at
@@ -757,7 +962,7 @@ request as required.
   With the default 3 clusters the mandatory mapping (1–3000, 3001–6000,
   6001–9000) is reproduced exactly.
 
-## 11. Known limitations
+## 12. Known limitations
 
 * **A cluster that never regains its majority keeps its locks.** If a leader
   locks a record, proposes, and never reaches a quorum, or if a participant is
@@ -785,7 +990,7 @@ request as required.
 * **The resharding movement is offline.** It assumes no transaction is in
   flight, exactly as the assignment permits.
 
-## 12. Acknowledgments
+## 13. Acknowledgments
 
 This project was implemented with the assistance of an AI coding tool
 (Anthropic's Claude), used for writing and debugging the Go implementation, the
