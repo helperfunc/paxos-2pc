@@ -79,6 +79,7 @@ add_executable(shardbank_tests
   test/test_reshard.cpp
   test/test_node.cpp
   test/test_system.cpp
+  test/test_report.cpp
   test/test_recovery.cpp
   test/test_catchup.cpp
   test/test_indoubt.cpp

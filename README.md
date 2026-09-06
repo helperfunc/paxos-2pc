@@ -48,16 +48,39 @@ n1: 11, n2: 11, n3: 11
 [next: set 2, 9 commands] > printdb
 [next: set 2, 9 commands] > printview
 [next: set 2, 9 commands] > performance
+[next: set 2, 9 commands] > printall
 [next: set 2, 9 commands] > printreshard
 [next: set 2, 9 commands] > bench --n 9000 --read 20 --cross 30 --skew 0.8
 [next: set 2, 9 commands] > skip
 [next: set 3, 12 commands] > quit
 ```
 
-`help` lists every command. The replicas are child processes inside a Windows
-job object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so they die when the
-driver exits for any reason, including Ctrl+C and a crash. Children are only
-ever terminated by handle, never by image name.
+`help` lists every command:
+
+| command | what it does |
+|---|---|
+| `next` / `skip` | run, or skip, the next test set |
+| `printbalance <id>` | balance of one item on every replica of its cluster |
+| `printdb` | balances of every item the set modified, on every node |
+| `printview` | the `NEW-VIEW` messages the set exchanged |
+| `performance` | throughput and latency of the last run |
+| `printall` | the whole report of the last set, exactly what `--auto` prints for it |
+| `printreshard [n]` | reshard using the last *n* transactions, then move the records |
+| `bench [options]` | run the benchmark on a freshly flushed system |
+| `status` / `verify` | per-node leader/ballot/lock summary; the balance invariant |
+| `help` / `quit` | this table; stop and shut the nodes down |
+
+`printall` is `--auto`'s own report, replayed for the set that ran last: the
+same sections in the same order, from the same function, so the prompt and
+`--auto` can never say different things. The transactions and the Performance
+block are the ones the set recorded; PrintDB, PrintView and the invariant check
+ask the deployment, exactly as they do during a run of `--auto`. Before any set
+has finished it prints `no set has completed yet`.
+
+The replicas are child processes inside a Windows job object with
+`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so they die when the driver exits for any
+reason, including Ctrl+C and a crash. Children are only ever terminated by
+handle, never by image name.
 
 ### Useful flags
 
@@ -172,7 +195,7 @@ registers four suites of the doctest binary `build\shardbank_tests.exe`:
 | suite | what it covers |
 |---|---|
 | `unit` | the codec round trips, the CSV parser, the shard mapping for K=3 and K=5, the SQLite store, both transports, the zipfian generator, the partitioner, and the replica's state machine driven directly (locks, WAL undo, every 2PC path, new-view gap filling, the reply cache, flush, a disconnected node) |
-| `system` | whole test sets: every set of all three CSVs runs in one process on the in-memory transport, through the same driver, client and node code the binary uses, asserting the balance tables of the Go tests and the invariants; plus the recovery and catch-up cases, which use the in-memory network's message filter to hold a `COMMIT` (or a recovery `SYNC`) back and then require the replica to catch up on nothing but heartbeats; the three in-doubt cases of section 5; and the six consistency cases of section 8 |
+| `system` | whole test sets: every set of all three CSVs runs in one process on the in-memory transport, through the same driver, client and node code the binary uses, asserting the balance tables of the Go tests and the invariants; plus the recovery and catch-up cases, which use the in-memory network's message filter to hold a `COMMIT` (or a recovery `SYNC`) back and then require the replica to catch up on nothing but heartbeats; the three in-doubt cases of section 5; the six consistency cases of section 8; and the prompt's `printall`, which has to give back the very report `--auto` printed for the set |
 | `process` | nine replica processes of the real binary over loopback TCP; it skips cleanly when the ports are busy |
 | `baseline` | the regression that holds the bonus features honest: every supplied test file is replayed end to end and compared, line for line, with the report the binary printed *before* the bonus work |
 

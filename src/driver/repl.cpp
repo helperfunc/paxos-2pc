@@ -17,6 +17,7 @@ constexpr const char* kHelp =
     "  printdb                    balances of every item modified in this set, all nodes\n"
     "  printview                  all NEW-VIEW messages exchanged in this set\n"
     "  performance                throughput and latency of the last run\n"
+    "  printall                   the whole report of the last set, as --auto prints it\n"
     "  printreshard [n]           reshard using the last n transactions (default: all)\n"
     "  bench [--n N] [--read P] [--cross P] [--skew S] [--window W] [--seed X]\n"
     "        [--consistency linearizable|sequential|eventual]\n"
@@ -122,29 +123,23 @@ std::expected<BenchParams, std::string> parse_bench(const std::vector<std::strin
 
 // interactive runs the driver's prompt loop.  In auto mode it runs every
 // selected set without prompting and prints PrintDB, PrintView, Performance
-// and the invariant check after each one.
+// and the invariant check after each one -- the report run_set writes for it,
+// which is also the one `printall` replays.
 void Driver::interactive(const std::vector<testcase::Set>& sets, bool auto_mode, std::istream& in)
 {
     if (auto_mode) {
+        sec_ = Sections::all();
         for (const auto& s : sets) {
-            auto r = run_set(s);
-            if (!r) {
+            if (auto r = run_set(s); !r) {
                 print(std::format("error: {}\n", r.error()));
                 return;
-            }
-            print("\n");
-            print_db();
-            print("\n");
-            print_view();
-            print("\n");
-            performance();
-            print("\n");
-            if (verify()) {
-                print("  invariant: total balance preserved\n");
             }
         }
         return;
     }
+    // At the prompt a set reports its transactions and nothing else: every
+    // other section has a command of its own, and `printall` has them all.
+    sec_ = Sections::at_prompt();
     std::size_t i = 0;
     std::string line;
     for (;;) {
@@ -200,6 +195,8 @@ void Driver::interactive(const std::vector<testcase::Set>& sets, bool auto_mode,
             print_view();
         } else if (cmd == "performance" || cmd == "perf") {
             performance();
+        } else if (cmd == "printall" || cmd == "all") {
+            print_all();
         } else if (cmd == "printreshard" || cmd == "reshard") {
             int last = 0;
             if (f.size() > 1) {

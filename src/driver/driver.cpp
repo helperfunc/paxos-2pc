@@ -194,6 +194,16 @@ std::expected<void, std::string> Driver::flush(const std::map<std::string, bool>
     return {};
 }
 
+// print_header announces a set: the heading the report is divided by, and the
+// nodes the set starts with.  It goes out before the set runs, and again at
+// the top of a report `printall` replays.
+void Driver::print_header(const testcase::Set& s)
+{
+    const int total = cfg_.clusters * cfg_.per_cluster;
+    print(std::format("\n=== set {} ===\n", s.number));
+    print(std::format("live nodes: {}\n", join(sorted_live(s.live_set(total)), ", ")));
+}
+
 std::expected<SetResult, std::string> Driver::run_set(const testcase::Set& s)
 {
     const int total = cfg_.clusters * cfg_.per_cluster;
@@ -201,8 +211,7 @@ std::expected<SetResult, std::string> Driver::run_set(const testcase::Set& s)
     if (auto ok = flush(live); !ok) {
         return std::unexpected(ok.error());
     }
-    print(std::format("\n=== set {} ===\n", s.number));
-    print(std::format("live nodes: {}\n", join(sorted_live(live), ", ")));
+    print_header(s);
 
     SetResult res;
     res.set = s;
@@ -216,10 +225,14 @@ std::expected<SetResult, std::string> Driver::run_set(const testcase::Set& s)
     }
     res.wall = client::Clock::now() - start;
     res.stats = cl_->snapshot(res.wall);
-    settle(std::chrono::seconds(4));
+    res.note = settle(std::chrono::seconds(4));
     res.final = final_outcomes(res.results);
-    last_ = std::make_unique<SetResult>(res);
-    report_set(res);
+    last_ = std::make_shared<SetResult>(res);
+    last_set_ = last_;
+    // The heading has already gone out, before the set ran.
+    Sections sec = sec_;
+    sec.header = false;
+    report_set(res, sec);
     return res;
 }
 
@@ -227,8 +240,9 @@ std::expected<SetResult, std::string> Driver::run_set(const testcase::Set& s)
 // has already given up on.  A client that exhausts its retry budget while a
 // two-phase commit is still in flight would otherwise observe a shard in which
 // the coordinator has debited the sender but has not yet run its abort round.
-// It also verifies the "no lock is left held" property.
-void Driver::settle(client::Duration timeout)
+// It also verifies the "no lock is left held" property, and returns the line
+// the report prints when a lock outlived the set.
+std::string Driver::settle(client::Duration timeout)
 {
     const auto deadline = client::Clock::now() + timeout;
     for (;;) {
@@ -243,7 +257,7 @@ void Driver::settle(client::Duration timeout)
             held += r.items.size();
         }
         if (held == 0) {
-            return;
+            return "";
         }
         if (client::Clock::now() > deadline) {
             std::vector<std::string> stuck;
@@ -253,8 +267,7 @@ void Driver::settle(client::Duration timeout)
                 }
             }
             std::sort(stuck.begin(), stuck.end());
-            print(std::format("  note: locks still held after the set: {}\n", join(stuck, " ")));
-            return;
+            return std::format("  note: locks still held after the set: {}", join(stuck, " "));
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
@@ -342,10 +355,46 @@ std::string Driver::apply_control(const testcase::Cmd& c)
     return std::format("  -- {} {} --", verb, c.node);
 }
 
-// report_set prints one line per row of the test set, in the order the CSV
-// lists them, so an F or R appears between the transactions it separates.
-void Driver::report_set(const SetResult& r)
+// report_set prints the report of one set, section by section, in the order
+// the sections are listed here.  Every report of a set comes through it -- the
+// one --auto prints, the one the prompt prints after `next`, and the one
+// `printall` replays -- so no two of them can drift apart; sec is all that
+// separates them.
+void Driver::report_set(const SetResult& r, Sections sec)
 {
+    if (sec.header) {
+        print_header(r.set);
+    }
+    if (sec.results) {
+        report_results(r);
+    }
+    if (sec.db) {
+        print("\n");
+        print_db();
+    }
+    if (sec.view) {
+        print("\n");
+        print_view();
+    }
+    if (sec.perf) {
+        print("\n");
+        print_performance(r);
+    }
+    if (sec.invariant) {
+        print("\n");
+        if (verify()) {
+            print("  invariant: total balance preserved\n");
+        }
+    }
+}
+
+// report_results prints one line per row of the test set, in the order the CSV
+// lists them, so an F or R appears between the transactions it separates.
+void Driver::report_results(const SetResult& r)
+{
+    if (!r.note.empty()) {
+        print(r.note + "\n");
+    }
     std::size_t idx = 0;
     std::size_t ev = 0;
     for (const auto& c : r.set.cmds) {
@@ -584,26 +633,46 @@ void Driver::print_view()
     }
 }
 
-// performance prints throughput and latency measured at the client.
+// performance prints throughput and latency measured at the client, for the
+// last run of any kind: a test set, or a benchmark.
 void Driver::performance()
 {
     if (!last_) {
         print("Performance: nothing has been run yet\n");
         return;
     }
-    const client::Stats& s = last_->stats;
+    print_performance(*last_);
+}
+
+// print_performance writes the Performance block of one recorded run.
+void Driver::print_performance(const SetResult& r)
+{
+    const client::Stats& s = r.stats;
     print("Performance (measured at the client, send -> reply)\n");
     print(std::format("  transactions submitted : {}\n", s.total));
     print(std::format("  replies received       : {}\n", s.replied));
     print(std::format("  committed              : {}\n", s.commits));
     if (s.accepted > 0) {
-        print(std::format("  accepted (eventual)    : {} ({})\n", s.accepted,
-                          tally_final(last_->final)));
+        print(std::format("  accepted (eventual)    : {} ({})\n", s.accepted, tally_final(r.final)));
     }
     print(std::format("  wall time              : {:.3f} s\n", seconds(s.wall)));
     print(std::format("  throughput             : {:.1f} {} txn/s\n", s.throughput, counted_as(s)));
     print(std::format("  latency  mean/median   : {:.2f} ms / {:.2f} ms\n", ms(s.mean), ms(s.median)));
     print(std::format("  latency  p99/max       : {:.2f} ms / {:.2f} ms\n", ms(s.p99), ms(s.max)));
+}
+
+// print_all replays the whole report of the most recently completed set: the
+// same sections --auto prints for a set, in the same order, from the same
+// function.  The transactions and the Performance block are the ones the set
+// recorded; PrintDB, PrintView and the invariant check ask the deployment, as
+// they do in a run of --auto.
+void Driver::print_all()
+{
+    if (!last_set_) {
+        print("no set has completed yet\n");
+        return;
+    }
+    report_set(*last_set_, Sections::all());
 }
 
 // --------------------------------------------------------------- resharding
@@ -807,7 +876,7 @@ void Driver::benchmark(BenchParams p)
         pool.wait();
         const auto wall = client::Clock::now() - start;
         const auto stats = cl_->snapshot(wall);
-        last_ = std::make_unique<SetResult>();
+        last_ = std::make_shared<SetResult>();
         last_->wall = wall;
         last_->stats = stats;
         last_->results = res;
@@ -815,7 +884,9 @@ void Driver::benchmark(BenchParams p)
         // have worked their way through consensus, so wait for the locks to go
         // before asking what became of them.
         if (stats.accepted > 0) {
-            settle(std::chrono::seconds(10));
+            if (const std::string note = settle(std::chrono::seconds(10)); !note.empty()) {
+                print(note + "\n");
+            }
         }
         last_->final = final_outcomes(res);
 

@@ -52,10 +52,41 @@ struct SetResult {
     client::Duration wall{};
     client::Stats stats;
 
+    // note is the "locks still held" line the set ended on, without its
+    // newline, or empty when every lock was released in time.
+    std::string note;
+
     // final holds, per transaction id, the outcome the leader ended up
     // recording for an eventual-consistency write the client only saw
     // "accepted" for.
     std::map<std::string, std::string> final;
+};
+
+// Sections selects the parts of a set's report the driver prints.  Every
+// section is on by default, which is what --auto prints after a set and what
+// the prompt's `printall` gives back for the last one.
+struct Sections {
+    bool header = true;    // the "=== set N ===" heading and the live-node line
+    bool results = true;   // one line per row of the set, and its wall time
+    bool db = true;        // PrintDB
+    bool view = true;      // PrintView
+    bool perf = true;      // Performance
+    bool invariant = true; // the invariant check
+
+    // all is the whole report: --auto and `printall`.
+    static Sections all() { return Sections{}; }
+
+    // at_prompt is what `next` prints, and only that: the prompt has a
+    // command of its own for every other section.
+    static Sections at_prompt()
+    {
+        Sections s;
+        s.db = false;
+        s.view = false;
+        s.perf = false;
+        s.invariant = false;
+        return s;
+    }
 };
 
 struct BenchParams {
@@ -89,6 +120,9 @@ public:
     void print_db();
     void print_view();
     void performance();
+    // print_all replays the whole report of the most recently completed set --
+    // exactly what --auto prints for a set, section for section.
+    void print_all();
     void print_reshard(int last);
     void benchmark(BenchParams p);
     bool verify();
@@ -112,9 +146,12 @@ private:
     std::vector<std::string> nodes() const;
     std::vector<client::Result> run_segment(const std::vector<testcase::Cmd>& cmds);
     std::string apply_control(const testcase::Cmd& c);
-    void report_set(const SetResult& r);
+    void print_header(const testcase::Set& s);
+    void report_set(const SetResult& r, Sections sec);
+    void report_results(const SetResult& r);
+    void print_performance(const SetResult& r);
     std::map<std::string, std::string> final_outcomes(const std::vector<client::Result>& res);
-    void settle(client::Duration timeout);
+    std::string settle(client::Duration timeout);
     std::pair<std::int64_t, std::map<int, std::int64_t>> cluster_totals();
     void warm_leaders();
 
@@ -125,7 +162,13 @@ private:
     std::string lvl_; // default consistency level for rows that name none
     msg::Config cfg_;
     int epoch_ = 0;
-    std::unique_ptr<SetResult> last_;
+    Sections sec_ = Sections::at_prompt(); // what run_set reports of a set
+
+    // last_ is the last run of any kind, which is what `performance` reports;
+    // last_set_ is the last *test set*, which is what `printall` replays.  A
+    // benchmark run moves the first and leaves the second alone.
+    std::shared_ptr<SetResult> last_;
+    std::shared_ptr<SetResult> last_set_;
 };
 
 // parse_bench parses the argument list of the interactive `bench` command.
