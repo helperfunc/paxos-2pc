@@ -74,6 +74,8 @@ seven replicas.
 | `--stall-window` | `0` = 4 client timers | how long the hub must go without a reply for **any** client before a request may be abandoned |
 | `--max-attempts` | `20` | hard cap on the transmissions of one request |
 | `--checkpoint-period` | `100` | executed requests between two checkpoints (§10.1); 0 or less turns checkpointing off |
+| `--fast-path-wait` | `100ms` | how long the collector waits for all `3f+1` prepares before falling back (§10.2) |
+| `--no-fast-path` | off | always run the commit phase |
 | `--stagger` | `10ms` | delay between successive request submissions |
 
 ### Starting a replica by hand
@@ -208,6 +210,10 @@ the test set the message belongs to; see §9.1 for what that buys.
 | `PREPARE-CERT` | `"PREPARE-CERT"`, epoch, view, seq, digest, from, number of prepares |
 | `COMMIT` | `"COMMIT"`, epoch, view, seq, digest, from |
 | `COMMIT-CERT` | `"COMMIT-CERT"`, epoch, view, seq, digest, from, number of commits |
+| `FULL-PREPARE-CERT` | `"FULL-PREPARE-CERT"`, epoch, view, seq, digest, from, number of prepares (§10.2) |
+| `CHECKPOINT` | `"CHECKPOINT"`, epoch, seq, state digest, from (§10.1) |
+| `STATE-REQUEST` | `"STATE-REQUEST"`, epoch, seq, digest, from (§10.1) |
+| `STATE-RESPONSE` | `"STATE-RESPONSE"`, epoch, seq, digest, from, the state (§10.1) |
 | `REPLY` | `"REPLY"`, epoch, view, timestamp, client, from, result, balance, read-only flag |
 | `VIEW-CHANGE` | `"VIEW-CHANGE"`, epoch, new view, min-s, the min-s state digest, from, the sender of every checkpoint in C, and (seq, view, digest) for every entry of P |
 | `NEW-VIEW` | `"NEW-VIEW"`, epoch, view, from, the (from, view) of every view-change in V, and the (seq, digest) of every pre-prepare in O |
@@ -255,6 +261,9 @@ the replies. The leader is the collector in both linear phases.
 7. **replica**: verifies it, becomes **committed** (`C`), executes the request
    once every lower sequence number has executed (`E`), and sends a signed
    `REPLY` to the client.
+
+Steps 5–7 collapse into one when every replica prepares: see the fast path in
+§10.2.
 8. **client**: waits for `f+1 = 3` matching replies from distinct replicas.
 
 Message complexity per instance is linear: `O(n)` in each of the four hops.
@@ -761,6 +770,83 @@ a replica that hears nothing else catches up to the last boundary and no
 further. It is four transfers better than the fresh datastore the same replica
 used to end with, and §11 no longer has to excuse it.
 
+### 10.2 Optimistic phase reduction (the fast path)
+
+SBFT's optimisation, and the specification's third bonus part. In the prepare
+phase the collector waits up to `--fast-path-wait` (default 100 ms) for
+`PREPARE`s from **all** `3f+1 = 7` replicas rather than stopping at the `2f+1`
+quorum. If it gets them it multicasts a `FULL-PREPARE-CERTIFICATE` carrying all
+seven prepares; a replica that verifies one goes straight to `C` and then `E`
+and **sends no `COMMIT` at all**. If the wait expires short of seven, the
+collector falls back to the ordinary `2f+1` `PREPARE-CERTIFICATE` and the commit
+phase runs exactly as before.
+
+| message | signed body |
+| --- | --- |
+| `FULL-PREPARE-CERT` | `"FULL-PREPARE-CERT"`, epoch, view, seq, digest, from, number of prepares |
+
+**Why it is safe.** The commit phase exists to make a request recoverable across
+a view change: `2f+1` prepares say a quorum agreed *in this view*, and only the
+commit certificate says the next leader will be able to find it. If **every**
+replica prepared, that second statement is already true — any later quorum of
+`2f+1` view-change messages contains at least `2f+1-f = f+1` correct replicas
+that prepared it, and no Byzantine replica can forge a competing certificate in
+a higher view. So a full certificate is a licence to skip the phase, and a
+certificate of `2f+1` is not: a replica rejects a `FULL-PREPARE-CERT` carrying
+fewer than `3f+1` distinct valid prepares, which is what stops a faulty
+collector re-labelling a plain quorum as a full one.
+
+The other half of safety is bookkeeping that is easy to get wrong. A replica
+that committed on a full certificate records the instance as **prepared**, with
+the seven prepares as its proof, so the entry travels in the `P` set of every
+later `VIEW-CHANGE`. Without that the next leader would put a no-op where a
+request had already been executed.
+
+**Which sets take it.** The condition is narrower than "no Byzantine replicas":
+the collector needs a vote from every one of the seven, so all seven must be
+live *and* each must vote in the view that orders the request.
+
+| set | fast path | why |
+| --- | --- | --- |
+| 1 | **yes**, every instance | seven live, none faulty |
+| 5, 6 | **yes**, after the view change | seven live; `n1` is faulty only *as leader*, so once `n2` takes over all seven vote |
+| 2, 8 | no | five and six live |
+| 3, 9 | no | a crashed replica sends no prepare |
+| 4 | no | six live, and the leader keeps `n6` in the dark, so `n6` never sees a pre-prepare to vote on |
+| 7 | no | five live and one signs everything wrongly |
+| 10 | **no** | seven live and only `n7` faulty — but `n7`'s in-dark attack targets `n1`, which is the collector, so its prepare never arrives |
+
+Set 10 is the one worth calling out, because it looks like the ideal case and is
+not: fifty transfers, seven live replicas, one Byzantine node whose only
+misbehaviour is to hide from two others — and one of those two is the leader.
+Every one of its fifty instances falls back. That is the mechanism working as
+specified rather than a gap in it, and it is why the throughput comparison below
+uses a set that *can* take the fast path.
+
+**What it costs and what it saves.** Per instance the normal path sends
+`4(n-1) + 2(n-1) = 30` messages at `n = 7`; the fast path sends 18, because the
+commit votes and the commit certificate are both gone — **40% fewer messages and
+one of the four linear hops**. Fifty transfers with seven honest live replicas
+(the same ring as set 10, with the Byzantine column empty), real binary, three
+runs each:
+
+| | throughput | average latency |
+| --- | --- | --- |
+| fast path (default) | 483, 489, 490 replies/s | 3.6, 2.7, 3.0 ms |
+| `--no-fast-path` | 467, 452, 471 replies/s | 4.4, 6.0, 4.3 ms |
+
+A fallback is not free: the collector spends the wait before the commit phase
+even starts, so the sets that cannot take the fast path get slower by roughly
+one wait per pipelined batch of instances — sets 2 and 3 go from 79 ms to
+182 ms, and set 10's fifty instances from 167 ms to 658 ms. `--no-fast-path`
+restores the old behaviour exactly. The wait has to stay well under the
+view-change timer for the same reason; 100 ms against a 1200 ms replica timer
+leaves ample room, and no set gains a view change from it.
+
+`PrintLog` names the path each instance took (`path=fast` or `path=normal`) and
+reports the per-replica counters `full-certificates-issued`, `committed-fast`,
+`committed-slow` and `fallbacks`.
+
 ---
 
 ## 11. Known limitations
@@ -781,6 +867,12 @@ used to end with, and §11 no longer has to excuse it.
   harmless — the replicas that executed them normally already did.
 * **No threshold signatures.** Certificates carry `2f+1` individual signatures,
   so a certificate is `O(n)` bytes rather than constant.
+* **A replica that misses a `FULL-PREPARE-CERTIFICATE` stalls until the view
+  change.** On the fast path the certificate is the only message that carries
+  the instance past `PP`, so a replica that loses it has no second chance the
+  way a missed prepare certificate is covered by the commit certificate. Both
+  transports here deliver reliably, so it is theoretical, and PBFT's answer —
+  the view change — is implemented and would recover it.
 * **Client faults are not modelled.** The spec only asks for faulty replicas,
   and says explicitly that no access control is needed. Replicas do verify every
   client signature and reject bad ones.
@@ -808,7 +900,7 @@ used to end with, and §11 no longer has to excuse it.
 | 4 | `n1` time + dark(n6) | no view change; n1–n5 execute; `n6` stays `X` and stale | 0 | `9 10 10 10 11 10 10 10 10 10` on n1–n5 |
 | 5 | `n1` equivocation(n6,n7) | gaps at the odd sequence numbers stall execution, timers fire, `n2` takes over and fills 1,3,5,7 with no-ops; all execute | 1 (view 2) | `9 9 9 9 10 10 11 11 11 11` on all 7 |
 | 6 | `n1` time + dark(n6) + equivocation(n7) | same as set 5; `n6` also catches up under the honest new leader | 1 (view 2) | `9 9 9 9 14 10 10 10 10 10` on all 7 |
-| 7 | `n3` sign, 5 live | only 4 valid replicas — **no agreement**; every instance stays `PP`, all clients give up | 0 completed (4 rounds attempted) | `10` everywhere |
+| 7 | `n3` sign, 5 live | only 4 valid replicas — **no agreement**; every instance stays `PP`, all clients give up | 0 completed (4–5 rounds attempted) | `10` everywhere |
 | 8 | `n1` equivocation(n5,n6), 6 live | neither subset reaches a quorum, everything stalls at `PP`, `n2` takes over with an empty `O` and re-orders the four requests | 1 (view 2) | `9 11 8 12 7 13 6 14 10 10` on n1–n6 |
 | 9 | `n1`,`n2` crash | two consecutive view-change rounds (view 2 dies with the crashed `n2`), `n3` leads view 3 and everything executes; `n1`,`n2` stay `PP` | 1 completed, 2 rounds | `9 11 9 11 9 11 9 11 10 10` on n3–n7 |
 | 10 | `n7` dark(n1,n2), 50 transfers | all 50 execute on all 7 replicas | 0 | `10` everywhere (the workload is a closed ring) |
@@ -848,30 +940,44 @@ nothing to compare. The report then says
 check that never ran. None of the supplied sets is in that position — the
 smallest comparison set is the four replicas of sets 4, 7 and 10.
 
-Set 7 attempts four rounds rather than one per client timer because the replica
-timer doubles across consecutive rounds and is only cleared by catching up
-(§5.1); a set that can never agree therefore backs off instead of spinning. The
-outcome — no agreement, everything `PP`, five give-ups, no view installed — is
-unchanged.
+Set 7 attempts four or five rounds rather than one per client timer because the
+replica timer doubles across consecutive rounds and is only cleared by catching
+up (§5.1); a set that can never agree therefore backs off instead of spinning.
+The outcome — no agreement, everything `PP`, five give-ups, no view installed —
+is unchanged.
 
-**Set 7 takes 24.1 s** (it took 27 s under the fixed four-attempt budget). Its
-four transfers are abandoned together 12 s in: the fourth attempt and the end of
-the first 12 s silent window fall due at the same moment. The trailing read-only
-row `(H)` accounts for the remaining 12 s, and it is worth saying exactly why,
-because 12 s is not obvious.
+**Set 7 takes about 27 s**, the same as it did under the fixed four-attempt
+budget, and for a completely different reason. Its four transfers are abandoned
+together 12 s in: the fourth attempt and the end of the first 12 s silent window
+fall due at the same moment. The trailing read-only row `(H)` accounts for the
+rest, and it is worth saying exactly why.
 
 * The read is a **separate submission segment** (§7): a read-only row is issued
-  only after every transfer written above it has finished, so its clock starts at
-  12 s, not at 0.
+  only after every transfer written above it has finished, so its clock starts
+  at 12 s, not at 0.
 * It is then the one request in the set that *does* draw replies. Four of the
   five live replicas answer the read-only multicast immediately — only `n3`'s
   signature is bad — which is one short of the `2f+1` matching replies a
   read-only request needs. Those four replies are perfectly good evidence that
-  the cluster is alive, so they restart the hub's silence clock at 12 s, and the
-  request cannot be abandoned before 24 s however many attempts it has made.
+  the cluster is alive, so they **restart the hub's silence clock** at the
+  moment the read is issued, and the twelve-second window then has to run again
+  from there.
 
 That is the retry rule working, not failing: the replicas really were answering.
-A set with no trailing read finishes in the 12 s the four transfers take.
+A set with no trailing read finishes in the 12 s its transfers take.
+
+The read's give-up lands on a boundary between the two halves of the rule, and
+the boundary is worth recording rather than hiding. Its own replies arrive a
+millisecond or two *after* it was dispatched, so at the expiry twelve seconds
+later the hub has been silent for 12 s minus that millisecond — just short of
+the window — and the request takes one more retransmission cycle, giving up at
+15 s of silence and five attempts. In ten measured runs it ended at 27.08 s
+eight times and at 24.08 s twice, the latter when those replies happened to land
+on the other side of the same millisecond. Both are correct; the cost of the tie
+is one retransmission cycle, and it exists because the shipped floor
+(4 attempts x 3 s) and the shipped window (4 x 3 s) come due at the same
+instant. Set 7's view-change round count follows the duration: 5 rounds at
+27 s, 4 at 24 s.
 
 
 ### 12.1 Set 10 under load
@@ -951,7 +1057,7 @@ Measured on this machine with nothing else running, process deployment: set 10
 runs 50 transfers in 126 ms — **397 replies/s at ~6 ms average latency**. Under
 the timing attack (set 4) the average latency is around 400 ms, which is the
 expected `3 × ta` plus processing. The whole `testcases.csv` run takes about
-38 s, 24 s of which is set 7 waiting out the retry rule. `demo.csv` takes about
+41 s, 27 s of which is set 7 waiting out the retry rule. `demo.csv` takes about
 7 s.
 
 ---

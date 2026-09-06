@@ -34,6 +34,10 @@ var (
 		c.Delay = timeScale * 80 * time.Millisecond
 		c.MinAttempts = 3
 		c.Stagger = timeScale * 15 * time.Millisecond
+		// The fast-path wait scales with everything else: under the race
+		// detector all seven prepares take an order of magnitude longer to
+		// arrive, and an unscaled wait would make every instance fall back.
+		c.FastPathWait = timeScale * 100 * time.Millisecond
 		c.SetDeadline = timeScale * 60 * time.Second
 		return c
 	}

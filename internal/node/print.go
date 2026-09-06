@@ -18,6 +18,12 @@ func (n *Node) logLinesLocked() []string {
 		"invalid-signatures-dropped=%d in-dark-drops=%d other-rejects=%d foreign-epoch-dropped=%d",
 		n.stats.Executed, n.stats.PrePreparesSent, n.stats.ViewChangesSent, n.stats.NewViewsSent,
 		n.stats.InvalidSigs, n.stats.DarkDrops, n.stats.Rejected, n.stats.ForeignEpoch))
+	if n.fastWait > 0 {
+		out = append(out, fmt.Sprintf(
+			"fast-path-wait=%s full-certificates-issued=%d committed-fast=%d committed-slow=%d fallbacks=%d",
+			n.fastWait, n.stats.FastPathCerts, n.stats.FastPathCommits,
+			n.stats.SlowPathCommits, n.stats.FastPathFallback))
+	}
 	if n.chk != nil && n.chk.period > 0 {
 		out = append(out, fmt.Sprintf(
 			"checkpoint-period=%d checkpoints-sent=%d stable-checkpoint=%d state-transfers-in=%d state-responses-served=%d",
@@ -43,9 +49,9 @@ func (n *Node) logLinesLocked() []string {
 			client = "-"
 		}
 		out = append(out, fmt.Sprintf(
-			"  seq=%-3d view=%-2d status=%-2s digest=%s req=%-14s client=%s ts=%d "+
+			"  seq=%-3d view=%-2d status=%-2s path=%-6s digest=%s req=%-14s client=%s ts=%d "+
 				"prepares-collected=%d commits-collected=%d prepare-certificate=%d",
-			inst.seq, inst.view, inst.status, msg.Short(inst.digest), inst.req.String(),
+			inst.seq, inst.view, inst.status, pathOf(inst), msg.Short(inst.digest), inst.req.String(),
 			client, ts, len(inst.prepares), len(inst.commits), len(inst.proof)))
 	}
 	if len(n.pending) > 0 {
@@ -64,6 +70,18 @@ func (n *Node) logLinesLocked() []string {
 		}
 	}
 	return out
+}
+
+// pathOf says which of the two ordering paths an instance took, which is the
+// only externally visible difference the fast path makes to a log entry.
+func pathOf(inst *instance) string {
+	if inst.fastPath {
+		return "fast"
+	}
+	if inst.status >= StatusC {
+		return "normal"
+	}
+	return "-"
 }
 
 func joinComma(xs []string) string {

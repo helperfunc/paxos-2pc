@@ -70,7 +70,11 @@ type SetConfig struct {
 	// checkpoints. Zero or less disables checkpointing entirely, which is what
 	// a replica flushed without one gets.
 	CheckpointPeriod int
-	Verbose          bool
+	// FastPathWaitMs is how long the collector waits for the last prepares
+	// before falling back to the commit phase. Zero or less turns the
+	// optimistic fast path off.
+	FastPathWaitMs int
+	Verbose        bool
 }
 
 // Control operation names.
@@ -171,6 +175,11 @@ type NodeStats struct {
 	StableCheckpoint int // the highest stable checkpoint this replica holds
 	StateTransfers   int // states fetched from a peer and installed
 	StatesServed     int // state responses sent to a peer that was behind
+	// Fast path counters.
+	FastPathCerts    int // full certificates this replica issued as collector
+	FastPathCommits  int // instances it committed without a commit phase
+	SlowPathCommits  int // instances it committed through the commit phase
+	FastPathFallback int // times the collector's wait expired short of 3f+1
 }
 
 // ControlResp is a replica's answer to a ControlReq.

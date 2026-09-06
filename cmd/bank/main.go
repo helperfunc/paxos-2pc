@@ -148,6 +148,10 @@ func runDriver(args []string) {
 		"hard cap on the transmissions of a single request")
 	checkpointPeriod := fs.Int("checkpoint-period", node.DefaultCheckpointPeriod,
 		"executed requests between two checkpoints at every replica (0 disables checkpointing)")
+	fastPathWait := fs.Duration("fast-path-wait", node.DefaultFastPathWait,
+		"how long the collector waits for all 3f+1 prepares before falling back to the commit phase")
+	noFastPath := fs.Bool("no-fast-path", false,
+		"turn the optimistic phase reduction off and always run the commit phase")
 	stagger := fs.Duration("stagger", 10*time.Millisecond, "delay between successive request submissions")
 	_ = fs.Parse(args)
 
@@ -166,6 +170,10 @@ func runDriver(args []string) {
 	cfg.ClientStallWindow = *stallWindow
 	cfg.MaxAttempts = *maxAttempts
 	cfg.CheckpointPeriod = *checkpointPeriod
+	cfg.FastPathWait = *fastPathWait
+	if *noFastPath {
+		cfg.FastPathWait = 0
+	}
 	cfg.Stagger = *stagger
 	if *setsFlag != "" {
 		for _, s := range strings.Split(*setsFlag, ",") {

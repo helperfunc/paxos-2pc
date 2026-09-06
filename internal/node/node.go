@@ -47,6 +47,12 @@ const (
 	maxTimeout      = 8 * time.Second
 )
 
+// DefaultFastPathWait is how long the collector waits for the last prepares
+// before giving up on the optimistic fast path. It has to be well below the
+// view-change timer, because a fallback spends it before the commit phase even
+// starts; a twelfth of the 1200 ms replica timer leaves ample room.
+const DefaultFastPathWait = 100 * time.Millisecond
+
 // DefaultCheckpointPeriod is PBFT's usual window: a checkpoint every hundredth
 // executed request. No supplied test set reaches it -- the longest, set 10,
 // executes fifty -- so checkpointing is inert on the shipped defaults and the
@@ -82,6 +88,12 @@ type instance struct {
 	certSent    bool
 	ccertSent   bool
 	crashNoted  bool
+
+	// The optimistic fast path. fastArmed says the collector is waiting for the
+	// last prepares; fastPath says this instance was committed on a full
+	// certificate, without a commit phase, which is what PrintLog reports.
+	fastArmed bool
+	fastPath  bool
 }
 
 type execResult struct {
@@ -140,6 +152,11 @@ type Node struct {
 
 	// chk is the checkpointing sub-state; see checkpoint.go.
 	chk *checkpointState
+
+	// fastWait is how long the collector waits for all 3f+1 prepares before
+	// falling back to the commit phase. Zero turns the fast path off; see
+	// fastpath.go.
+	fastWait time.Duration
 
 	pending      map[string]*pendingReq
 	pendingOrder []string
@@ -214,6 +231,7 @@ func (n *Node) resetLocked() {
 	// Checkpointing is off until a flush installs a period, so a replica that
 	// was never configured produces nothing.
 	n.chk = newCheckpointState(0)
+	n.fastWait = 0
 	n.pending = map[string]*pendingReq{}
 	n.pendingOrder = nil
 	n.viewChanging = false
@@ -264,6 +282,9 @@ func (n *Node) Control(req msg.ControlReq) msg.ControlResp {
 		n.stallAfter = req.Cfg.StallAfterSends
 		n.stallLeft = req.Cfg.StallCycles
 		n.chk = newCheckpointState(req.Cfg.CheckpointPeriod)
+		if req.Cfg.FastPathWaitMs > 0 {
+			n.fastWait = time.Duration(req.Cfg.FastPathWaitMs) * time.Millisecond
+		}
 		if n.stallLeft <= 0 {
 			n.stallLeft = -1 // keep cycling for the rest of the set
 		}
@@ -465,6 +486,8 @@ func (n *Node) Deliver(env *msg.Envelope) {
 		n.handlePrepare(env.Prepare)
 	case msg.KindPrepareCert:
 		n.handlePrepareCert(env.PrepareCert)
+	case msg.KindFullPrepareCert:
+		n.handleFullPrepareCert(env.FullPrepareCert)
 	case msg.KindCommit:
 		n.handleCommit(env.Commit)
 	case msg.KindCommitCert:
@@ -727,6 +750,8 @@ func (n *Node) instanceFor(pp *msg.PrePrepare) *instance {
 		inst.sentCommit = false
 		inst.certSent = false
 		inst.ccertSent = false
+		inst.fastArmed = false
+		inst.fastPath = false
 		if inst.status != StatusE {
 			inst.status = StatusPP
 		}
@@ -848,6 +873,24 @@ func (n *Node) checkPrepareCert(inst *instance) {
 		}
 		return
 	}
+	if n.fastWait > 0 {
+		if len(inst.prepares) >= msg.N {
+			// Everybody prepared: one more linear hop and the request is
+			// committed, with no commit phase at all.
+			n.sendFullPrepareCertLocked(inst)
+			return
+		}
+		// Give the stragglers a moment. The wait is well under the view-change
+		// timer, so a fallback costs latency and nothing else.
+		n.armFastPathLocked(inst)
+		return
+	}
+	n.sendPrepareCertLocked(inst)
+}
+
+// sendPrepareCertLocked announces the ordinary 2f+1 prepare certificate and
+// enters the commit phase.
+func (n *Node) sendPrepareCertLocked(inst *instance) {
 	prepares := quorumOf(inst.prepares)
 	cert := &msg.PrepareCert{
 		Epoch:    n.setEpoch,
@@ -1089,6 +1132,11 @@ func (n *Node) applyCommitted(inst *instance) {
 	}
 	if inst.status < StatusC {
 		inst.status = StatusC
+		if inst.fastPath {
+			n.stats.FastPathCommits++
+		} else {
+			n.stats.SlowPathCommits++
+		}
 	}
 	n.tryExecute()
 }

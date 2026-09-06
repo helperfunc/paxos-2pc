@@ -41,6 +41,10 @@ type Config struct {
 	// at every replica. The shipped default is 100, which no supplied set
 	// reaches; the checkpointing tests lower it.
 	CheckpointPeriod int
+	// FastPathWait is how long the collector waits for all 3f+1 prepares
+	// before falling back to the commit phase. Zero turns the optimistic fast
+	// path off, which is what --no-fast-path does.
+	FastPathWait time.Duration
 	// The stall hook: each replica in StallNodes alternates between holding
 	// everything it sends for StallFor and sending freely for StallRunFor,
 	// starting once it has sent StallAfter messages in the set and lasting
@@ -66,6 +70,7 @@ func DefaultConfig() Config {
 		ClientStallWindow: 0, // four client timer periods
 		MaxAttempts:       client.DefaultMaxAttempts,
 		CheckpointPeriod:  node.DefaultCheckpointPeriod,
+		FastPathWait:      node.DefaultFastPathWait,
 		SetDeadline:       90 * time.Second,
 	}
 }
@@ -129,6 +134,7 @@ func (d *Driver) Flush(s testcase.Set) error {
 			ReplicaTimeoutMs: int(d.cfg.ReplicaTimeout / time.Millisecond),
 			DelayMs:          int(d.cfg.Delay / time.Millisecond),
 			CheckpointPeriod: d.cfg.CheckpointPeriod,
+			FastPathWaitMs:   int(d.cfg.FastPathWait / time.Millisecond),
 			Verbose:          d.cfg.Verbose,
 		}
 		if s.IsByzantine(id) {

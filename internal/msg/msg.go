@@ -259,6 +259,39 @@ func (m *PrepareCert) SignBytes() []byte {
 // Signer implements Signable.
 func (m *PrepareCert) Signer() string { return m.From }
 
+// FullPrepareCert is the optimistic fast path's certificate: it carries the
+// prepares of *all* 3f+1 replicas rather than a quorum's 2f+1. A replica that
+// verifies one commits directly, without the commit phase, because a request
+// every correct replica has prepared cannot be lost by any later view change.
+// The count is in the signed body so that a collector cannot re-label a plain
+// quorum certificate as a full one.
+type FullPrepareCert struct {
+	Epoch    int
+	View     int
+	Seq      int
+	Digest   string
+	PrePrep  *PrePrepare
+	Prepares []*Prepare
+	From     string
+	Sig      []byte
+}
+
+// SignBytes implements Signable.
+func (m *FullPrepareCert) SignBytes() []byte {
+	e := &Enc{}
+	e.S("FULL-PREPARE-CERT")
+	e.I(int64(m.Epoch))
+	e.I(int64(m.View))
+	e.I(int64(m.Seq))
+	e.S(m.Digest)
+	e.S(m.From)
+	e.I(int64(len(m.Prepares)))
+	return e.Bytes()
+}
+
+// Signer implements Signable.
+func (m *FullPrepareCert) Signer() string { return m.From }
+
 // Commit is a replica's vote that it became prepared.
 type Commit struct {
 	Epoch  int
@@ -592,6 +625,7 @@ const (
 	KindCheckpoint
 	KindStateRequest
 	KindStateResponse
+	KindFullPrepareCert
 )
 
 // String names the kind for logging.
@@ -623,6 +657,8 @@ func (k Kind) String() string {
 		return "STATE-REQUEST"
 	case KindStateResponse:
 		return "STATE-RESPONSE"
+	case KindFullPrepareCert:
+		return "FULL-PREPARE-CERT"
 	}
 	return "UNKNOWN"
 }
@@ -642,9 +678,10 @@ type Envelope struct {
 	ViewChange  *ViewChange
 	NewView     *NewView
 
-	Checkpoint    *Checkpoint
-	StateRequest  *StateRequest
-	StateResponse *StateResponse
+	Checkpoint      *Checkpoint
+	StateRequest    *StateRequest
+	StateResponse   *StateResponse
+	FullPrepareCert *FullPrepareCert
 }
 
 // PayloadEpoch returns the epoch of the payload this envelope carries, and
@@ -699,6 +736,10 @@ func (e *Envelope) PayloadEpoch() (int, bool) {
 	case KindStateResponse:
 		if e.StateResponse != nil {
 			return e.StateResponse.Epoch, true
+		}
+	case KindFullPrepareCert:
+		if e.FullPrepareCert != nil {
+			return e.FullPrepareCert.Epoch, true
 		}
 	}
 	return 0, false
