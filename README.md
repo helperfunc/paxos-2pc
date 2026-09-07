@@ -235,7 +235,7 @@ registers four suites of the doctest binary `build\shardbank_tests.exe`:
 | `unit` | the codec round trips, the CSV parser, the shard mapping for K=3 and K=5, the SQLite store, both transports, the zipfian generator, the partitioner, and the replica's state machine driven directly (locks, WAL undo, every 2PC path, new-view gap filling, the reply cache, flush, a disconnected node) |
 | `system` | whole test sets: every set of all three CSVs runs in one process on the in-memory transport, through the same driver, client and node code the binary uses, asserting the balance tables of the Go tests and the invariants; plus the recovery and catch-up cases, which use the in-memory network's message filter to hold a `COMMIT` (or a recovery `SYNC`) back and then require the replica to catch up on nothing but heartbeats; the three in-doubt cases of section 5; the six consistency cases of section 8; and the three report cases, which hold `printall` to the report `--auto` printed for the set byte for byte, hold it there across a `bench` that flushes the deployment in between, and hold `--auto --summary` to being that same report with two sections left out |
 | `process` | nine replica processes of the real binary over loopback TCP; it skips cleanly when the ports are busy |
-| `baseline` | the regression that holds the bonus features honest: every supplied test file is replayed end to end and compared, line for line, with the report the binary printed *before* the bonus work |
+| `baseline` | the regression that holds the bonus features honest: every supplied test file is replayed end to end and compared, line for line, with the report the binary printed *before* the bonus work; plus one case over the comparison itself, pinning the narrowest of its exclusions to the reads it is meant to reach |
 
 The suites are also runnable directly:
 `build\shardbank_tests.exe --test-suite=system`. Measured on this machine the
@@ -271,6 +271,18 @@ one more reply received — is decided by which of the two finishes first. The
 system does the same thing either way, and every balance it produces is still
 compared. Only an outcome the client waited 2.5 s or more for is treated this
 way.
+
+The same race reaches one more kind of line. A read prints no timing at all —
+`  (6002)                 -> 10` — so the 2.5 s rule above cannot see it, and a
+read addressed to a cluster that has been left without a majority earlier in
+the same set is answered only if that cluster has a leader again before the
+client's budget runs out. For those reads, and only for those, `-> noreply` and
+`-> <number>` are treated as the same answer. A missing node is *not* enough: a
+cluster of three that is down to two elects and answers exactly as one at full
+strength does, so a read left unanswered there still fails the test. Of the
+eighteen reads in `testcases.csv` this lets go of three — the two in set 2,
+whose clusters are each down to a single replica, and the one in set 7
+addressed to c3, which starts without n9 and then loses n7.
 
 Everything else must match: the order of the rows, every status, every balance
 in `PrintDB`, and every other line of `Performance`. Set 4 of `testcases.csv`
