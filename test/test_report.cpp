@@ -9,12 +9,14 @@
 #include "helpers.hpp"
 #include "testcase/testcase.hpp"
 
-// The reports of a set all come out of a single function, so no two of them
-// can say different things.  These tests hold them to it: the prompt's
-// `printall` has to give back, line for line, the report --auto printed for
-// the set -- the heading, the outcome of every row, PrintDB, PrintView, the
-// Performance block and the invariant check -- and --auto --summary has to
-// print those same rows, balances and invariant, and nothing else.
+// The report of a set is rendered once, when the set completes, and everything
+// that prints a report of that set prints a selection of that one buffer.
+// These tests hold it to that: `printall` has to give back the very bytes
+// --auto printed for the set -- the heading, the outcome of every row, PrintDB,
+// PrintView, the Performance block and the invariant check -- and it has to go
+// on giving them back after a benchmark has flushed the deployment underneath
+// it, because it asks the deployment nothing.  --auto --summary has to be that
+// same buffer with two sections left out, exactly.
 namespace {
 
 // Deployment is a whole system inside this process, driven through the same
@@ -60,53 +62,80 @@ struct Deployment {
         return s;
     }
 
+    // auto_report runs one set in auto mode and returns everything that run
+    // printed, which is the report of that set and nothing else.
+    std::string auto_report(const std::string& file, int number)
+    {
+        take();
+        std::istringstream nothing;
+        p->driver->interactive(one_set(file, number), true, nothing);
+        return take();
+    }
+
     // at_prompt feeds one prompt session with no sets left to run.
     void at_prompt(const std::string& commands)
     {
         std::istringstream in(commands);
         p->driver->interactive({}, false, in);
     }
+
+    // one_set loads a single set out of a test file.
+    static std::vector<testcase::Set> one_set(const std::string& file, int number)
+    {
+        auto sets = testcase::load(test::data_file(file));
+        REQUIRE(sets.has_value());
+        for (const auto& s : *sets) {
+            if (s.number == number) {
+                return {s};
+            }
+        }
+        FAIL("set " << number << " not found in " << file);
+        return {};
+    }
 };
 
-// one_set loads a single set out of a test file.
-std::vector<testcase::Set> one_set(const std::string& file, int number)
+// The prompt a session with no sets left writes before reading each command.
+// It is what separates one command's output from the next.
+const std::string kPrompt = "\n[no sets left] > ";
+
+// answers splits what a prompt session printed into one entry per command
+// typed, in order, so a command's output can be compared byte for byte.
+std::vector<std::string> answers(const std::string& text)
 {
-    auto sets = testcase::load(test::data_file(file));
-    REQUIRE(sets.has_value());
-    for (const auto& s : *sets) {
-        if (s.number == number) {
-            return {s};
-        }
+    std::vector<std::string> out;
+    std::size_t at = text.find(kPrompt);
+    while (at != std::string::npos) {
+        const std::size_t start = at + kPrompt.size();
+        const std::size_t next = text.find(kPrompt, start);
+        out.push_back(text.substr(start, next == std::string::npos ? next : next - start));
+        at = next;
     }
-    FAIL("set " << number << " not found in " << file);
-    return {};
+    return out;
 }
 
-// report_lines reduces a transcript to the report of a set it holds: the lines
-// from the "=== set" heading onwards, without the prompt's own line and
-// without the blank line the report ends on.
-std::vector<std::string> report_lines(const std::string& text)
+std::vector<std::string> lines_of(const std::string& text)
 {
     std::vector<std::string> out;
     std::istringstream in(text);
     std::string line;
-    bool started = false;
     while (std::getline(in, line)) {
-        while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) {
-            line.pop_back();
-        }
-        if (line.starts_with("=== set ")) {
-            started = true;
-        }
-        if (!started || line.starts_with("[no sets left]") || line.starts_with("[next: set ")) {
-            continue;
-        }
         out.push_back(line);
     }
-    while (!out.empty() && out.back().empty()) {
-        out.pop_back();
-    }
     return out;
+}
+
+// same_lines reports a mismatch a line at a time.  Two reports run to forty
+// lines or more, most of them database dumps, and a whole-string comparison
+// hides the one line that differs.
+void same_lines(const std::string& want, const std::string& got)
+{
+    const auto w = lines_of(want);
+    const auto g = lines_of(got);
+    for (std::size_t i = 0; i < w.size() || i < g.size(); ++i) {
+        const std::string a = i < w.size() ? w[i] : "(no line: the report ends here)";
+        const std::string b = i < g.size() ? g[i] : "(no line: the report ends here)";
+        REQUIRE_MESSAGE(a == b, "line " << i + 1 << ":\n  --auto  : " << a << "\n  printall: " << b);
+    }
 }
 
 // with_prefix counts the report lines that begin with a prefix.
@@ -136,7 +165,7 @@ std::string first_with(const std::vector<std::string>& lines, const std::string&
 
 TEST_SUITE("system")
 {
-    TEST_CASE("printall replays the report --auto printed for the last set")
+    TEST_CASE("printall replays, byte for byte, the report --auto printed for the last set")
     {
         Deployment d;
 
@@ -144,38 +173,68 @@ TEST_SUITE("system")
         d.at_prompt("printall\nquit\n");
         CHECK(d.take().find("no set has completed yet") != std::string::npos);
 
-        std::istringstream nothing;
-        d.p->driver->interactive(one_set("demo.csv", 1), true, nothing);
-        const std::vector<std::string> want = report_lines(d.take());
-        // The auto report of a set is its heading and live nodes, six
-        // transfers and a wall-time line, and then PrintDB, PrintView,
-        // Performance and the invariant check.
-        REQUIRE(want.size() > 30);
-        CHECK(want.front() == "=== set 1 ===");
-        CHECK(want.back() == "  invariant: total balance preserved");
+        // The real auto path, not a rehearsal of it: this is the whole of what
+        // a run of --auto over set 1 of demo.csv writes.
+        const std::string want = d.auto_report("demo.csv", 1);
+        REQUIRE(want.starts_with("\n=== set 1 ===\nlive nodes: n1, n2, n4, n5, n7, n8\n"));
+        REQUIRE(want.find("\nPrintDB: ") != std::string::npos);
+        REQUIRE(want.find("\nPrintView: ") != std::string::npos);
+        REQUIRE(want.find("\nPerformance (measured at the client") != std::string::npos);
+        REQUIRE(want.ends_with("\n  invariant: total balance preserved\n"));
 
         d.at_prompt("printall\nquit\n");
-        const std::vector<std::string> got = report_lines(d.take());
-        REQUIRE_MESSAGE(got.size() == want.size(), "printall printed " << got.size() << " lines, --auto "
-                                                                       << want.size());
-        for (std::size_t i = 0; i < want.size(); ++i) {
-            CHECK_MESSAGE(got[i] == want[i], "line " << i + 1 << ":\n  --auto  : " << want[i]
-                                                     << "\n  printall: " << got[i]);
-        }
+        const auto said = answers(d.take());
+        REQUIRE(said.size() >= 1);
+        same_lines(want, said[0]);
+        CHECK(said[0] == want); // and not one byte more or less
+    }
+
+    TEST_CASE("printall replays the set even after a benchmark has moved the system")
+    {
+        Deployment d;
+        const std::string want = d.auto_report("demo.csv", 1);
+
+        d.at_prompt("bench --n 30 --window 8\nprintall\nquit\n");
+        const auto said = answers(d.take());
+        REQUIRE(said.size() >= 2);
+        // The benchmark flushed every replica and then moved records of its own
+        // choosing, so a PrintDB or a Performance block asked for now would
+        // answer about the benchmark.  The replay is of the set.
+        REQUIRE(said[0].find("Benchmark: n=30") != std::string::npos);
+        REQUIRE(said[0].find("outcomes: ") != std::string::npos);
+        same_lines(want, said[1]);
+        CHECK(said[1] == want);
     }
 
     TEST_CASE("--auto --summary prints the rows, the balances and the invariant, and no more")
     {
         Deployment d(true);
-        std::istringstream nothing;
-        d.p->driver->interactive(one_set("demo.csv", 1), true, nothing);
-        const std::vector<std::string> lines = report_lines(d.take());
+        const std::string summary = d.auto_report("demo.csv", 1);
 
-        // What a summary run has to say: the heading, the six transfers of the
-        // set and their wall time, PrintDB, and the invariant check.
+        // The same set in full: `printall` replays the buffer the summary run
+        // selected its sections from, so the two are directly comparable.
+        d.at_prompt("printall\nquit\n");
+        const auto said = answers(d.take());
+        REQUIRE(said.size() >= 1);
+        const std::string full = said[0];
+
+        const std::size_t view = full.find("\nPrintView: ");
+        const std::size_t invariant = full.rfind("\n  invariant: total balance preserved\n");
+        REQUIRE(view != std::string::npos);
+        REQUIRE(invariant != std::string::npos);
+        REQUIRE(view < invariant);
+        // The summary is the report minus two whole sections -- PrintView and
+        // Performance -- and nothing else is touched.  Because it is a
+        // selection from the buffer and not a second rendering, this is an
+        // equality: the same wall time, the same balances, the same bytes.
+        CHECK(summary == full.substr(0, view) + full.substr(invariant));
+
+        // The sections it does print, named one by one.
+        const auto lines = lines_of(summary);
         REQUIRE(lines.size() > 4);
-        CHECK(lines[0] == "=== set 1 ===");
-        CHECK(lines[1] == "live nodes: n1, n2, n4, n5, n7, n8");
+        CHECK(lines[0].empty());
+        CHECK(lines[1] == "=== set 1 ===");
+        CHECK(lines[2] == "live nodes: n1, n2, n4, n5, n7, n8");
         CHECK(with_prefix(lines, "  (") == 6);
         CHECK(with_prefix(lines, "  set wall time ") == 1);
         CHECK(with_prefix(lines, "PrintDB: ") == 1);
@@ -184,7 +243,7 @@ TEST_SUITE("system")
         CHECK(with_prefix(lines, "  system total: ") == 1);
         CHECK(lines.back() == "  invariant: total balance preserved");
 
-        // And what it must not: every other section of the full report.
+        // And the ones it must not: every other section of the full report.
         for (const char* banned : {"PrintView", "NEW-VIEW", "Performance", "transactions submitted",
                                    "replies received", "throughput", "latency", "PrintStatus",
                                    "PrintLog", "PrintCheckpoints"}) {

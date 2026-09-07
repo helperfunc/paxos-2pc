@@ -139,10 +139,33 @@ std::string Driver::level_of(const testcase::Cmd& c) const
 
 void Driver::print(const std::string& s)
 {
+    if (cap_ != nullptr) {
+        *cap_ += s; // a section is being rendered into the report buffer
+        return;
+    }
     if (out_ != nullptr) {
         (*out_) << s;
         out_->flush();
     }
+}
+
+// capture diverts print() into a string for the duration of one call.  It is
+// what lets a section of the report be rendered by exactly the same function
+// that prints it at the prompt -- print_db, print_view, print_performance and
+// verify are written once and used both ways.
+std::string Driver::capture(const std::function<void()>& f)
+{
+    std::string buf;
+    std::string* prev = cap_;
+    cap_ = &buf;
+    try {
+        f();
+    } catch (...) {
+        cap_ = prev; // never leave print() writing into a string that is gone
+        throw;
+    }
+    cap_ = prev;
+    return buf;
 }
 
 std::vector<std::string> Driver::nodes() const { return cl_->all_nodes(); }
@@ -194,14 +217,14 @@ std::expected<void, std::string> Driver::flush(const std::map<std::string, bool>
     return {};
 }
 
-// print_header announces a set: the heading the report is divided by, and the
-// nodes the set starts with.  It goes out before the set runs, and again at
-// the top of a report `printall` replays.
-void Driver::print_header(const testcase::Set& s)
+// header_text is the heading a set is announced by: the line the report is
+// divided at, and the nodes the set starts with.  It goes out before the set
+// runs, and the very same text opens the report of the set.
+std::string Driver::header_text(const testcase::Set& s) const
 {
     const int total = cfg_.clusters * cfg_.per_cluster;
-    print(std::format("\n=== set {} ===\n", s.number));
-    print(std::format("live nodes: {}\n", join(sorted_live(s.live_set(total)), ", ")));
+    return std::format("\n=== set {} ===\nlive nodes: {}\n", s.number,
+                       join(sorted_live(s.live_set(total)), ", "));
 }
 
 std::expected<SetResult, std::string> Driver::run_set(const testcase::Set& s)
@@ -211,7 +234,8 @@ std::expected<SetResult, std::string> Driver::run_set(const testcase::Set& s)
     if (auto ok = flush(live); !ok) {
         return std::unexpected(ok.error());
     }
-    print_header(s);
+    const std::string header = header_text(s);
+    print(header);
 
     SetResult res;
     res.set = s;
@@ -226,13 +250,21 @@ std::expected<SetResult, std::string> Driver::run_set(const testcase::Set& s)
     res.wall = client::Clock::now() - start;
     res.stats = cl_->snapshot(res.wall);
     res.note = settle(std::chrono::seconds(4));
+    // The outcomes the leaders recorded for the writes the client was only
+    // told "accepted" for are collected once, here, as part of rendering the
+    // report -- not again later, when they would be a different answer.
     res.final = final_outcomes(res.results);
     last_ = std::make_shared<SetResult>(res);
-    last_set_ = last_;
-    // The heading has already gone out, before the set ran.
+    // Render the whole report of the set exactly once, at the point --auto has
+    // always printed it, and keep it.  What a mode prints is a selection from
+    // this buffer -- everything for --auto, the summary sections for --auto
+    // --summary, the transactions at the prompt -- and `printall` replays it
+    // verbatim, so no two of them can differ by so much as a byte.
+    auto rep = std::make_shared<const Report>(render_report(res, header));
+    last_report_ = rep;
     Sections sec = sec_;
-    sec.header = false;
-    report_set(res, sec);
+    sec.header = false; // the heading has already gone out, before the set ran
+    print_report(*rep, sec);
     return res;
 }
 
@@ -355,35 +387,39 @@ std::string Driver::apply_control(const testcase::Cmd& c)
     return std::format("  -- {} {} --", verb, c.node);
 }
 
-// report_set prints the report of one set, section by section, in the order
-// the sections are listed here.  Every report of a set comes through it -- the
-// one --auto prints, the shorter one --auto --summary prints, the one the
-// prompt prints after `next` and the one `printall` replays -- so no two of
-// them can drift apart; sec is all that separates them.
-void Driver::report_set(const SetResult& r, Sections sec)
+// render_report renders the full report of one set -- every section, in the
+// order they are printed in -- into the buffer that is the single source of
+// every report of that set.  It runs once, when the set completes, in every
+// mode, so the deployment is asked its questions at one instant and one
+// instant only: what --auto prints, what --auto --summary prints and what
+// `printall` replays later are then all the same bytes.
+//
+// The blank line that separates two sections belongs to the section below it,
+// so that dropping a section drops its separator with it.
+Report Driver::render_report(const SetResult& r, const std::string& header)
 {
-    if (sec.header) {
-        print_header(r.set);
-    }
-    if (sec.results) {
-        report_results(r);
-    }
-    if (sec.db) {
-        print("\n");
-        print_db();
-    }
-    if (sec.view) {
-        print("\n");
-        print_view();
-    }
-    if (sec.perf) {
-        print("\n");
-        print_performance(r);
-    }
-    if (sec.invariant) {
-        print("\n");
-        if (verify()) {
-            print("  invariant: total balance preserved\n");
+    Report rep;
+    rep.push_back({Section::Header, header});
+    rep.push_back({Section::Results, capture([&] { report_results(r); })});
+    rep.push_back({Section::DB, "\n" + capture([&] { print_db(); })});
+    rep.push_back({Section::View, "\n" + capture([&] { print_view(); })});
+    rep.push_back({Section::Perf, "\n" + capture([&] { print_performance(r); })});
+    rep.push_back({Section::Invariant, "\n" + capture([&] {
+                       if (verify()) {
+                           print("  invariant: total balance preserved\n");
+                       }
+                   })});
+    return rep;
+}
+
+// print_report prints the sections of a rendered report that sec selects, in
+// the order the report holds them.  It is a selection and nothing more: no
+// section is ever rendered a second time.
+void Driver::print_report(const Report& rep, Sections sec)
+{
+    for (const auto& p : rep) {
+        if (sec.wants(p.id)) {
+            print(p.text);
         }
     }
 }
@@ -661,18 +697,20 @@ void Driver::print_performance(const SetResult& r)
     print(std::format("  latency  p99/max       : {:.2f} ms / {:.2f} ms\n", ms(s.p99), ms(s.max)));
 }
 
-// print_all replays the whole report of the most recently completed set: the
-// same sections --auto prints for a set, in the same order, from the same
-// function.  The transactions and the Performance block are the ones the set
-// recorded; PrintDB, PrintView and the invariant check ask the deployment, as
-// they do in a run of --auto.
+// print_all replays the report of the most recently completed set out of the
+// buffer rendered when that set completed: every section, verbatim, the same
+// bytes --auto printed for it.  Nothing is asked of the deployment here, so
+// nothing that has happened since -- a benchmark, a reshard, a node coming
+// back -- can make the two halves of the report contradict each other.  The
+// individual commands (printdb, printview, ...) are the ones that ask the
+// live system.
 void Driver::print_all()
 {
-    if (!last_set_) {
+    if (!last_report_) {
         print("no set has completed yet\n");
         return;
     }
-    report_set(*last_set_, Sections::all());
+    print_report(*last_report_, Sections::all());
 }
 
 // --------------------------------------------------------------- resharding

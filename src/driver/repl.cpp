@@ -17,7 +17,8 @@ constexpr const char* kHelp =
     "  printdb                    balances of every item modified in this set, all nodes\n"
     "  printview                  all NEW-VIEW messages exchanged in this set\n"
     "  performance                throughput and latency of the last run\n"
-    "  printall                   the whole report of the last set, as --auto prints it\n"
+    "  printall                   the report of the last completed set, exactly as --auto\n"
+    "                             printed it (a replay: it asks the nodes nothing)\n"
     "  printreshard [n]           reshard using the last n transactions (default: all)\n"
     "  bench [--n N] [--read P] [--cross P] [--skew S] [--window W] [--seed X]\n"
     "        [--consistency linearizable|sequential|eventual]\n"
@@ -123,10 +124,15 @@ std::expected<BenchParams, std::string> parse_bench(const std::vector<std::strin
 
 // interactive runs the driver's prompt loop.  In auto mode it runs every
 // selected set without prompting and prints PrintDB, PrintView, Performance
-// and the invariant check after each one -- the report run_set writes for it,
-// which is also the one `printall` replays.  With --summary that report keeps
-// the transactions, the balances and the invariant check, and drops the
-// per-node dumps.
+// and the invariant check after each one.
+//
+// Every mode renders the same thing: run_set renders the full report of a set
+// once, when the set completes, and the mode decides which of its sections go
+// to the output.  --auto prints all of them; --auto --summary keeps the
+// transactions, the balances and the invariant check and drops the per-node
+// dumps; the prompt prints the transactions, because it has a command of its
+// own for every other section -- and `printall`, which replays the whole
+// buffer, byte for byte what --auto would have printed.
 void Driver::interactive(const std::vector<testcase::Set>& sets, bool auto_mode, std::istream& in)
 {
     if (auto_mode) {

@@ -67,17 +67,53 @@ struct SetResult {
     std::map<std::string, std::string> final;
 };
 
+// Section names one part of the report of a test set.
+enum class Section {
+    Header,   // the "=== set N ===" heading and the live-node line
+    Results,  // one line per row of the set, and its wall time
+    DB,       // PrintDB
+    View,     // PrintView
+    Perf,     // Performance
+    Invariant // the invariant check
+};
+
+// Part is one rendered section: which section it is, and the exact text that
+// goes to the output when it is selected.
+struct Part {
+    Section id = Section::Header;
+    std::string text;
+};
+
+// Report is the whole report of one set: every section, rendered once when the
+// set completed, in the order they are printed in.  Keeping it as an ordered
+// list of parts is what makes both jobs trivial -- printing a selection of it
+// (--auto --summary) and replaying all of it verbatim (`printall`).
+using Report = std::vector<Part>;
+
 // Sections selects the parts of a set's report the driver prints.  Every
 // section is on by default, which is what --auto prints after a set and what
 // the prompt's `printall` gives back for the last one; the named combinations
 // below turn sections off.
 struct Sections {
-    bool header = true;    // the "=== set N ===" heading and the live-node line
-    bool results = true;   // one line per row of the set, and its wall time
-    bool db = true;        // PrintDB
-    bool view = true;      // PrintView
-    bool perf = true;      // Performance
-    bool invariant = true; // the invariant check
+    bool header = true;
+    bool results = true;
+    bool db = true;
+    bool view = true;
+    bool perf = true;
+    bool invariant = true;
+
+    bool wants(Section s) const
+    {
+        switch (s) {
+        case Section::Header: return header;
+        case Section::Results: return results;
+        case Section::DB: return db;
+        case Section::View: return view;
+        case Section::Perf: return perf;
+        case Section::Invariant: return invariant;
+        }
+        return false;
+    }
 
     // all is the whole report: --auto and `printall`.
     static Sections all() { return Sections{}; }
@@ -136,8 +172,10 @@ public:
     void print_db();
     void print_view();
     void performance();
-    // print_all replays the whole report of the most recently completed set --
-    // exactly what --auto prints for a set, section for section.
+    // print_all replays, verbatim, the report rendered when the last set
+    // completed: the very bytes --auto printed for that set.  It asks the
+    // deployment nothing, so nothing that happened since -- a benchmark, a
+    // reshard, a late reply -- can change it.
     void print_all();
     void print_reshard(int last);
     void benchmark(BenchParams p);
@@ -159,11 +197,15 @@ public:
 
 private:
     void print(const std::string& s);
+    // capture runs f with print() diverted into a string and returns it, so a
+    // section is rendered by the very function that prints it at the prompt.
+    std::string capture(const std::function<void()>& f);
     std::vector<std::string> nodes() const;
     std::vector<client::Result> run_segment(const std::vector<testcase::Cmd>& cmds);
     std::string apply_control(const testcase::Cmd& c);
-    void print_header(const testcase::Set& s);
-    void report_set(const SetResult& r, Sections sec);
+    std::string header_text(const testcase::Set& s) const;
+    Report render_report(const SetResult& r, const std::string& header);
+    void print_report(const Report& rep, Sections sec);
     void report_results(const SetResult& r);
     void print_performance(const SetResult& r);
     std::map<std::string, std::string> final_outcomes(const std::vector<client::Result>& res);
@@ -173,19 +215,21 @@ private:
 
     client::Client* cl_ = nullptr;
     std::ostream* out_ = nullptr;
+    std::string* cap_ = nullptr; // where print() goes while a section renders
     int win_ = 16;
     bool verbose_ = false;
     bool summary_ = false; // --summary: the short report, in auto mode
     std::string lvl_;      // default consistency level for rows that name none
     msg::Config cfg_;
     int epoch_ = 0;
-    Sections sec_ = Sections::at_prompt(); // what run_set reports of a set
+    Sections sec_ = Sections::at_prompt(); // what run_set prints of a set
 
     // last_ is the last run of any kind, which is what `performance` reports;
-    // last_set_ is the last *test set*, which is what `printall` replays.  A
-    // benchmark run moves the first and leaves the second alone.
+    // last_report_ is the report of the last *test set*, which is what
+    // `printall` replays.  A benchmark run moves the first and leaves the
+    // second alone.
     std::shared_ptr<SetResult> last_;
-    std::shared_ptr<SetResult> last_set_;
+    std::shared_ptr<const Report> last_report_;
 };
 
 // parse_bench parses the argument list of the interactive `bench` command.

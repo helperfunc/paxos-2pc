@@ -64,18 +64,29 @@ n1: 11, n2: 11, n3: 11
 | `printdb` | balances of every item the set modified, on every node |
 | `printview` | the `NEW-VIEW` messages the set exchanged |
 | `performance` | throughput and latency of the last run |
-| `printall` | the whole report of the last set, exactly what `--auto` prints for it |
+| `printall` | the report of the last completed set, exactly as `--auto` printed it |
 | `printreshard [n]` | reshard using the last *n* transactions, then move the records |
 | `bench [options]` | run the benchmark on a freshly flushed system |
 | `status` / `verify` | per-node leader/ballot/lock summary; the balance invariant |
 | `help` / `quit` | this table; stop and shut the nodes down |
 
-`printall` is `--auto`'s own report, replayed for the set that ran last: the
-same sections in the same order, from the same function, so the prompt and
-`--auto` can never say different things. The transactions and the Performance
-block are the ones the set recorded; PrintDB, PrintView and the invariant check
-ask the deployment, exactly as they do during a run of `--auto`. Before any set
-has finished it prints `no set has completed yet`.
+`printall` is a **replay**. When a set completes, the driver renders the whole
+report of that set once — the heading, the outcome of every row, PrintDB,
+PrintView, the Performance block and the invariant check — and keeps it. That
+rendering happens in every mode, at the same point in the run; what differs is
+only which of its sections go to the output. `--auto` prints all of them,
+`--auto --summary` prints some of them, and the prompt prints the transactions,
+because it has a command of its own for each of the rest. `printall` prints the
+kept report verbatim, so it is the `--auto` block for that set **byte for
+byte**: same balances, same view messages, same wall time, same order. Before
+any set has finished it prints `no set has completed yet`.
+
+It asks the nodes nothing, and that is the point: the individual commands
+(`printdb`, `printview`, `performance`, `printbalance`, `status`, `verify`)
+query the live system, `printall` does not. So after a `bench` — which flushes
+every replica and then moves records of its own — the two legitimately differ,
+and each is right about a different thing: `printdb` says what the database
+holds now, `printall` says what the set did.
 
 The replicas are child processes inside a Windows job object with
 `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so they die when the driver exits for any
@@ -104,9 +115,12 @@ handle, never by image name.
 `--auto --summary` prints, per set, the `=== set N ===` heading with the
 outcome of every row and the `set wall time ..., X/Y committed` line, then the
 PrintDB block and the `invariant: ...` line — and nothing else: no PrintView,
-no Performance. It is the same report, filtered: `--auto` without it prints
-exactly what it always printed, line for line, which is what the baseline
-suite below checks. A whole run of `testcases.csv` fits on two screens:
+no Performance. It is the same report, filtered: the set is rendered once, into
+an ordered list of (section, text) pairs, and `--summary` selects four of the
+six. Nothing is rendered a second time, so a summary line and the same line of
+the full report cannot disagree, and `--auto` without `--summary` prints
+exactly what it always printed, line for line, which is what the baseline suite
+below checks. A whole run of `testcases.csv` fits on two screens:
 
 ```
 === set 1 ===
@@ -219,7 +233,7 @@ registers four suites of the doctest binary `build\shardbank_tests.exe`:
 | suite | what it covers |
 |---|---|
 | `unit` | the codec round trips, the CSV parser, the shard mapping for K=3 and K=5, the SQLite store, both transports, the zipfian generator, the partitioner, and the replica's state machine driven directly (locks, WAL undo, every 2PC path, new-view gap filling, the reply cache, flush, a disconnected node) |
-| `system` | whole test sets: every set of all three CSVs runs in one process on the in-memory transport, through the same driver, client and node code the binary uses, asserting the balance tables of the Go tests and the invariants; plus the recovery and catch-up cases, which use the in-memory network's message filter to hold a `COMMIT` (or a recovery `SYNC`) back and then require the replica to catch up on nothing but heartbeats; the three in-doubt cases of section 5; the six consistency cases of section 8; and the two report cases, which hold `printall` to the very report `--auto` printed for the set and `--auto --summary` to the sections it is allowed to print |
+| `system` | whole test sets: every set of all three CSVs runs in one process on the in-memory transport, through the same driver, client and node code the binary uses, asserting the balance tables of the Go tests and the invariants; plus the recovery and catch-up cases, which use the in-memory network's message filter to hold a `COMMIT` (or a recovery `SYNC`) back and then require the replica to catch up on nothing but heartbeats; the three in-doubt cases of section 5; the six consistency cases of section 8; and the three report cases, which hold `printall` to the report `--auto` printed for the set byte for byte, hold it there across a `bench` that flushes the deployment in between, and hold `--auto --summary` to being that same report with two sections left out |
 | `process` | nine replica processes of the real binary over loopback TCP; it skips cleanly when the ports are busy |
 | `baseline` | the regression that holds the bonus features honest: every supplied test file is replayed end to end and compared, line for line, with the report the binary printed *before* the bonus work |
 
@@ -303,7 +317,7 @@ transport's send queues) are small and mutex-guarded.
 | `src/testcase` | the CSV parser |
 | `src/bench` | the YCSB-style workload generator with a zipfian distribution |
 | `src/reshard` | the hypergraph partitioner |
-| `src/driver` | set execution, F/R handling, the print functions, resharding movement, the prompt, the in-process deployment |
+| `src/driver` | set execution, F/R handling, the print functions, the report of a set (rendered once, printed by section), resharding movement, the prompt, the in-process deployment |
 | `src/main.cpp` | `shardbank_cpp node` and `shardbank_cpp run` |
 
 ### Threading model
