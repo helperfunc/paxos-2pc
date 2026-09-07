@@ -18,7 +18,8 @@ const helpText = `commands:
   printdb                    balances of every item modified in this set, all nodes
   printview                  all NEW-VIEW messages exchanged in this set
   performance                throughput and latency of the last run
-  printall                   reprint the last set exactly as --auto reports it
+  printall                   the report of the last completed set, exactly as
+                             --auto printed it (a replay, not a fresh query)
   printreshard [n]           reshard using the last n transactions (default: all)
   bench [--n N] [--read P] [--cross P] [--skew S] [--window W] [--seed X]
         [--consistency linearizable|sequential|eventual]
@@ -33,12 +34,15 @@ const helpText = `commands:
 // selected set without prompting and reports each one in full: the results,
 // PrintDB, PrintView, Performance and the invariant check, or the shorter
 // report --summary asks for.  At the prompt a set reports its results only,
-// and printall asks for the rest.
+// and printall replays the rest out of the buffer the set rendered.
+//
+// Which sections a set prints is passed in rather than kept on the driver, so
+// an automatic run leaves nothing behind: a later prompted run of the same
+// driver reports its results alone, as it always did.
 func (d *Driver) Interactive(sets []testcase.Set, auto bool, in io.Reader) error {
 	if auto {
-		d.sec = d.auto
 		for _, s := range sets {
-			if _, err := d.RunSet(s); err != nil {
+			if _, err := d.runSet(s, d.auto); err != nil {
 				return err
 			}
 		}

@@ -47,7 +47,6 @@ type Driver struct {
 	lvl   string // default consistency level for rows that name none
 	cfg   msg.Config
 	epoch int64   // incremented by every flush and handed to all endpoints
-	sec   section // the sections a finished set reports
 	auto  section // the sections --auto asks for: secAuto, or secSummary
 
 	// last is whatever ran last, a benchmark included, and is what
@@ -76,6 +75,11 @@ type SetResult struct {
 	// recording for an eventual-consistency write the client only saw
 	// "accepted" for.
 	Final map[string]string
+
+	// Report is the whole report of this set, rendered section by section at
+	// the moment the set completed and never rendered again.  What each mode
+	// prints is a selection from it, and printall replays it verbatim.
+	Report Report
 }
 
 // New creates a driver.
@@ -93,7 +97,7 @@ func New(o Options) *Driver {
 	}
 	return &Driver{cl: o.Client, out: o.Out, win: w, vb: o.Verbose,
 		lvl: msg.NormLevel(o.Consistency), cfg: o.Client.Config(),
-		sec: secResults, auto: auto}
+		auto: auto}
 }
 
 // levelOf reports the consistency level a command runs at: the one the CSV row
@@ -156,9 +160,20 @@ func (d *Driver) Flush(live map[string]bool) error {
 	return nil
 }
 
-// RunSet executes one test set: flush, then each segment of transactions in
-// turn, applying the F and R commands between segments.
+// RunSet executes one test set and reports it the way the prompt does: the
+// results of every row, with the rest of the report rendered and kept for
+// printall.
 func (d *Driver) RunSet(s testcase.Set) (*SetResult, error) {
+	return d.runSet(s, secResults)
+}
+
+// runSet executes one test set: flush, then each segment of transactions in
+// turn, applying the F and R commands between segments.  When the set is over
+// the whole report is rendered once, and sec says which of its sections are
+// printed now; the rest of the buffer is what printall replays later.  The
+// selection is a parameter rather than driver state so that an automatic run
+// cannot leave the prompt reporting sets differently afterwards.
+func (d *Driver) runSet(s testcase.Set, sec section) (*SetResult, error) {
 	total := d.cfg.Clusters * d.cfg.PerCluster
 	live := s.LiveSet(total)
 	if err := d.Flush(live); err != nil {
@@ -179,7 +194,8 @@ func (d *Driver) RunSet(s testcase.Set) (*SetResult, error) {
 	res.Note = d.settle(4 * time.Second)
 	res.Final = d.finalOutcomes(res.Results)
 	d.last, d.lastSet = res, res
-	d.report(res, d.sec)
+	res.Report = d.render(res)
+	d.printf("%s", res.Report.Select(sec))
 	return res, nil
 }
 
@@ -313,7 +329,9 @@ func (d *Driver) applyControl(c testcase.Cmd) string {
 	return fmt.Sprintf("  -- %s %s --", verb, c.Node)
 }
 
-// section names one block of the report a finished set gets.
+// section names one block of the report a finished set gets.  A set is always
+// reported in full into its buffer; a section is the unit a mode selects from
+// it.
 type section uint
 
 const (
@@ -325,53 +343,90 @@ const (
 )
 
 // secAuto is the whole report: what --auto prints after every set, and what
-// the prompt's printall reprints for the set that ran last.  secSummary is
-// what --auto --summary keeps of it -- what the set did to the data and
-// whether the money still adds up, and nothing about how the protocol got
-// there.
+// the prompt's printall replays for the set that ran last.  secSummary is what
+// --auto --summary keeps of it -- what the set did to the data and whether the
+// money still adds up, and nothing about how the protocol got there.  The
+// prompt prints secResults when a set finishes and keeps the rest in the
+// buffer.
 const (
 	secAuto    = secResults | secDB | secView | secPerf | secInvariant
 	secSummary = secResults | secDB | secInvariant
 )
 
-// report prints the report of a finished set, restricted to the sections sec
-// asks for.  Everything that prints a set -- --auto, the prompt's next, the
-// prompt's printall -- goes through here, so the three cannot drift apart:
-// they differ only in which sections they ask for.
-func (d *Driver) report(r *SetResult, sec section) {
-	if sec&secResults != 0 {
-		d.reportSet(r)
-	}
-	if sec&secDB != 0 {
-		d.printf("\n")
-		d.PrintDB()
-	}
-	if sec&secView != 0 {
-		d.printf("\n")
-		d.PrintView()
-	}
-	if sec&secPerf != 0 {
-		d.printf("\n")
-		d.Performance()
-	}
-	if sec&secInvariant != 0 {
-		d.printf("\n")
-		if d.Verify() {
-			d.printf("  invariant: total balance preserved\n")
+// Report is one set's report, rendered once when the set completed: every
+// section, in the order --auto prints them.  Keeping the sections apart rather
+// than as one string is what lets --summary select from the buffer instead of
+// rendering a second, differently timed report.
+type Report []reportSection
+
+// reportSection is one block of a report: which section it is and the text it
+// rendered to.
+type reportSection struct {
+	id   section
+	text string
+}
+
+// String is the whole report, exactly as --auto printed it.
+func (rep Report) String() string { return rep.Select(secAuto) }
+
+// Select returns the sections sec asks for, in report order.  Nothing is
+// re-rendered and nothing is re-queried: a selection is a filter over text that
+// was fixed when the set ended.
+func (rep Report) Select(sec section) string {
+	var b strings.Builder
+	for _, s := range rep {
+		if s.id&sec != 0 {
+			b.WriteString(s.text)
 		}
+	}
+	return b.String()
+}
+
+// render renders every section of a finished set's report, in the order --auto
+// prints them, and returns the buffer.  This is the one moment at which a set is
+// reported: the live queries the sections make -- PrintDB, PrintView, the
+// invariant check -- all happen here, at the point an automatic run prints them,
+// and every later showing of this set is a selection from what they returned.
+// A set therefore reads the deployment exactly once, so the halves of its report
+// cannot contradict each other and nothing that happens afterwards (a bench, a
+// late reply) can change what it says.
+func (d *Driver) render(r *SetResult) Report {
+	return Report{
+		{secResults, d.capture(func() { d.reportSet(r) })},
+		{secDB, d.capture(func() { d.printf("\n"); d.PrintDB() })},
+		{secView, d.capture(func() { d.printf("\n"); d.PrintView() })},
+		{secPerf, d.capture(func() { d.printf("\n"); d.performance(r) })},
+		{secInvariant, d.capture(func() {
+			d.printf("\n")
+			if d.Verify() {
+				d.printf("  invariant: total balance preserved\n")
+			}
+		})},
 	}
 }
 
-// PrintAll reprints, for the set that ran last, exactly the report --auto
-// prints after a set.  It is the same function --auto calls, asked for every
-// section, so the prompt and the automatic run can never say different things
-// about the same set.
+// capture runs fn with the driver's output redirected into a buffer and returns
+// what it wrote.  Every print function writes through d.printf, so a section
+// rendered this way is byte for byte the text printing it would have produced.
+func (d *Driver) capture(fn func()) string {
+	prev := d.out
+	var b strings.Builder
+	d.out = &b
+	defer func() { d.out = prev }()
+	fn()
+	return b.String()
+}
+
+// PrintAll reprints the report of the set that ran last, exactly as --auto
+// printed it.  It is a replay of the buffer rendered when that set completed,
+// not a fresh look at the deployment, so it is the same bytes --auto emitted --
+// no live re-query, and nothing that has happened since can move it.
 func (d *Driver) PrintAll() {
 	if d.lastSet == nil {
 		d.printf("no set has completed yet\n")
 		return
 	}
-	d.report(d.lastSet, secAuto)
+	d.printf("%s", d.lastSet.Report)
 }
 
 // reportSet prints the heading of the set, the note the settling wait left, and
@@ -680,19 +735,26 @@ func entryList(seqs []int, phases []string) string {
 	return b.String()
 }
 
-// Performance prints throughput and average latency measured at the client.
-func (d *Driver) Performance() {
-	if d.last == nil {
+// Performance prints throughput and average latency of whatever ran last, a
+// benchmark included.  It is the prompt's command, and like the other prompt
+// commands it speaks about the live system rather than about a stored report.
+func (d *Driver) Performance() { d.performance(d.last) }
+
+// performance prints the figures of one run.  A set's report names the set's
+// own figures, which is why the run is a parameter: the section is rendered
+// while the set is still what ran last, and stays that way afterwards.
+func (d *Driver) performance(r *SetResult) {
+	if r == nil {
 		d.printf("Performance: nothing has been run yet\n")
 		return
 	}
-	s := d.last.Stats
+	s := r.Stats
 	d.printf("Performance (measured at the client, send -> reply)\n")
 	d.printf("  transactions submitted : %d\n", s.Total)
 	d.printf("  replies received       : %d\n", s.Replied)
 	d.printf("  committed              : %d\n", s.Commits)
 	if s.Accepted > 0 {
-		d.printf("  accepted (eventual)    : %d (%s)\n", s.Accepted, tallyFinal(d.last.Final))
+		d.printf("  accepted (eventual)    : %d (%s)\n", s.Accepted, tallyFinal(r.Final))
 	}
 	d.printf("  wall time              : %.3f s\n", s.Wall.Seconds())
 	d.printf("  throughput             : %.1f %s txn/s\n", s.Throughp, countedAs(s))
