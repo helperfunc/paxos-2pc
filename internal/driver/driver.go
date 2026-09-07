@@ -5,6 +5,7 @@ package driver
 
 import (
 	"bufio"
+	"bytes"
 	"fmt"
 	"io"
 	"sort"
@@ -24,8 +25,10 @@ import (
 type Config struct {
 	Auto bool
 	// Summary shortens the report --auto prints to the per-set result block
-	// and the datastore table. It does nothing on its own: --auto is the only
-	// mode that prints a report without being asked to.
+	// and the datastore table. The whole report is still rendered -- --summary
+	// selects sections of it to print, so printall can still replay the rest --
+	// and it does nothing on its own: --auto is the only mode that prints a
+	// report without being asked to.
 	Summary        bool
 	Verbose        bool
 	Sets           []int
@@ -129,10 +132,10 @@ type Driver struct {
 	// the client hub, so that a message left over from the previous set is
 	// recognisable as such wherever it lands.
 	epoch int
-	// last is the set that finished most recently, kept so that the printall
-	// prompt command can repeat the report --auto prints for it. It stays nil
-	// until a set has completed.
-	last *SetResult
+	// last is the report of the set that finished most recently, rendered when
+	// that set completed and kept so that every mode -- and the printall prompt
+	// command -- prints the same bytes. It stays nil until a set has completed.
+	last renderedReport
 }
 
 // New builds a driver.
@@ -284,10 +287,12 @@ func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
 		}
 	}
 	res.Consistent, res.Conserved, res.Comparable = d.invariants(s, res)
-	// Remember it for printall, which repeats the report of the set that
-	// finished most recently.
-	done := res
-	d.last = &done
+	// Render the whole report here, once, while the replicas still hold the
+	// state the set ended with -- this is the point --auto prints at. Every
+	// mode prints a selection of these bytes and nothing re-renders, so the
+	// prompt's printall is the --auto block for this set and not a second,
+	// later look at the deployment.
+	d.last = d.render(res)
 	return res, nil
 }
 
@@ -474,9 +479,11 @@ func equalInts(a, b []int) bool {
 // Reporting
 // ---------------------------------------------------------------------------
 
-// Section names one block of a set's report. Report takes the blocks it is to
-// print, so that --auto, --auto --summary and the printall prompt command all
-// render a set through the same function and cannot drift apart.
+// Section names one block of a set's report. A set's report is rendered once,
+// when the set completes, and what each mode prints is a selection of its
+// sections: --auto prints all of them, --auto --summary the result block and
+// the datastore table, the prompt the result block, and printall all of them
+// again -- from the same bytes, so none of them can drift apart.
 type Section uint
 
 const (
@@ -498,29 +505,73 @@ const (
 	SummarySections = SecSummary | SecDB
 )
 
-// Report prints one set's report: the sections in want, in the order the
-// assignment asks for them. It is the only place that order lives.
-func (d *Driver) Report(res SetResult, want Section) {
-	if want&SecSummary != 0 {
-		d.Summary(res)
+// renderedReport is one set's report as it was rendered when the set finished:
+// its sections in the order the assignment asks for them, each with the text it
+// produced. Keeping the text rather than the material to produce it is what
+// makes the report a single object: --auto prints all of it, --auto --summary
+// two of its sections, and printall replays every byte of it however long
+// afterwards.
+type renderedReport []renderedSection
+
+// renderedSection is one block of a rendered report.
+type renderedSection struct {
+	id   Section
+	text string
+}
+
+// text concatenates the sections in want, in report order.
+func (r renderedReport) text(want Section) string {
+	var b strings.Builder
+	for _, s := range r {
+		if s.id&want != 0 {
+			b.WriteString(s.text)
+		}
 	}
-	if want&SecDB != 0 {
-		d.PrintDB()
-	}
-	if want&SecStatus != 0 {
-		d.PrintAllStatus()
-	}
-	if want&SecView != 0 {
-		d.PrintView()
+	return b.String()
+}
+
+// render renders one set's whole report by walking the replicas once. The order
+// of the sections lives here and nowhere else: the result block, PrintDB,
+// PrintStatus, PrintView, PrintCheckpoints when checkpointing was asked for,
+// then PrintLog for all seven replicas.
+//
+// Every section is rendered whatever mode the driver is in, including
+// --auto --summary and the interactive prompt, because the sections a mode
+// does not print are exactly the ones printall has to be able to produce later
+// -- and by then the deployment may have moved on.
+func (d *Driver) render(res SetResult) renderedReport {
+	rep := renderedReport{
+		{SecSummary, d.capture(func() { d.Summary(res) })},
+		{SecDB, d.capture(d.PrintDB)},
+		{SecStatus, d.capture(d.PrintAllStatus)},
+		{SecView, d.capture(d.PrintView)},
 	}
 	// Only when checkpointing was asked for. The prompt command stays
 	// available either way, and says so when nothing was configured.
-	if want&SecCheckpoints != 0 && d.cfg.CheckpointPeriod > 0 {
-		d.PrintCheckpoints()
+	if d.cfg.CheckpointPeriod > 0 {
+		rep = append(rep, renderedSection{SecCheckpoints, d.capture(d.PrintCheckpoints)})
 	}
-	if want&SecLogs != 0 {
-		d.PrintAllLogs()
-	}
+	return append(rep, renderedSection{SecLogs, d.capture(d.PrintAllLogs)})
+}
+
+// capture returns what a print function writes instead of letting it out. The
+// driver prints from a single goroutine -- Run, the prompt and the rendering
+// above all run on it -- so lending the writer to a buffer for the duration of
+// the call is enough, and it keeps the print functions the same functions the
+// prompt commands call.
+func (d *Driver) capture(f func()) string {
+	var buf bytes.Buffer
+	prev := d.out
+	d.out = &buf
+	defer func() { d.out = prev }()
+	f()
+	return buf.String()
+}
+
+// Report prints the sections in want of the report of the set that finished
+// most recently. It never renders: the bytes were produced when the set ended.
+func (d *Driver) Report(want Section) {
+	d.printf("%s", d.last.text(want))
 }
 
 // autoSections is the report --auto prints: all of it, or, with --summary, the
@@ -532,16 +583,27 @@ func (d *Driver) autoSections() Section {
 	return AllSections
 }
 
-// PrintAll is the printall prompt command: it repeats, for the set that
-// finished most recently, the whole report --auto prints for a set. It asks
-// for AllSections rather than autoSections because --summary shortens --auto
-// and has nothing to say at a prompt that only --auto's absence produces.
+// PrintAll is the printall prompt command: it replays, for the set that
+// finished most recently, the report that was rendered when that set completed
+// -- the whole of it, byte for byte what --auto prints for a set.
+//
+// It does not go back to the replicas. That is the point of it: anything that
+// changes the deployment between the set and the command -- a 'bench' run,
+// which flushes the cluster, or a message that arrives late -- would otherwise
+// leave one half of the report describing the set and the other half describing
+// the present, and the two would contradict each other. The individual prompt
+// commands (printdb, printstatus, printlog, printview, printcheckpoints) do ask
+// the live system, which is what they are for; printall is a replay.
+//
+// It asks for AllSections rather than autoSections because --summary shortens
+// --auto and has nothing to say at a prompt that only --auto's absence
+// produces.
 func (d *Driver) PrintAll() {
 	if d.last == nil {
 		d.printf("no set has completed yet\n")
 		return
 	}
-	d.Report(*d.last, AllSections)
+	d.Report(AllSections)
 }
 
 // Summary prints the per-set result table.
@@ -811,8 +873,9 @@ func (d *Driver) Run(sets []testcase.Set, in io.Reader) error {
 		}
 		d.printf("\n#############################################################\n")
 		d.printf("Running set %d (%d transactions)\n", s.Number, len(s.Txns))
-		res, err := d.RunSet(s)
-		if err != nil {
+		// RunSet renders the set's whole report as it finishes; what follows
+		// only chooses how much of it to print.
+		if _, err := d.RunSet(s); err != nil {
 			// Setting a set up can fail, for instance because a replica has
 			// died, but that is this set's problem. Say so where the report
 			// would have been and carry on with the next one.
@@ -821,10 +884,10 @@ func (d *Driver) Run(sets []testcase.Set, in io.Reader) error {
 			continue
 		}
 		if d.cfg.Auto {
-			d.Report(res, d.autoSections())
+			d.Report(d.autoSections())
 			continue
 		}
-		d.Report(res, SecSummary)
+		d.Report(SecSummary)
 		if quit := d.prompt(rd, s); quit {
 			break
 		}
@@ -877,7 +940,9 @@ func (d *Driver) prompt(rd *bufio.Reader, s testcase.Set) bool {
 			}
 			d.PrintBench(res)
 			d.printf("\nThe cluster has been flushed for the benchmark; " +
-				"'next' starts the following set from a clean state.\n")
+				"'next' starts the following set from a clean state.\n" +
+				"printall still replays the report of the set that ran before it; " +
+				"printdb and the other print commands show the cluster as it is now.\n")
 		case "printstatus", "status":
 			if len(fields) < 2 {
 				d.PrintAllStatus()
@@ -903,10 +968,13 @@ func (d *Driver) prompt(rd *bufio.Reader, s testcase.Set) bool {
 			d.printf("  printlog [node]   log of one replica (or all)\n")
 			d.printf("  printview         every NEW-VIEW message of this set\n")
 			d.printf("  printcheckpoints  the checkpoints and state transfers of this set\n")
-			d.printf("  printall          the whole report --auto prints for a set\n")
+			d.printf("  printall          the report of the last completed set, exactly as --auto printed it\n")
 			d.printf("  bench [ops]       run the SmallBank benchmark (default %d operations)\n",
 				bench.DefaultConfig().Ops)
 			d.printf("  quit              stop\n")
+			d.printf("The five print commands ask the replicas as they are now; " +
+				"printall replays what\nwas rendered when the set finished, " +
+				"so after a benchmark the two can differ.\n")
 		default:
 			d.printf("unknown command %q; type 'help'\n", fields[0])
 		}
