@@ -73,8 +73,8 @@ printstatus all   status of every sequence number
 printview         the new-view messages exchanged            (PrintView)
 printcheckpoints  the checkpoints every node holds           (§6)
 printdb --all     the datastore including the SmallBank keys
-printall          the whole report of the last completed set, exactly as
-                  --auto prints it                           (§5)
+printall          replay the report of the last completed set, exactly as
+                  --auto printed it                          (§5)
 bench [k=v ...]   run the SmallBank benchmark                (§7)
 state             compact per-node status table
 help              show the command list
@@ -435,6 +435,15 @@ ends in an outcome somebody has reported.
   final report after the whole run, and a set with no late outcome prints
   nothing extra at all (§6.6). The `N/M replied` line keeps its old meaning:
   replies that arrived before the client gave up.
+* **Collected once, when the set's report is rendered.** A set's late outcomes
+  are taken out of the clients' tables at the one moment its report is rendered
+  (§5), along with everything else that report holds. A reply that arrives
+  while the rest of the report is being rendered is therefore not in it — it is
+  attributed to the *next* set's report, or, if there is no next set, to the
+  FINAL REPORT. Taking them empties the table, so no outcome is reported twice
+  and none is dropped: every request still ends in exactly one reported state,
+  and which report states it is decided by that single point in time rather
+  than by when the section happened to be printed.
 
 The remaining "unknown" case is a request that was still sitting unexecuted in
 some replica's log when the run ended — for example the last transaction of
@@ -492,19 +501,41 @@ brings forward a relay that §4.8 was going to do anyway.
   AcceptLog).
 
 At the prompt each of them is a command of its own, and `printall` is all of
-them at once: it prints the whole report of the set that completed last - every
-section above, in the order `--auto` prints them, over that set's own results
-rather than a fresh measurement of them - by calling the very same function
-`--auto` calls, so the two cannot drift apart. Before any set has completed it
-says so in one line instead.
+them at once.
+
+A set's report is **rendered once, when the set completes**: the whole report —
+every section above, in the order `--auto` prints them — into a buffer of
+(section, text) pairs. That happens in every mode, at the moment `--auto` has
+always printed the report. What a mode *prints* is a selection from that
+buffer: `--auto` writes the whole of it, `--auto --summary` the summary
+sections of it, and the prompt — where the print functions are commands of
+their own — only the transactions and what §4.12 appends. `printall` then
+replays the buffer verbatim, so it is the block `--auto` printed for that set
+**byte for byte**: not a fresh measurement, and not even a second rendering,
+which would agree only up to timings and event order. Before any set has
+completed it says so in one line instead.
+
+`printall` is therefore a *replay*, and the individual commands — `printdb`,
+`printlog`, `printstatus`, `printview`, `printcheckpoints`, `state` — are the
+opposite: each queries the live system, now. The two can legitimately differ,
+and `bench` (§7) is the clearest case, since it reconnects every replica and
+drives its own operations through the log: after a `bench`, `printdb` shows a
+system with no disconnected replica and `printlog` a log full of SmallBank
+instances, while `printall` still prints the report of the last set, in the
+bytes it printed before the benchmark ran. That is what it is for. It used to
+be a hybrid — the transactions replayed, the print sections queried again — so
+anything that changed the deployment in between made the two halves of one
+block contradict each other.
 
 `--auto --summary` is the same report with most of it filtered out: each set
 prints its transactions and `PrintDB`, and nothing else - no `PrintStatus`, no
 `PrintView`, no `PrintLog`, no `PrintCheckpoints`. What §4.12 appends is still
-appended, and the final report still closes the run. The sections are chosen
-inside the one report function rather than by a second formatter, so the short
-form cannot drift from the long one either, and without `--summary` the
-`--auto` report is byte for byte what it always was (§6.6).
+appended, and the final report still closes the run. The short form is a
+selection of sections out of the same rendered buffer, not a second formatter,
+so it cannot drift from the long one either; the report is rendered in full
+even under `--summary`, which is why `printall` has the whole of it to replay
+in every mode. Without `--summary` the `--auto` report is byte for byte what it
+always was (§6.6).
 
 ---
 
@@ -914,7 +945,9 @@ for example
   new-view messages respectively with the balances in §8.
 * The driver waits for the connected replicas to converge (same execution point
   and same datastore, stable for three polls) before reporting a set, so the
-  print functions always describe a settled system.
+  print functions always describe a settled system. The set's report is
+  rendered at that moment and kept, so `printall` goes on describing that
+  settled system however far the deployment moves on afterwards (§5).
 
 ---
 
