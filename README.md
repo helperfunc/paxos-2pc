@@ -44,17 +44,36 @@ own process, and after each set drops into a prompt:
   printlog [node]    log of one replica (or all)
   printview          every NEW-VIEW message of this set
   printcheckpoints   the checkpoints and state transfers of this set
-  printall           the whole report --auto prints for a set
+  printall           the report of the last completed set, exactly as --auto printed it
   bench [ops]        run the SmallBank benchmark
   quit               stop
+
+The five print commands ask the replicas as they are now; printall replays what
+was rendered when the set finished, so after a benchmark the two can differ.
 ```
 
-`printall` repeats, for the set that finished most recently, exactly what
-`--auto` prints after a set: the result block, `PrintDB`, `PrintStatus` for
-every sequence number, `PrintView`, and `PrintLog` for all seven replicas, in
-that order. It is the same function `--auto` calls, so the two cannot drift
-apart; `internal/driver/report_test.go` compares the two renderings line for
-line. Before any set has completed it says `no set has completed yet`.
+`printall` prints, for the set that finished most recently, the report of that
+set: the result block, `PrintDB`, `PrintStatus` for every sequence number,
+`PrintView`, and `PrintLog` for all seven replicas, in that order. Before any
+set has completed it says `no set has completed yet`.
+
+**`printall` is a replay, not a second look at the cluster.** The whole report
+is rendered once, when the set completes — at the point `--auto` prints it — and
+kept as an ordered list of sections; `printall` writes those same bytes out
+again. It is therefore byte for byte what `--auto` prints for that set, however
+long afterwards it is asked for and whatever has happened to the deployment in
+between. The other prompt commands are the opposite: `printdb`, `printstatus`,
+`printlog`, `printview` and `printcheckpoints` each ask the replicas as they are
+**now**. So after a `bench` — which flushes all seven replicas and seeds them
+with SmallBank accounts — `printdb` shows the benchmark's datastore while
+`printall` still shows the set's, and the two legitimately differ. That is the
+point of the split: before the report was stored, `printall` mixed the two and
+printed a set's transaction results above a datastore belonging to whatever had
+happened since. `internal/driver/report_test.go` holds both ends of it —
+`TestPrintallRepeatsTheAutoReport` drives a real `--auto` run and compares its
+block with `printall` byte for byte, and `TestABenchmarkDoesNotChangeThePrintallReport`
+runs a benchmark between the set and the command and requires that not one byte
+of the report moves.
 
 ### The SmallBank benchmark
 
@@ -86,10 +105,12 @@ says so when it is off.
 per-transaction result lines, the transaction counts, the throughput and the
 money-conservation and agreement verdicts -- and the `PrintDB` table. Nothing
 else is printed per set: no `PrintStatus`, no `PrintView`, no `PrintLog`, no
-`PrintCheckpoints`. It is a filter on the sections of the same report function,
-not a second format, and it only has an effect with `--auto`, which is the only
-mode that prints a report without being asked to. Without it the `--auto`
-output is what it always was, and the baseline test (§10.5) holds it there.
+`PrintCheckpoints`. It is a selection of sections from the report that was
+rendered when the set completed, not a second format: the sections it leaves out
+were still rendered, and `printall` can still replay the whole of them. It only
+has an effect with `--auto`, which is the only mode that prints a report without
+being asked to. Without it the `--auto` output is what it always was, and the
+baseline test (§10.5) holds it there.
 
 ### Useful flags
 
@@ -631,10 +652,31 @@ the control RPC and render it; nothing is scraped from replica stdout.
 
 The order they are printed in after a set — the result block, `PrintDB`,
 `PrintStatus`, `PrintView`, `PrintCheckpoints` when it is on, then `PrintLog`
-for all seven replicas — lives in one place, `Driver.Report`, which takes the
-sections it is to print. `--auto` asks it for all of them, `--auto --summary`
-for the result block and `PrintDB`, and the `printall` prompt command for all
-of them again.
+for all seven replicas — lives in one place, `Driver.render`, and so does the
+walk over the replicas that produces them.
+
+`render` runs once per set, when the set completes, in every mode: interactive,
+`--auto` and `--auto --summary`. It returns the report as an ordered list of
+(section, text) pairs, which the driver keeps. In the interactive mode that
+means the seven replicas are walked before the prompt appears rather than when
+`printall` is typed — that is the cost of `printall` being a replay, and it is
+paid in the same place `--auto` has always paid it. Printing is then only a
+selection from that list — `Driver.Report` takes the sections it is to print and
+writes their stored text:
+
+| what prints | which sections |
+| --- | --- |
+| `--auto` | all of them |
+| `--auto --summary` | the result block and `PrintDB` |
+| the prompt, after a set | the result block |
+| `printall` | all of them, again |
+
+Nothing renders twice, so `printall` is the `--auto` block for that set byte for
+byte, and the sections a mode does not print are exactly the ones it can still
+be asked for later. The individual prompt commands are the live path and are
+unaffected by this: they call `PrintDB`, `PrintStatus`, `PrintLog`, `PrintView`
+and `PrintCheckpoints` directly and get the cluster as it is when they are
+typed.
 
 ---
 
