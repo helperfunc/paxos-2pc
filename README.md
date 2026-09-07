@@ -54,15 +54,49 @@ the driver exits (also on Ctrl+C).
 | `printdb` | every item modified in this set, on every node, with the shard and system totals |
 | `printview` | every `NEW-VIEW` message exchanged in this set |
 | `performance` | throughput and latency of the last run |
-| `printall` | the set that ran last, reported exactly as `--auto` reports it: the results, PrintDB, PrintView, Performance and the invariant check. Before any set has run it says `no set has completed yet` |
+| `printall` | the report of the last completed set, exactly as `--auto` printed it: the results, PrintDB, PrintView, Performance and the invariant check. Before any set has run it says `no set has completed yet` |
 | `printreshard [n]` | reshard over the last *n* transactions, then move the records |
 | `bench [options]` | the benchmark, on a freshly flushed system |
 | `status` / `verify` | per-node leader/ballot/lock summary; the global balance invariant |
 | `help` / `quit` | the command list; stop and shut the nodes down |
 
-`printall` calls the very function `--auto` calls, so a set stepped through at
-the prompt can be shown exactly as an automatic run would have shown it. Commands
-may also be piped in:
+**`printall` is a replay, not a second look.** When a set completes, the driver
+renders its whole report once — the results, PrintDB, PrintView, Performance and
+the invariant check — into a buffer, at the very point in time an automatic run
+prints it. That happens in every mode; what differs is only which sections of the
+buffer are printed then. `--auto` prints all of them, `--auto --summary` prints
+the three it keeps, and at the prompt a set prints its results and keeps the
+rest. `printall` then writes the stored buffer out verbatim, so a set stepped
+through at the prompt is shown in the same bytes `--auto` would have shown it in:
+no second query, no later timings, no difference in the order events happened to
+arrive in.
+
+The individual print commands are the opposite by design: `printdb`, `printview`,
+`printbalance`, `performance`, `status` and `verify` ask the live system, right
+now. So the two can legitimately disagree, and the clearest case is a `bench`
+between them — the benchmark flushes the deployment and runs its own workload
+over it, after which `printdb` describes the benchmark and `printall` still
+describes the set:
+
+```
+[next: set 2, 7 commands] > printall
+=== set 1 ===
+live nodes: n1, n2, n4, n5, n7, n8
+  ...
+PrintDB: 12 modified item(s)          <- the set's twelve records
+
+[next: set 2, 7 commands] > printdb
+PrintDB: 325 modified item(s)         <- what the benchmark left behind
+```
+
+`internal/driver/report_test.go` holds all of this: that printall is byte for
+byte what the `--auto` path printed, that it still is after a benchmark has run
+in between, that the prompt's report of a set reproduces the automatic report
+saved in `tests\baseline\demo.txt`, that the buffer renders all five sections
+and each mode selects exactly the ones it should, and that an automatic run
+leaves a later prompted set reporting its results alone.
+
+Commands may also be piped in:
 
 ```
 printf 'next\nprintall\nquit\n' | shardbank.exe run --tests tests\demo.csv
@@ -103,11 +137,13 @@ shardbank.exe run --tests tests\testcases.csv     --auto --summary
 `--summary` reports each set as its `=== set N ===` heading with one line per
 row of the CSV, the `set wall time ..., X/Y committed` line, the PrintDB block
 and the `invariant:` line, and prints nothing else for it: no PrintView, no
-Performance. It is the same report function with two of its sections switched
-off, so what it does print is what a full run prints, character for character.
-Without `--auto` it does nothing, and a run with no `--summary` prints exactly
-what it printed before the flag existed — the baseline test in section 1 is
-what holds that.
+Performance. It is a **selection from the report described above**, which is
+rendered in full either way: the buffer is an ordered list of (section, text)
+pairs and the flag keeps three of the five. So what it prints is what a full run
+prints, character for character, and a `printall` on the same set still has the
+whole report to show. Without `--auto` it does nothing, and a run with no
+`--summary` prints exactly what it printed before the flag existed — the
+baseline test in section 1 is what holds that.
 
 A replica can also be started by hand:
 
@@ -836,9 +872,13 @@ at every level.
   `accepted` and what became of each of them (section 7).
 * **printall** — reprints the report of the set that ran last, exactly as
   `--auto` prints it: the results of every row, PrintDB, PrintView, Performance
-  and the invariant check. It is a filter over the one report function the
-  driver has, not a second one, so the prompt and an automatic run can never say
-  different things about the same set.
+  and the invariant check. The report is rendered once, when the set completes,
+  and printall writes that buffer out again verbatim — byte for byte the block
+  `--auto` emitted, with no live re-query. The prompt and an automatic run
+  therefore cannot say different things about the same set, and neither can the
+  two halves of one report: the whole of it is one reading of the deployment,
+  taken at one instant, rather than stored results next to fresh queries
+  (section 1).
 * **PrintReshard** — runs the resharding function over the recorded transaction
   history, prints the moved records as `(2007, c1, c2)` triplets, then performs
   the movement.
