@@ -205,7 +205,7 @@ Fourteen CTest entries, all green (about 3 minutes in total):
 | `checkpoint` | the whole test file at a small checkpoint period, the in-dark replica of set 4 restored by a state transfer, and `PrintCheckpoints` (§15.1) | 23 s |
 | `fastpath` | full certificates from both ends, the safety condition, the cross-view bookkeeping, and which sets can take the fast path at all (§15.2) | 23 s |
 | `tsig` | Shoup's scheme on its own: shares and their proofs, any *t* of *n* combining to the same signature, a corrupted share found and dropped (§15.3) | 1.6 s |
-| `threshold` | whole sets with the scheme on, a sign attacker losing only its own share, and the certificate sizes (§15.3) | 5.7 s |
+| `threshold` | whole sets with the scheme on, a sign attacker losing only its own share, and the certificate sizes (§15.3) | 7.1 s |
 | `bench` | the SmallBank workload generator and measurement, then the benchmark end to end against seven replicas (§15.4) | 3.4 s |
 | `process` | seven real replica processes over TCP, and the shutdown guarantee | 17 s |
 
@@ -800,7 +800,9 @@ is the part that matters — **its timers keep running while it is absent**,
 because a timer callback is a wakeup rather than work. That asymmetry is exactly
 what an oversubscribed machine does to a replica, and it is what the `time`
 attack cannot express. `test/test_viewchange.cpp` uses it to reproduce the storm
-on demand; nothing on the command line turns it on.
+on demand, and `test/test_threshold.cpp` uses it the other way round — to fix
+which replicas the leader can hear from, and so turn a race into a certainty
+(§15.3). Nothing on the command line turns it on.
 
 ### 9.2 A replica that is not in the set
 
@@ -1225,6 +1227,18 @@ attacker produces. The collector does not pay for the proofs on the happy path:
 Verifying the combined signature is two orders of magnitude cheaper than
 verifying one proof, so the collector combines optimistically, checks the
 result, and only then verifies proofs and retries without the shares that fail.
+
+That optimism is also why the end-to-end test of a sign attacker has to put the
+attacker's share **into the collector's hands**: a collector that reached its
+quorum out of five good shares never looks at the sixth, so nothing is dropped
+and nothing is counted, and the run is correct in every other respect. Which
+five arrived first is a race, and it is one the test lost 9 times in 150 runs
+with two other suites running beside it. `test/test_threshold.cpp` settles it
+with the stall hook of §9.1.1 rather than with a longer wait: `n6` and `n7` hold
+everything they send, so the leader cannot reach `2f+1` prepares without `n5`'s
+among them, the four good shares it is then left with are one short of the
+threshold, and the sixth share — the one that lets it finish and report the drop
+— is what the stall releases.
 
 The fast path gets a **second, n-of-n key** rather than reusing the quorum one: a
 combined `2f+1` signature proves five signers and no more. The two keys share a

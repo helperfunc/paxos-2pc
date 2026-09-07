@@ -183,6 +183,40 @@ TEST_CASE("a quorum signature is not a full certificate") {
                 "a 2f+1 signature passed as the n-of-n signature a full certificate is checked against");
 }
 
+namespace {
+
+// sign_attacker_config makes the collector's dropped share a certainty rather
+// than a likelihood.
+//
+// The collector is optimistic: it combines every share it holds and falls back
+// to checking the proofs one by one only when the combined signature does not
+// verify (src/node/threshold.cpp). So it can only report dropping the
+// attacker's share if it *held* it -- and it starts combining as soon as 2f+1
+// prepares have arrived. Whether n5's was among them was a race with the other
+// five, and a race this test lost 9 times in 150 runs with two other suites
+// running beside it: the certificate came out of five good shares, the set was
+// correct in every other respect, and the drop counter this case is about
+// stayed at zero.
+//
+// The stall hook (README 9.1.1) removes the race instead of widening its
+// window. With n6 and n7 holding everything they send, the leader cannot reach
+// a quorum of prepares without n2, n3, n4 *and* n5, so the attacker's share is
+// in the first combination it attempts and in every one after it. Four good
+// shares are one short of the threshold, so that first attempt yields no
+// certificate and the leader waits -- and the sixth share, the one that lets it
+// finish and report the drop, is what n6 and n7 deliver when their stall ends.
+// The stall is long enough that no plausible scheduling delay reorders it and
+// far short of the 2800ms view-change timer these settings run.
+driver::Config sign_attacker_config() {
+  driver::Config c = threshold_config();
+  c.stall_nodes = {"n6", "n7"};
+  c.stall_for = scaled(800);
+  c.stall_cycles = 1;
+  return c;
+}
+
+}  // namespace
+
 // What the Chaum-Pedersen proof is carried for: one replica corrupts all of its
 // own shares and the other six still make certificates.
 TEST_CASE("a sign attacker loses only its own share") {
@@ -195,7 +229,7 @@ TEST_CASE("a sign attacker loses only its own share") {
   set.txns.push_back(testcase::Txn{msg::ReqType::kTransfer, "A", "B", 1});
   set.txns.push_back(testcase::Txn{msg::ReqType::kTransfer, "C", "D", 2});
 
-  const Run r = run_set(set, threshold_config());
+  const Run r = run_set(set, sign_attacker_config());
 
   // Six honest replicas is still a quorum, so both transfers must go through.
   CHECK_MESSAGE(r.res.no_reply == 0, r.res.no_reply,
@@ -204,6 +238,15 @@ TEST_CASE("a sign attacker loses only its own share") {
   for (const auto& id : {"n1", "n2", "n3", "n4", "n6", "n7"}) {
     CAPTURE(id);
     CHECK(r.res.balances.at(id) == want);
+  }
+
+  // The premise the drop below is certain under: n6 and n7 really did hold
+  // their prepares back, so the leader's quorum had to contain n5's.
+  for (const auto& id : {"n6", "n7"}) {
+    CAPTURE(id);
+    CHECK_MESSAGE(joined(r.logs.at(id).lines).find("stall hook: holding everything this replica sends") !=
+                      std::string::npos,
+                  id, " never stalled, so which shares the collector held was a race after all");
   }
 
   // And the collector says it dropped the attacker's shares rather than failing
