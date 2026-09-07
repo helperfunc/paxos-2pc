@@ -109,23 +109,69 @@ struct SetResult {
   std::vector<std::string> unreachable;
 };
 
-// Sections says which parts of a set's report Driver::report prints. It is a
-// filter on the one report, not a second report: --summary leaves sections out
-// rather than formatting anything differently, so a line that appears in both
-// reports is the same line.
+// Section names one part of a set's report, in the order the report has them.
+enum class Section {
+  kSummary,      // the === Set N === block and the per-transaction results
+  kDb,           // PrintDB
+  kStatus,       // PrintStatus for every sequence number
+  kView,         // PrintView
+  kCheckpoints,  // PrintCheckpoints, and only when checkpointing is on
+  kLogs,         // PrintLog for every replica
+};
+
+// Part is one section of a report: which section it is, and the bytes it
+// produced when it was rendered.
+struct Part {
+  Section id;
+  std::string text;
+};
+
+// Report is one completed set's whole report, rendered once, when the set
+// finished, into an ordered list of sections. Everything printed afterwards --
+// the --auto block, the shorter --auto --summary block, the summary the prompt
+// shows when a set ends, and the prompt's 'printall' -- is a selection out of
+// this list, so no two of them can disagree and none of them re-measures a
+// deployment that has moved on since.
+using Report = std::vector<Part>;
+
+// Sections says which parts of a rendered Report get printed. It is a filter on
+// the one report, not a second report: --summary leaves sections out rather
+// than formatting anything differently, so a line that appears in both reports
+// is the same line -- the same bytes, from the one rendering.
 struct Sections {
-  bool summary = true;      // the === Set N === block and the per-transaction results
-  bool db = true;           // PrintDB
-  bool status = true;       // PrintStatus for every sequence number
-  bool view = true;         // PrintView
-  bool checkpoints = true;  // PrintCheckpoints, and only when checkpointing is on
-  bool logs = true;         // PrintLog for every replica
+  bool summary = true;
+  bool db = true;
+  bool status = true;
+  bool view = true;
+  bool checkpoints = true;
+  bool logs = true;
+
+  bool has(Section s) const {
+    switch (s) {
+      case Section::kSummary:
+        return summary;
+      case Section::kDb:
+        return db;
+      case Section::kStatus:
+        return status;
+      case Section::kView:
+        return view;
+      case Section::kCheckpoints:
+        return checkpoints;
+      case Section::kLogs:
+        return logs;
+    }
+    return false;
+  }
 
   // all is the --auto block, which is also what the prompt's 'printall' prints.
   static Sections all() { return Sections{}; }
   // brief is what --auto --summary leaves: what the set did, and the datastore
   // every replica ended it with.
   static Sections brief() { return Sections{true, true, false, false, false, false}; }
+  // at_prompt is what the interactive run prints when a set finishes: the
+  // summary alone, because the prompt's own commands print the rest on demand.
+  static Sections at_prompt() { return Sections{true, false, false, false, false, false}; }
 };
 
 // Sink is where the driver writes its report.
@@ -149,15 +195,21 @@ class Driver {
   // in supplies the interactive commands; it may be null in auto mode.
   std::expected<void, std::string> run(const std::vector<testcase::Set>& sets, std::istream* in);
 
-  // report prints one completed set the way --auto prints it: the summary, then
-  // the print functions, in the order --auto has always printed them. --auto
-  // and the prompt's 'printall' both come through here, so the two cannot drift
-  // apart. sections is how --summary shortens the block; it never changes how a
-  // section that is printed is printed.
-  void report(const SetResult& res, Sections sections = Sections::all());
-  // print_all is the prompt's 'printall': the whole --auto block for the set
-  // that finished last, or a line saying that no set has.
+  // render builds one completed set's whole report -- the summary, then the
+  // print functions, in the order --auto has always printed them -- into a
+  // buffer, asking the replicas once. Every mode calls it, at the moment the
+  // set finishes, which is the moment --auto has always rendered at.
+  Report render(const SetResult& res);
+  // emit prints a selection of an already rendered report. Nothing is
+  // formatted here and nothing is asked of the replicas: a section is the bytes
+  // render produced for it.
+  void emit(const Report& rep, Sections sections = Sections::all());
+  // print_all is the prompt's 'printall': the report of the last completed set,
+  // exactly as --auto printed it, replayed from the buffer -- or a line saying
+  // that no set has completed.
   void print_all();
+  // last_report is the buffer 'printall' replays, empty until a set has run.
+  const Report* last_report() const { return last_ ? &*last_ : nullptr; }
 
   void summary(const SetResult& res);
   void print_db();
@@ -190,6 +242,9 @@ class Driver {
   void printf_(std::format_string<A...> fmt, A&&... a) {
     out_(std::format(fmt, std::forward<A>(a)...));
   }
+  // capture runs one print function with the sink diverted into a string, so
+  // that a section can be rendered now and printed later, unchanged.
+  std::string capture(const std::function<void()>& fn);
   int next_flush_epoch();
   // await_quiescence waits until no replica has executed anything for a short
   // while, so that the datastores compared afterwards are the ones the set
@@ -206,9 +261,9 @@ class Driver {
   // The flushes this driver has performed, used only when cfg_.first_epoch is
   // set.
   int flushes_ = 0;
-  // The set that finished last, which is the one 'printall' reports on. It is
-  // empty until a set has run.
-  std::optional<SetResult> last_;
+  // The report of the set that finished last, rendered when it finished. It is
+  // what 'printall' replays and it is empty until a set has run.
+  std::optional<Report> last_;
 };
 
 }  // namespace driver

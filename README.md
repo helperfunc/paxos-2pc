@@ -64,18 +64,29 @@ own process, and after each set drops into a prompt:
   printlog [node]    log of one replica (or all)
   printview          every NEW-VIEW message of this set
   printcheckpoints   the checkpoints and state transfers of this set
-  printall           everything --auto prints for the set that finished last
+  printall           the report of the last completed set, exactly as --auto printed it
   bench [ops]        run the SmallBank benchmark (default 200 operations)
   quit               stop
 ```
 
-`printall` is the whole `--auto` block for the set that has just finished: the
-same sections in the same order, printed by the same function `--auto` calls, so
-the prompt and `--auto` cannot drift apart. It prints `no set has completed yet`
-if it is somehow reached before a set has run, and — like every other print
-command — it asks the replicas for their state when it runs, so a `bench` at the
-prompt, which flushes them, is reflected in the tables it prints afterwards. The
-prompt reads its commands from standard input, so the command works piped:
+`printall` is a **replay**. When a set finishes, the driver renders that set's
+whole report — the `=== Set N ===` summary and then every print function, in the
+`--auto` order — into a buffer, and it does that in every mode, at the moment
+`--auto` would have printed it. `printall` writes that buffer out unchanged, so
+what it prints is byte for byte the block `--auto` printed for the same set: no
+second rendering, no second measurement, nothing that can drift. It prints
+`no set has completed yet` if it is somehow reached before a set has run.
+
+The individual print commands — `printdb`, `printstatus`, `printlog`,
+`printview`, `printcheckpoints` — are the other thing: each one asks the
+replicas **now**. So the two can legitimately disagree, and after a `bench` at
+the prompt they will: the benchmark flushes all seven replicas and re-seeds
+their datastores, so `printdb` shows the benchmark's cluster while `printall`
+still shows the report of the set that ran before it. That is the intended
+reading — `printall` is the record of a set, the print commands are the state of
+the deployment.
+
+The prompt reads its commands from standard input, so the command works piped:
 
 ```bash
 printf 'printall\nquit\n' | build/pbftbank_cpp.exe run --tests tests/demo.csv --sets 1
@@ -103,12 +114,15 @@ a glance, about 290 lines instead of about 3,250:
 .\build\pbftbank_cpp.exe run --tests tests\testcases.csv --auto --summary
 ```
 
-It is a filter on the one report, not a second one: `--summary` chooses which
-sections `Driver::report` prints and changes nothing about how any of them is
-printed, so a line that appears in both reports is the same line. Without it the
-`--auto` output is what it has always been, which §15.5's baseline test pins.
-`--summary` on its own does nothing: the prompt prints these sections one
-command at a time, and its `printall` is defined as the whole `--auto` block.
+It is a filter on the one report, not a second one. The report of a set is
+rendered once, when the set finishes, as an ordered list of (section, text)
+pairs; `--summary` selects two of those sections out of that list and prints
+them as they were rendered. So a line that appears in both reports is not merely
+the same line, it is the same bytes, and the short report cannot fall out of
+step with the long one because there is nothing to keep in step. Without the
+flag the `--auto` output is what it has always been, which §15.5's baseline test
+pins. `--summary` on its own does nothing: the prompt prints these sections one
+command at a time, and its `printall` is the whole block.
 
 ### Run the SmallBank benchmark
 
@@ -187,7 +201,7 @@ Fourteen CTest entries, all green (about 3 minutes in total):
 | `integration` | both CSV files replayed end to end in one process, plus the set-7, agreement-check and failure-handling regressions | 49 s |
 | `viewchange` | set 10 run against the stall hook (§9.1.1): a slow leader must not be deposed, a view change that does fire must not cost a request, and the progress rule against a fixed budget under the same squeeze | 14 s |
 | `baseline` | both CSV files on the shipped defaults, compared line for line with the report the plain two-phase protocol produced before any bonus feature existed (§15.5) | 46 s |
-| `report` | the prompt's `printall` against the block `--auto` prints for the same set, and the sections `--auto --summary` keeps and drops | 15 s |
+| `report` | the prompt's `printall` against the block `--auto` prints for the same set — byte for byte, and with a `bench` flushing the cluster in between — and the sections `--auto --summary` keeps and drops | 4.4 s |
 | `checkpoint` | the whole test file at a small checkpoint period, the in-dark replica of set 4 restored by a state transfer, and `PrintCheckpoints` (§15.1) | 23 s |
 | `fastpath` | full certificates from both ends, the safety condition, the cross-view bookkeeping, and which sets can take the fast path at all (§15.2) | 23 s |
 | `tsig` | Shoup's scheme on its own: shares and their proofs, any *t* of *n* combining to the same signature, a corrupted share found and dropped (§15.3) | 1.6 s |
@@ -625,11 +639,26 @@ the control channel and render it; nothing is scraped from replica stdout.
   checkpointing is on; with it off the command says so rather than printing an
   empty report.
 
-`printall` is not a sixth print function: it is the prompt command that prints
-all of the above for the set that has just finished, in the order and the
-format `--auto` prints them, by calling the one function `--auto` calls. That
-includes the rule about `PrintCheckpoints`, so what `printall` shows depends on
-the same flags `--auto`'s block depends on.
+`printall` is not a sixth print function, and it does not call the five above.
+When a set completes, `Driver::render` runs all of them once, into a buffer of
+(section, text) pairs — the summary, `PrintDB`, `PrintStatus`, `PrintView`,
+`PrintCheckpoints` when checkpointing is on, and `PrintLog` for all seven
+replicas, in the `--auto` order. That is where every one of those sections is
+measured, in every mode, and everything printed for the set afterwards is a
+selection out of that buffer:
+
+| what prints | which sections |
+| --- | --- |
+| `--auto` | all of them |
+| `--auto --summary` | the summary and `PrintDB` |
+| the prompt, when a set finishes | the summary |
+| `printall` | all of them, again |
+
+So `printall` is the `--auto` block for that set byte for byte, and the rule
+about `PrintCheckpoints` applies to it because the section is only rendered into
+the buffer when `--checkpoint-period` switched checkpointing on. The five print
+functions remain prompt commands in their own right, and those *do* ask the
+replicas when they are typed; §1 has what that means after a `bench`.
 
 ---
 

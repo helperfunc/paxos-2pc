@@ -488,19 +488,60 @@ void Driver::print_checkpoints() {
   }
 }
 
-// report prints one completed set the way --auto prints it. Both --auto and the
-// prompt's 'printall' call it, so neither can grow a section the other does not
-// have, and --summary is a section left out here rather than a second formatter
-// that would have to be kept in step with this one.
-void Driver::report(const SetResult& res, Sections sections) {
-  if (sections.summary) summary(res);
-  if (sections.db) print_db();
-  if (sections.status) print_all_status();
-  if (sections.view) print_view();
-  // Only when checkpointing was asked for. The prompt command stays available
-  // either way, and says so when nothing was configured.
-  if (sections.checkpoints && cfg_.checkpoint_period > 0) print_checkpoints();
-  if (sections.logs) print_all_logs();
+namespace {
+
+// SinkGuard diverts a sink into a string for as long as it lives and puts the
+// old one back afterwards, whatever happens in between.
+class SinkGuard {
+ public:
+  SinkGuard(Sink* slot, std::string* into) : slot_(slot), saved_(std::move(*slot)) { *slot_ = string_sink(into); }
+  ~SinkGuard() { *slot_ = std::move(saved_); }
+  SinkGuard(const SinkGuard&) = delete;
+  SinkGuard& operator=(const SinkGuard&) = delete;
+
+ private:
+  Sink* slot_;
+  Sink saved_;
+};
+
+}  // namespace
+
+std::string Driver::capture(const std::function<void()>& fn) {
+  std::string text;
+  SinkGuard guard(&out_, &text);
+  fn();
+  return text;
+}
+
+// render builds a completed set's whole report -- every section, in the order
+// --auto has always printed them -- and hands back the buffer. It is called
+// once per set, at the moment the set finishes, in every mode, so that the
+// replicas are asked exactly once and everything printed for that set
+// afterwards is a selection out of these bytes rather than a fresh measurement.
+// That is what makes 'printall' the --auto block and not merely something that
+// resembles it: a 'bench' at the prompt moves the deployment on, and the report
+// of the set that ran before it does not move with it.
+Report Driver::render(const SetResult& res) {
+  Report rep;
+  auto into = [&](Section id, auto&& fn) { rep.push_back(Part{id, capture(fn)}); };
+  into(Section::kSummary, [&] { summary(res); });
+  into(Section::kDb, [&] { print_db(); });
+  into(Section::kStatus, [&] { print_all_status(); });
+  into(Section::kView, [&] { print_view(); });
+  // Only when checkpointing was asked for; a section that is not part of the
+  // block is not rendered into it. The prompt command stays available either
+  // way, and says so when nothing was configured.
+  if (cfg_.checkpoint_period > 0) into(Section::kCheckpoints, [&] { print_checkpoints(); });
+  into(Section::kLogs, [&] { print_all_logs(); });
+  return rep;
+}
+
+// emit prints the selected sections of a rendered report, in the order they
+// were rendered. --summary is a section left out here rather than a second
+// formatter that would have to be kept in step with the first.
+void Driver::emit(const Report& rep, Sections sections) {
+  for (const auto& part : rep)
+    if (sections.has(part.id)) out_(part.text);
 }
 
 void Driver::print_all() {
@@ -508,7 +549,7 @@ void Driver::print_all() {
     printf_("no set has completed yet\n");
     return;
   }
-  report(*last_);
+  emit(*last_);
 }
 
 // ---------------------------------------------------------------------------
@@ -531,12 +572,17 @@ std::expected<void, std::string> Driver::run(const std::vector<testcase::Set>& s
       failed.push_back(s.number);
       continue;
     }
-    last_ = *res;
+    // The whole report is rendered here, when the set completes, whatever the
+    // mode: --auto renders it because this is where --auto prints, and the
+    // prompt renders it because 'printall' has to be able to hand back these
+    // bytes later. What differs between the modes is only which of the rendered
+    // sections are printed now.
+    last_ = render(*res);
     if (cfg_.auto_run) {
-      report(*res, cfg_.summary_only ? Sections::brief() : Sections::all());
+      emit(*last_, cfg_.summary_only ? Sections::brief() : Sections::all());
       continue;
     }
-    summary(*res);
+    emit(*last_, Sections::at_prompt());
     if (in == nullptr) continue;
     if (prompt(*in, s)) break;
   }
@@ -623,7 +669,7 @@ bool Driver::prompt(std::istream& in, const testcase::Set& s) {
       printf_("  printlog [node]   log of one replica (or all)\n");
       printf_("  printview         every NEW-VIEW message of this set\n");
       printf_("  printcheckpoints  the checkpoints and state transfers of this set\n");
-      printf_("  printall          everything --auto prints for the set that finished last\n");
+      printf_("  printall          the report of the last completed set, exactly as --auto printed it\n");
       printf_("  bench [ops]       run the SmallBank benchmark (default {} operations)\n", bench::Config{}.ops);
       printf_("  quit              stop\n");
     } else {
