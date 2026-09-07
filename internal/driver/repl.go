@@ -52,8 +52,9 @@ const helpText = `commands:
   printstatus all   print the status of every sequence number
   printview         print the new-view messages exchanged (PrintView)
   printcheckpoints  print the checkpoints every node holds (PrintCheckpoints)
-  printall          print the whole report of the last completed set, exactly
-                    as --auto prints it
+  printall          the report of the last completed set, exactly as --auto
+                    printed it: a replay of what was rendered when the set
+                    completed, not a fresh query like the commands above
   bench [k=v ...]   run the SmallBank benchmark; keys: ops, accounts, hot,
                     skew, concurrency, initial, seed
   state             print a compact per-node status table

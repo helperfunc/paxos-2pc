@@ -52,13 +52,12 @@ type Runner struct {
 
 	live map[string]bool
 
-	// The set that was run last, kept so that its report can be printed again
-	// by the prompt's printall.
-	outcomes []client.Outcome     // what its transactions returned
-	elapsed  time.Duration        // how long they took
-	late     []client.LateOutcome // the late outcomes it reported
+	// The set that was run last: what its transactions returned, its number,
+	// and the report rendered when it completed. The report is kept so that
+	// the prompt's printall can replay it; it is nil until a set completes.
+	outcomes []client.Outcome
 	lastSet  int
-	reported bool // false until the first set has been reported
+	report   []reportSection
 }
 
 // NewRunner wires the client set to the cluster.
@@ -168,7 +167,7 @@ func (r *Runner) RunSet(s testcase.Set) {
 	elapsed := hrtime.Since(start)
 
 	r.waitConverge(r.opts.ConvergeTimeout)
-	r.reportSet(s, elapsed)
+	r.reportSet(elapsed)
 }
 
 func (r *Runner) failLeader() {
@@ -262,53 +261,144 @@ func (r *Runner) snapshotLive() (string, bool) {
 	return strings.Join(parts, ";"), agree
 }
 
-// sections selects which of the print functions a set report dumps. --auto has
-// always dumped every one of them; --summary keeps the datastore alone, and at
-// the prompt none of them belong in the report, because they are commands.
-type sections uint
+// ------------------------------------------------------------- the set report
+//
+// A set's report is rendered once, when the set completes: the whole report,
+// every section, in every mode. What a mode prints is a selection from what
+// was rendered - --auto prints all of it, --auto --summary the transactions
+// and the datastore, and at the prompt the print functions are commands of
+// their own, so the report itself prints only the transactions and what §4.12
+// appends.
+//
+// printall then replays the stored sections verbatim, which is what makes it
+// *identical* to the --auto block of that set rather than merely equivalent to
+// it: nothing is formatted twice, and nothing is measured again, so anything
+// that changes the deployment afterwards - a bench, a late reply - cannot make
+// the two halves of the block contradict each other.
+
+// sectionID identifies one section of a set report.
+type sectionID uint
 
 const (
-	secDB sections = 1 << iota
+	secTransactions sectionID = iota
+	secDB
 	secCheckpoints
 	secView
 	secStatus
 	secLog
-
-	sectionsNone    sections = 0
-	sectionsSummary          = secDB
-	sectionsFull             = secDB | secCheckpoints | secView | secStatus | secLog
+	secLate
 )
 
-// autoSections is what the report of a set that has just run dumps.
-func (r *Runner) autoSections() sections {
+// reportSection is one rendered section: what it is, and the text it rendered
+// to, ready to be written out as it stands.
+type reportSection struct {
+	id   sectionID
+	text string
+}
+
+// sectionSet is a set of section ids: which sections of a rendered report get
+// printed.
+type sectionSet uint
+
+func (s sectionSet) has(id sectionID) bool { return s&(1<<id) != 0 }
+
+const (
+	// At the prompt: the per-transaction results, and the late outcomes §4.12
+	// appends. The print functions are commands there, so the report does not
+	// dump them - but it has still rendered them, for printall.
+	sectionsPrompt sectionSet = 1<<secTransactions | 1<<secLate
+	// --auto --summary: those plus the datastore, and nothing else.
+	sectionsSummary = sectionsPrompt | 1<<secDB
+	// --auto, and printall: the whole report, whatever sections it holds. Not
+	// a list, so that a section added later cannot be left out of the replay.
+	sectionsAll = ^sectionSet(0)
+)
+
+// printedSections is the part of a set's report this mode prints.
+func (r *Runner) printedSections() sectionSet {
 	switch {
 	case !r.opts.Auto:
-		return sectionsNone
+		return sectionsPrompt
 	case r.opts.Summary:
 		return sectionsSummary
 	default:
-		return sectionsFull
+		return sectionsAll
 	}
 }
 
-// reportSet reports the set that has just run, and keeps what printReport
-// needs to print the same report again for printall.
-func (r *Runner) reportSet(s testcase.Set, elapsed time.Duration) {
-	r.elapsed = elapsed
-	// Taken once, here, rather than where they are printed: they are this
-	// set's, and printall has to be able to print the same section again.
-	r.late = r.clients.TakeLate()
-	r.reported = true
-	r.printReport(r.autoSections())
-	_ = s
+// reportSet renders the report of the set that has just run and prints the
+// part of it this mode shows. Rendering happens here, where --auto has always
+// printed the report, so the plain --auto output is unchanged and every
+// section describes the same moment: the one the set completed at.
+func (r *Runner) reportSet(elapsed time.Duration) {
+	r.report = r.renderReport(elapsed)
+	r.printSections(r.report, r.printedSections())
 }
 
-// printReport prints the report of the set that ran last: its transaction
-// results, then the sections sec selects, then the late outcomes. It is the
-// only place a set report is formatted - --auto asks for every section,
-// --auto --summary for the datastore alone, and the prompt's printall prints
-// the whole of it again - so the three cannot drift apart.
-func (r *Runner) printReport(sec sections) {
+// renderReport formats the whole report of the set that ran last - every
+// section, in the order --auto prints them - without printing any of it. It is
+// the only place a set report is formatted, and the only place the replicas
+// are read for one.
+func (r *Runner) renderReport(elapsed time.Duration) []reportSection {
+	// Collected once, here: they are this set's late outcomes, and the report
+	// is rendered from them. One that arrives while the rest of the report is
+	// being rendered is not lost - it belongs to the next set's report, or to
+	// the final one (§4.12).
+	late := r.clients.TakeLate()
+
+	var out []reportSection
+	add := func(id sectionID, print func()) {
+		if text := r.render(print); text != "" {
+			out = append(out, reportSection{id: id, text: text})
+		}
+	}
+	add(secTransactions, func() { r.printTransactions(elapsed) })
+	add(secDB, func() { r.PrintDB(false) })
+	if r.opts.CheckpointPeriod > 0 {
+		// Checkpointing is a bonus feature: with it off there is nothing to
+		// say, and the default report must stay what it always was (§6.6).
+		add(secCheckpoints, r.PrintCheckpoints)
+	}
+	add(secView, r.PrintView)
+	add(secStatus, r.PrintStatusAll)
+	for _, id := range r.cluster.Nodes() {
+		add(secLog, func() { r.PrintLog(id) })
+	}
+	// Last, and only if there are any: the late outcomes are an addition to
+	// this report, so they are appended after every section the set has always
+	// printed rather than displacing one of them.
+	add(secLate, func() { r.printLate(late) })
+	return out
+}
+
+// render runs one print function with the driver's output captured, and hands
+// back what it printed. The very same functions the prompt's commands call do
+// the formatting, so a rendered section is byte for byte what printing it
+// directly would have produced. Reports are rendered from the goroutine that
+// runs the sets, which is the only one that ever prints, so the swap is safe.
+func (r *Runner) render(print func()) string {
+	var b strings.Builder
+	prev := r.out
+	r.out = &b
+	defer func() { r.out = prev }()
+	print()
+	return b.String()
+}
+
+// printSections writes out the sections sel selects, verbatim. They were
+// rendered when the set completed; nothing here formats anything, and nothing
+// here asks the replicas anything.
+func (r *Runner) printSections(secs []reportSection, sel sectionSet) {
+	for _, sec := range secs {
+		if sel.has(sec.id) {
+			_, _ = io.WriteString(r.out, sec.text)
+		}
+	}
+}
+
+// printTransactions prints what the set's transactions returned: one line per
+// transaction, the totals, and a warning if the connected replicas disagree.
+func (r *Runner) printTransactions(elapsed time.Duration) {
 	r.printf("\n-- transactions --\n")
 	var lat time.Duration
 	done := 0
@@ -323,50 +413,32 @@ func (r *Runner) printReport(sec sections) {
 	if done > 0 {
 		r.printf("  %d/%d replied, avg latency %.0f ms, throughput %.1f txn/s (wall %.2fs)\n",
 			done, len(r.outcomes), float64(lat.Microseconds())/1000/float64(done),
-			float64(done)/r.elapsed.Seconds(), r.elapsed.Seconds())
+			float64(done)/elapsed.Seconds(), elapsed.Seconds())
 	} else if len(r.outcomes) > 0 {
-		r.printf("  0/%d replied (wall %.2fs)\n", len(r.outcomes), r.elapsed.Seconds())
+		r.printf("  0/%d replied (wall %.2fs)\n", len(r.outcomes), elapsed.Seconds())
 	}
 	if _, agree := r.snapshotLive(); !agree {
 		r.printf("  WARNING: connected replicas do not agree on the datastore\n")
 	}
-	if sec&secDB != 0 {
-		r.PrintDB(false)
-	}
-	if sec&secCheckpoints != 0 && r.opts.CheckpointPeriod > 0 {
-		r.PrintCheckpoints()
-	}
-	if sec&secView != 0 {
-		r.PrintView()
-	}
-	if sec&secStatus != 0 {
-		r.PrintStatusAll()
-	}
-	if sec&secLog != 0 {
-		for _, id := range r.cluster.Nodes() {
-			r.PrintLog(id)
-		}
-	}
-	// Last, and only if there are any: the late outcomes are an addition to
-	// this report, so they are appended after every section the set has always
-	// printed rather than displacing one of them.
-	r.printLate(r.late)
 }
 
-// PrintAll prints the whole report of the most recently completed set again:
-// the same sections --auto dumps, in the same order, from the same function.
-// It is the printall command.
+// PrintAll replays the report of the set that completed last, exactly as
+// --auto printed it: the sections rendered when that set completed, verbatim.
+// It is the printall command. The other print commands query the live system,
+// so once something has changed the deployment - a bench, or a late reply -
+// the two can legitimately differ, and it is this one that keeps saying what
+// the set did.
 func (r *Runner) PrintAll() {
-	if !r.reported {
+	if r.report == nil {
 		r.printf("no set has completed yet\n")
 		return
 	}
-	r.printReport(sectionsFull)
+	r.printSections(r.report, sectionsAll)
 }
 
 // reportLate takes the late outcomes that have arrived since they were last
-// taken and prints them. A set takes its own in reportSet; this is what the
-// final report uses for the ones that arrived after the last set.
+// taken and prints them. A set takes its own when its report is rendered; this
+// is what the final report uses for the ones that arrived after that.
 func (r *Runner) reportLate() { r.printLate(r.clients.TakeLate()) }
 
 // printLate lists the replies that arrived during this set for requests
