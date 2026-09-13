@@ -97,6 +97,18 @@ private:
     std::map<std::string, std::string> values_;
 };
 
+bool valid_resume_layout(const Flags& f)
+{
+    if (!f.flag("resume")) { return true; }
+    for (const auto* name : {"clusters", "per-cluster", "items"}) {
+        if (f.has(name) && f.number(name, 0) <= 0) {
+            std::print(std::cerr, "shardbank: --{} must be positive with --resume\n", name);
+            return false;
+        }
+    }
+    return true;
+}
+
 std::vector<std::string> split(const std::string& s, char sep)
 {
     std::vector<std::string> out;
@@ -137,6 +149,7 @@ extern "C" void on_signal(int)
 int run_node(const std::vector<std::string>& args)
 {
     const Flags f(args);
+    if (!valid_resume_layout(f)) { return 1; }
     const std::string id = f.str("id", "");
     const std::string listen = f.str("listen", "");
     if (id.empty() || listen.empty()) {
@@ -202,6 +215,7 @@ int run_node(const std::vector<std::string>& args)
 int run_driver(const std::vector<std::string>& args)
 {
     const Flags f(args);
+    if (!valid_resume_layout(f)) { return 1; }
     const std::string tests = f.str("tests", "tests/testcases.csv");
     int clusters = f.number("clusters", 3);
     int per_cluster = f.number("per-cluster", 3);
