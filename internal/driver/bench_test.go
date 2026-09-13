@@ -26,9 +26,12 @@ func sbSum(db map[string]int) (sum int, keys int) {
 // destroying any, and without touching the ten banking clients.
 func TestBenchConservesMoney(t *testing.T) {
 	h := newHarness(t)
-	res := h.runner.Bench(driver.BenchOptions{
+	res, err := h.runner.Bench(driver.BenchOptions{
 		Accounts: 8, Hot: 2, Skew: 0.8, Ops: 60, Concurrency: 4, Initial: 100, Seed: 7,
 	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	h.runner.PrintBench(res)
 
 	if res.Ops != 60 {

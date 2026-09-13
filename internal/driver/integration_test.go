@@ -74,7 +74,9 @@ func newHarnessPeriod(t *testing.T, period int) *harness {
 
 func (h *harness) runSet(s testcase.Set) {
 	h.t.Helper()
-	h.runner.RunSet(s)
+	if err := h.runner.RunSet(s); err != nil {
+		h.t.Fatal(err)
+	}
 	h.live = map[string]bool{}
 	for _, id := range s.LiveNodes {
 		h.live[id] = true

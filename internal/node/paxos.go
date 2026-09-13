@@ -94,8 +94,8 @@ func (n *Node) onRequest(e msg.Envelope, now time.Time) {
 	}
 }
 
-// noteRequest records a request the replica is waiting to execute. The
-// election timer runs exactly while this set is non-empty (spec strategy 2).
+// noteRequest records a request the replica is waiting to execute. Arrivals
+// and retransmissions do not restart the request already being timed.
 func (n *Node) noteRequest(req msg.Request, now time.Time) {
 	if req.NoOp || req.Client == "" {
 		return
@@ -146,6 +146,8 @@ func (n *Node) proposePending() {
 		}
 		n.propose(r)
 	}
+	// Pruning a superseded request may have completed the timer's owner.
+	n.updateTimer(time.Now())
 }
 
 // propose assigns the next sequence number to req and broadcasts ACCEPT. The

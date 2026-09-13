@@ -50,14 +50,17 @@ type Runner struct {
 	clients *client.Set
 	out     io.Writer
 
-	live map[string]bool
-
 	// The set that was run last: what its transactions returned, its number,
 	// and the report rendered when it completed. The report is kept so that
 	// the prompt's printall can replay it; it is nil until a set completes.
 	outcomes []client.Outcome
 	lastSet  int
 	report   []reportSection
+	// Keep progress when a control operation fails after earlier steps completed.
+	runningSet bool
+	nextStep   int
+	setElapsed time.Duration
+	lfTarget   string
 }
 
 // NewRunner wires the client set to the cluster.
@@ -81,10 +84,6 @@ func NewRunner(opts Options) *Runner {
 		opts:    opts,
 		cluster: opts.Cluster,
 		out:     opts.Out,
-		live:    make(map[string]bool),
-	}
-	for _, id := range opts.Cluster.Nodes() {
-		r.live[id] = true
 	}
 	r.clients = client.New(client.Config{
 		Clients:  opts.Clients,
@@ -118,35 +117,15 @@ func (r *Runner) Outcomes() []client.Outcome { return r.outcomes }
 // RunSet executes one test set: it applies the set's live-node list, feeds the
 // transactions to the clients (failing the leader where the file says LF), and
 // waits for the replicas to settle.
-func (r *Runner) RunSet(s testcase.Set) {
-	r.lastSet = s.Number
-	r.outcomes = nil
-	r.printf("\n================ SET %d ================\n", s.Number)
-	r.printf("live nodes: %s\n", strings.Join(s.LiveNodes, ", "))
-
-	wanted := make(map[string]bool, len(s.LiveNodes))
-	for _, id := range s.LiveNodes {
-		wanted[id] = true
+func (r *Runner) RunSet(s testcase.Set) error {
+	if r.runningSet && r.lastSet != s.Number {
+		return fmt.Errorf("set %d is unfinished; resume it or explicitly skip it", r.lastSet)
 	}
-	for _, id := range r.cluster.Nodes() {
-		_ = r.cluster.BeginSet(id, s.Number)
-	}
-	r.clients.BeginSet(s.Number)
-	// Disconnect first, then reconnect, so a quorum is never briefly oversized.
-	for _, id := range r.cluster.Nodes() {
-		if !wanted[id] {
-			_ = r.cluster.SetLive(id, false)
-			r.live[id] = false
+	if !r.runningSet {
+		if err := r.beginSet(s); err != nil {
+			return err
 		}
 	}
-	for _, id := range r.cluster.Nodes() {
-		if wanted[id] {
-			_ = r.cluster.SetLive(id, true)
-			r.live[id] = true
-		}
-	}
-	time.Sleep(r.opts.SettleAfterLive)
-
 	start := hrtime.Now()
 	var inflight []<-chan client.Outcome
 	drain := func() {
@@ -155,43 +134,117 @@ func (r *Runner) RunSet(s testcase.Set) {
 		}
 		inflight = nil
 	}
-	for _, step := range s.Steps {
+	for i := r.nextStep; i < len(s.Steps); i++ {
+		step := s.Steps[i]
 		if step.FailLead {
 			drain() // let everything issued so far finish first
-			r.failLeader()
-			continue
+			if err := r.failLeader(); err != nil {
+				r.setElapsed += hrtime.Since(start)
+				return fmt.Errorf("set %d: %w", s.Number, err)
+			}
+		} else {
+			inflight = append(inflight, r.clients.Submit(step.Txn))
 		}
-		inflight = append(inflight, r.clients.Submit(step.Txn))
+		r.nextStep = i + 1
 	}
 	drain()
-	elapsed := hrtime.Since(start)
-
+	r.setElapsed += hrtime.Since(start)
 	r.waitConverge(r.opts.ConvergeTimeout)
-	r.reportSet(elapsed)
+	r.reportSet(r.setElapsed)
+	r.runningSet = false
+	return nil
 }
 
-func (r *Runner) failLeader() {
-	leader := r.findLeader()
+func (r *Runner) beginSet(s testcase.Set) error {
+	wanted := make(map[string]bool, len(s.LiveNodes))
+	for _, id := range s.LiveNodes {
+		wanted[id] = true
+	}
+	for _, id := range r.cluster.Nodes() {
+		if err := r.cluster.BeginSet(id, s.Number); err != nil {
+			return fmt.Errorf("set %d: begin set on %s: %w", s.Number, id, err)
+		}
+	}
+	// Disconnect first, then reconnect, so a quorum is never briefly oversized.
+	for _, id := range r.cluster.Nodes() {
+		if !wanted[id] {
+			if err := r.setLive(id, false); err != nil {
+				return fmt.Errorf("set %d: %w", s.Number, err)
+			}
+		}
+	}
+	for _, id := range r.cluster.Nodes() {
+		if wanted[id] {
+			if err := r.setLive(id, true); err != nil {
+				return fmt.Errorf("set %d: %w", s.Number, err)
+			}
+		}
+	}
+	r.lastSet = s.Number
+	r.outcomes = nil
+	r.runningSet = true
+	r.nextStep = 0
+	r.setElapsed = 0
+	r.lfTarget = ""
+	r.clients.BeginSet(s.Number)
+	r.printf("\n================ SET %d ================\n", s.Number)
+	r.printf("live nodes: %s\n", strings.Join(s.LiveNodes, ", "))
+	time.Sleep(r.opts.SettleAfterLive)
+
+	return nil
+}
+
+// A failed control reply leaves the operation's outcome unknown. Stop the
+// workload and query actual node status instead of recording the requested state.
+func (r *Runner) setLive(id string, live bool) error {
+	if err := r.cluster.SetLive(id, live); err != nil {
+		action := "disconnect"
+		if live {
+			action = "reconnect"
+		}
+		return fmt.Errorf("%s %s: %w", action, id, err)
+	}
+	return nil
+}
+
+func (r *Runner) failLeader() error {
+	leader := r.lfTarget
+	retrying := leader != ""
+	if leader == "" {
+		var err error
+		leader, err = r.findLeader()
+		if err != nil {
+			return fmt.Errorf("LF: %w", err)
+		}
+		r.lfTarget = leader
+	}
 	if leader == "" {
 		r.printf("LF: no leader is currently known; nothing to fail\n")
-		return
+		return nil
 	}
-	_ = r.cluster.SetLive(leader, false)
-	r.live[leader] = false
-	r.printf("LF: failed the current leader %s\n", leader)
+	if err := r.setLive(leader, false); err != nil {
+		return fmt.Errorf("LF: %w", err)
+	}
+	if retrying {
+		r.printf("LF: confirmed disconnection of target %s\n", leader)
+	} else {
+		r.printf("LF: failed the current leader %s\n", leader)
+	}
+	r.lfTarget = ""
+	return nil
 }
 
 // findLeader asks every connected replica whether it is the leader, and falls
 // back to the node the clients believe in.
-func (r *Runner) findLeader() string {
+func (r *Runner) findLeader() (string, error) {
 	best := ""
 	var bb msg.Ballot
 	for _, id := range r.cluster.Nodes() {
-		if !r.live[id] {
-			continue
-		}
 		st, err := r.cluster.Status(id)
-		if err != nil || !st.IsLeader {
+		if err != nil {
+			return "", fmt.Errorf("status %s: %w", id, err)
+		}
+		if !st.Live || !st.IsLeader {
 			continue
 		}
 		if best == "" || st.Ballot.Cmp(bb) > 0 {
@@ -199,12 +252,18 @@ func (r *Runner) findLeader() string {
 		}
 	}
 	if best != "" {
-		return best
+		return best, nil
 	}
-	if cl := r.clients.Leader(); cl != "" && r.live[cl] {
-		return cl
+	if cl := r.clients.Leader(); cl != "" {
+		st, err := r.cluster.Status(cl)
+		if err != nil {
+			return "", fmt.Errorf("status %s: %w", cl, err)
+		}
+		if st.Live {
+			return cl, nil
+		}
 	}
-	return ""
+	return "", nil
 }
 
 type snapshot struct {
@@ -242,12 +301,12 @@ func (r *Runner) snapshotLive() (string, bool) {
 	first := ""
 	seen := false
 	for _, id := range r.cluster.Nodes() {
-		if !r.live[id] {
-			continue
-		}
 		st, err := r.cluster.Status(id)
 		if err != nil {
 			return "", false
+		}
+		if !st.Live {
+			continue
 		}
 		s := snapshot{lastExec: st.LastExec, db: msg.FormatDB(st.Balances)}
 		f := fmt.Sprintf("%d|%s", s.lastExec, s.db)
@@ -488,16 +547,16 @@ func (r *Runner) PrintDB(all bool) {
 	}
 	r.printf("\n-- PrintDB --\n")
 	for _, id := range r.cluster.Nodes() {
-		db, err := r.cluster.DB(id)
+		st, err := r.cluster.Status(id)
 		if err != nil {
 			r.printf("  %s: error: %v\n", id, err)
 			continue
 		}
 		mark := " "
-		if !r.live[id] {
+		if !st.Live {
 			mark = "*"
 		}
-		r.printf("  %s%s %s\n", id, mark, msg.FormatDBKeys(db, keys))
+		r.printf("  %s%s %s\n", id, mark, msg.FormatDBKeys(st.Balances, keys))
 	}
 	r.printf("  (* = disconnected)\n")
 }
@@ -509,15 +568,19 @@ func (r *Runner) PrintLog(id string) {
 		r.printf("\n-- PrintLog %s -- error: %v\n", id, err)
 		return
 	}
-	st, _ := r.cluster.Status(id)
-	r.printf("\n-- PrintLog %s -- (live=%v leader=%v view=%s lastExec=%d pending=%d)\n",
-		id, st.Live, st.IsLeader, st.Ballot, st.LastExec, st.Pending)
-	if st.Checkpoint > 0 {
+	st, statusErr := r.cluster.Status(id)
+	if statusErr != nil {
+		r.printf("\n-- PrintLog %s -- (status unavailable: %v)\n", id, statusErr)
+	} else {
+		r.printf("\n-- PrintLog %s -- (live=%v leader=%v view=%s lastExec=%d pending=%d)\n",
+			id, st.Live, st.IsLeader, st.Ballot, st.LastExec, st.Pending)
+	}
+	if statusErr == nil && st.Checkpoint > 0 {
 		r.printf("  checkpointed through %d (every entry at or below it is discarded)\n",
 			st.Checkpoint)
 	}
 	if len(lines) == 0 {
-		if st.Checkpoint > 0 {
+		if statusErr == nil && st.Checkpoint > 0 {
 			r.printf("  (nothing above the checkpoint)\n")
 			return
 		}
@@ -534,29 +597,45 @@ func (r *Runner) PrintLog(id string) {
 func (r *Runner) PrintStatus(seq int) {
 	r.printf("\n-- PrintStatus seq=%d --\n", seq)
 	var parts []string
+	unavailable := false
 	for _, id := range r.cluster.Nodes() {
 		s, err := r.cluster.SeqStatus(id, seq)
 		if err != nil {
 			s = "?"
+			unavailable = true
 		}
 		parts = append(parts, fmt.Sprintf("%s:%s", id, s))
 	}
 	r.printf("  %s\n", strings.Join(parts, "  "))
+	if unavailable {
+		r.printf("  (? = unavailable: control call failed)\n")
+	}
 }
 
 // PrintStatusAll prints a status table covering every sequence number any
 // replica has heard of.
 func (r *Runner) PrintStatusAll() {
 	high := 0
+	var unavailable []string
 	for _, id := range r.cluster.Nodes() {
 		st, err := r.cluster.Status(id)
+		if err != nil {
+			unavailable = append(unavailable, id)
+		}
 		if err == nil && st.MaxSeq > high {
 			high = st.MaxSeq
 		}
 	}
 	r.printf("\n-- PrintStatus (all sequence numbers) --\n")
+	if len(unavailable) > 0 {
+		r.printf("  status unavailable for %s: control call failed\n", strings.Join(unavailable, ", "))
+	}
 	if high == 0 {
-		r.printf("  (no instances yet)\n")
+		if len(unavailable) > 0 {
+			r.printf("  (no sequence numbers available from the responding nodes)\n")
+		} else {
+			r.printf("  (no instances yet)\n")
+		}
 		return
 	}
 	r.printf("  seq  %s\n", strings.Join(r.cluster.Nodes(), "  "))

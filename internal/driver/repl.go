@@ -31,7 +31,9 @@ func (r *Runner) Run(in io.Reader) error {
 	sets := r.selected()
 	if r.opts.Auto {
 		for _, s := range sets {
-			r.RunSet(s)
+			if err := r.RunSet(s); err != nil {
+				return err
+			}
 		}
 		r.printf("\nAll %d sets complete.\n", len(sets))
 		r.FinalReport()
@@ -88,7 +90,10 @@ func (r *Runner) repl(in io.Reader, sets []testcase.Set) error {
 				r.printf("no sets left\n")
 				continue
 			}
-			r.RunSet(sets[idx])
+			if err := r.RunSet(sets[idx]); err != nil {
+				r.printf("run: %v\n", err)
+				continue
+			}
 			idx++
 		case "skip":
 			if idx >= len(sets) {
@@ -96,6 +101,11 @@ func (r *Runner) repl(in io.Reader, sets []testcase.Set) error {
 				continue
 			}
 			r.printf("skipping set %d\n", sets[idx].Number)
+			if r.runningSet && r.lastSet == sets[idx].Number {
+				r.runningSet = false
+				r.nextStep = 0
+				r.lfTarget = ""
+			}
 			idx++
 		case "printdb", "db":
 			all := len(fields) > 1 &&
@@ -107,7 +117,12 @@ func (r *Runner) repl(in io.Reader, sets []testcase.Set) error {
 				r.printf("bench: %v\n", err)
 				continue
 			}
-			r.PrintBench(r.Bench(o))
+			res, err := r.Bench(o)
+			if err != nil {
+				r.printf("bench: %v\n", err)
+				continue
+			}
+			r.PrintBench(res)
 		case "printlog", "log":
 			if len(fields) < 2 {
 				r.printf("usage: printlog <node>\n")

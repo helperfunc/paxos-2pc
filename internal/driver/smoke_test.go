@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"testing"
 	"time"
 
@@ -83,7 +84,9 @@ func TestProcessClusterSmoke(t *testing.T) {
 	})
 	defer r.Close()
 
-	r.RunSet(sets[0]) // (A,B,1) and (C,D,1) with n1, n2, n3 connected
+	if err := r.RunSet(sets[0]); err != nil { // n1, n2, n3 connected
+		t.Fatal(err)
+	}
 	want := balances("A", 9, "B", 11, "C", 9, "D", 11)
 	for _, id := range []string{"n1", "n2", "n3"} {
 		db, err := cluster.DB(id)
@@ -106,5 +109,42 @@ func TestProcessClusterSmoke(t *testing.T) {
 	views, err := cluster.Views("n1")
 	if err != nil || len(views) == 0 {
 		t.Errorf("expected n1 to have recorded the startup new-view (%d, %v)", len(views), err)
+	}
+	// Simulated failure must leave the actual TCP control service available,
+	// both for an executed node and for a node disconnected before the case.
+	beforeDB, err := cluster.DB("n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	beforeLog, err := cluster.Log("n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := cluster.SetLive("n1", false); err != nil {
+		t.Fatal(err)
+	}
+	failed, err := cluster.Status("n1")
+	if err != nil || failed.Live || failed.LastExec != st.LastExec {
+		t.Fatalf("failed-node status query: %+v, %v", failed, err)
+	}
+	afterDB, err := cluster.DB("n1")
+	if err != nil || !reflect.DeepEqual(beforeDB, afterDB) {
+		t.Fatalf("failed-node DB query: %v, %v", afterDB, err)
+	}
+	afterLog, err := cluster.Log("n1")
+	if err != nil || !reflect.DeepEqual(beforeLog, afterLog) {
+		t.Fatalf("failed-node log query: %v, %v", afterLog, err)
+	}
+	if label, err := cluster.SeqStatus("n1", 1); err != nil || label != "E" {
+		t.Fatalf("failed-node sequence query: %s, %v", label, err)
+	}
+	if idle, err := cluster.Status("n5"); err != nil || idle.Live || idle.LastExec != 0 {
+		t.Fatalf("disconnected-node status query: %+v, %v", idle, err)
+	}
+	if db, err := cluster.DB("n5"); err != nil || !reflect.DeepEqual(db, balances()) {
+		t.Fatalf("disconnected-node DB query: %v, %v", db, err)
+	}
+	if label, err := cluster.SeqStatus("n5", 1); err != nil || label != "X" {
+		t.Fatalf("disconnected-node sequence query: %s, %v", label, err)
 	}
 }

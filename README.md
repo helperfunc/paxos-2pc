@@ -160,7 +160,18 @@ at a time.
 `Ctrl.DB`, `Ctrl.SeqStatus`, `Ctrl.Views` and `Ctrl.Shutdown` are exposed on the
 same TCP port as the protocol messages but are deliberately *out of band*: they
 work even while a replica is disconnected, so the driver can inspect a failed
-node.
+node. Simulated disconnection and `LF` stop protocol participation, but
+`PrintDB`, `PrintLog` and `PrintStatus` still read the node's retained state.
+`PrintDB` uses the node's actual status and balances for its offline marker;
+a failed status query is reported as an error, not as an offline node.
+
+The driver checks setup, disconnect and reconnect control replies before
+submitting more transactions. A failed control call stops an automatic run
+with a nonzero exit status. At the prompt it reports the error and keeps
+queries available; `next` retries the failed setup or resumes at the failed
+`LF`, without resubmitting earlier transactions. An `LF` retry keeps the same
+target even if its first control reply was lost. Finish or `skip` an unfinished
+set before running `bench`, which reconnects every node.
 
 **Disconnection.** "Failed" means the node process keeps running but drops
 every inbound and outbound message and stops its timers. On reconnect it
@@ -204,7 +215,10 @@ reasons are in §4.3 and §4.5. `CHECKPOINT` is the spec's own bonus message;
 A replica starts its election timer when it is holding a client request it has
 not yet executed — whether the request arrived from the client directly, was
 relayed by another node, arrived in a client broadcast, or arrived inside an
-`ACCEPT`/`COMMIT`/`NEW-VIEW`. It stops the timer when nothing is outstanding.
+`ACCEPT`/`COMMIT`/`NEW-VIEW`. The timer belongs to that request: later arrivals,
+duplicates, and completion of unrelated requests do not extend its deadline.
+When the timed request finishes, the oldest remaining request receives a fresh
+timeout with cleared retry backoff. It stops the timer when nothing is outstanding.
 At startup no leader exists, so n1 starts an election as soon as it receives
 the first request and becomes leader with ballot `(1, n1)`.
 
@@ -226,9 +240,10 @@ stops a fresh election from deadlocking in the case where nobody's timer is
 running because nobody is holding a request (for example after an `LF` that
 happens between two transactions).
 
-Once a replica's timer has expired while work is outstanding it stays in the
-"stalled" state until its pending set empties, so it will keep promising to
-higher ballots rather than flip-flopping back into defending the dead leader.
+Once a replica's timer has expired, expiry retries keep timing that request and
+leave it "stalled", so new arrivals do not restore protection of an unresponsive
+leader. Completion of the timed request starts a fresh wait for the next request.
+Reconnection or adoption of a new view also clears the stalled state.
 A leader that promises to a higher ballot steps down.
 
 ### 4.3 Duplicate and stale leaders

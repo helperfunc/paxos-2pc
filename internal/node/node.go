@@ -152,6 +152,7 @@ type Node struct {
 
 	// Timers.
 	timerRunning bool
+	timerRequest string // pending request whose completion restarts strategy 2
 	deadline     time.Time
 	stalled      bool // the election timer has expired while work is outstanding
 	lastRetx     time.Time
@@ -306,6 +307,8 @@ func (n *Node) SetLive(live bool) {
 	if !live {
 		n.vlog("disconnected")
 		n.timerRunning = false
+		n.timerRequest = ""
+		n.deadline = time.Time{}
 		n.electing = false
 		n.electDeadline = time.Time{}
 		n.bufPrepare = nil
@@ -415,19 +418,31 @@ func (n *Node) electionTimeout() time.Duration {
 	return n.cfg.ElectionTimeout + backoff + jitter
 }
 
-// updateTimer starts the election timer when work is outstanding and stops it
-// (spec strategy 2) when the replica is no longer waiting to execute anything.
+// updateTimer implements strategy 2: keep timing the same request until it
+// finishes, then start a fresh timeout for the oldest remaining request.
 func (n *Node) updateTimer(now time.Time) {
 	if len(n.pending) == 0 {
 		n.timerRunning = false
+		n.timerRequest = ""
+		n.deadline = time.Time{}
 		n.stalled = false
 		n.attempts = 0
 		return
 	}
-	if !n.timerRunning {
-		n.timerRunning = true
-		n.deadline = now.Add(n.electionTimeout())
+	if _, waiting := n.pending[n.timerRequest]; n.timerRunning && waiting {
+		return
 	}
+	var oldest *pendingReq
+	for key, p := range n.pending {
+		if oldest == nil || p.arrival < oldest.arrival {
+			oldest = p
+			n.timerRequest = key
+		}
+	}
+	n.timerRunning = true
+	n.stalled = false
+	n.attempts = 0
+	n.deadline = now.Add(n.electionTimeout())
 }
 
 func (n *Node) acceptLog() []msg.LogEntry {

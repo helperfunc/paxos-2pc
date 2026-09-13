@@ -247,17 +247,24 @@ func runBench(args []string) {
 		}
 	}()
 
-	res := r.Bench(driver.BenchOptions{
+	res, err := r.Bench(driver.BenchOptions{
 		Accounts: *accounts, Hot: *hot, Skew: *skew, Ops: *ops,
 		Concurrency: *conc, Initial: *initial, Seed: *seed,
 	})
-	r.PrintBench(res)
-	if *showDB {
-		r.PrintDB(true)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "bench: %v\n", err)
+	} else {
+		r.PrintBench(res)
+		if *showDB {
+			r.PrintDB(true)
+		}
 	}
 	close(done)
 	r.Close()
 	_ = cluster.Close()
+	if err != nil {
+		os.Exit(1)
+	}
 }
 
 // --------------------------------------------------------------- driver mode
@@ -323,10 +330,14 @@ func runDriver(args []string) {
 		}
 	}()
 
-	if err := r.Run(os.Stdin); err != nil {
+	err = r.Run(os.Stdin)
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "run: %v\n", err)
 	}
 	close(done)
 	r.Close()
 	_ = cluster.Close()
+	if err != nil {
+		os.Exit(1)
+	}
 }

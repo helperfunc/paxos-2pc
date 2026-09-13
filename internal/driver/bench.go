@@ -156,13 +156,17 @@ func (g *benchGen) HotFraction() float64 {
 // Bench runs the SmallBank benchmark against the cluster: it reconnects every
 // replica, funds the accounts through consensus, and then drives Ops
 // operations through the leader from Concurrency closed-loop client threads.
-func (r *Runner) Bench(o BenchOptions) BenchResult {
+func (r *Runner) Bench(o BenchOptions) (BenchResult, error) {
 	o.Defaults()
 	res := BenchResult{Opts: o, ByType: map[string]int{}}
+	if r.runningSet {
+		return res, fmt.Errorf("set %d is unfinished; finish or skip it before running a benchmark", r.lastSet)
+	}
 
 	for _, id := range r.cluster.Nodes() {
-		_ = r.cluster.SetLive(id, true)
-		r.live[id] = true
+		if err := r.setLive(id, true); err != nil {
+			return res, err
+		}
 	}
 	time.Sleep(r.opts.SettleAfterLive)
 
@@ -171,7 +175,7 @@ func (r *Runner) Bench(o BenchOptions) BenchResult {
 		ids = ids[:o.Concurrency]
 	}
 	if len(ids) == 0 {
-		return res
+		return res, nil
 	}
 
 	// Fund the accounts. This goes through the log like everything else, so
@@ -236,7 +240,7 @@ func (r *Runner) Bench(o BenchOptions) BenchResult {
 		// floor(99n/100) is always a valid index for n >= 1.
 		res.P99 = lat[(len(lat)*99)/100]
 	}
-	return res
+	return res, nil
 }
 
 // runBenchOps submits ops from len(ids) closed-loop client threads and returns
