@@ -109,27 +109,15 @@ bool phase_sequenced(Phase p);
 // the unnamed level a transaction that asks for nothing runs at.  Section 7 of
 // the README spells out what each of them promises.
 
-// kUnspecified is what a transaction that named no level gets: the behaviour
-// the project specification asks for and the only one the supplied test files
-// ever exercise.  A read is answered by the leader of the cluster out of its
-// own committed state, with no consensus round and no leadership check; a
-// write replies once it has committed and executed.  It is never spelled in a
-// test file -- leaving the field out is how a row asks for it -- and it is the
-// default of --default-consistency, so the bonus levels below cannot change
-// what a plain run prints.
+// Default and explicit linearizable reads require a fresh leader quorum and
+// a drained, unlocked record. Writes reply after commit and execution.
 inline constexpr const char* kUnspecified = "unspecified";
-// kLinearizable is kUnspecified plus the part the specification leaves out: the
-// leader confirms that it still leads before it answers a read, and a leader
-// that cannot confirm it answers nothing at all.
 inline constexpr const char* kLinearizable = "linearizable";
-// kSequential lets any replica serve a read out of its own executed state.
-// That state is always a prefix of the one total order the cluster agrees on,
-// so the answer may be stale but never inconsistent.  Writes are as under
-// kLinearizable.
+// Sequential currently shares the stronger leader read path; no arbitrary
+// replica optimization is used because that can violate client program order.
 inline constexpr const char* kSequential = "sequential";
-// kEventual is kSequential plus asynchronous writes: the leader answers
-// "accepted" as soon as it has appended the entry and broadcast ACCEPT, and
-// consensus and execution run behind the reply.
+// Eventual reads can use a replica's stale finalized state. Writes acknowledge
+// acceptance before consensus; that provisional acknowledgment is not success.
 inline constexpr const char* kEventual = "eventual";
 
 // norm_level maps a level name -- possibly empty, possibly unknown -- onto one
@@ -162,14 +150,11 @@ struct Txn {
     bool stale() const
     {
         const std::string l = norm_level(level);
-        return read_only && (l == kSequential || l == kEventual);
+        return read_only && l == kEventual;
     }
 
-    // leased reports whether this read may only be answered while the leader
-    // can still prove it leads.  Only the explicit kLinearizable level asks for
-    // that; a read that named no level gets the specification's leader-local
-    // answer.
-    bool leased() const { return read_only && norm_level(level) == kLinearizable; }
+    // Every non-eventual read confirms the current leader through a fresh quorum.
+    bool leased() const { return read_only && norm_level(level) != kEventual; }
 };
 
 // Key identifies a log entry.  second distinguishes the two consensus rounds
@@ -223,6 +208,8 @@ struct NewViewRecord {
     std::vector<std::string> phases;
     std::vector<int> noops;
     std::int64_t at = 0;
+    std::vector<Entry> payload;
+    int commit_upto = 0;
 };
 
 // Status codes carried in a Reply.

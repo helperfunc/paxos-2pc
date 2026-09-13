@@ -5,8 +5,8 @@
 //
 // Every method runs on its node's loop thread only, so the store needs no
 // locking of its own.  An in-memory image of the shard answers reads without
-// touching SQLite; writes go through prepared statements inside one
-// transaction per committed consensus entry.
+// touching SQLite; administrative reads query SQLite directly. Writes publish
+// the cached image only after a checked database transaction commits.
 #pragma once
 
 #include <cstdint>
@@ -16,6 +16,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <stdexcept>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -24,6 +25,13 @@ struct sqlite3;
 struct sqlite3_stmt;
 
 namespace store {
+
+class Error : public std::runtime_error {
+public:
+    using std::runtime_error::runtime_error;
+};
+
+struct TestAccess;
 
 class Store {
 public:
@@ -41,6 +49,11 @@ public:
     // get returns the balance of an item, or nullopt when this node does not
     // hold it under the current shard mapping.
     std::optional<std::int64_t> get(int id) const;
+
+    // Administrative inspection reads the DBMS, not the protocol's cache.
+    // Database errors throw Error; a missing item is represented by nullopt.
+    std::optional<std::int64_t> read(int id) const;
+    std::map<int, std::int64_t> snapshot() const;
 
     // apply adds the given deltas and records the items as modified; one
     // SQLite transaction per call, so a committed entry costs one write batch.
@@ -60,9 +73,13 @@ public:
     const std::string& path() const { return path_; }
 
 private:
+    friend struct TestAccess;
     Store() = default;
 
     void exec(const char* sql);
+    void check(int code, int expected, const char* operation) const;
+    void transaction(const std::function<void()>& action);
+    void write_row(int id, std::int64_t value);
     void write_rows(const std::map<int, std::int64_t>& rows);
 
     sqlite3* db_ = nullptr;

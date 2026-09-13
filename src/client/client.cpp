@@ -78,6 +78,9 @@ void Client::handle(const msg::Message& m)
         std::shared_ptr<Pend> p;
         {
             std::lock_guard<std::mutex> lock(mu_);
+            if (m.epoch != cfg_.epoch) {
+                return;
+            }
             // A sequential or eventual read is answered by whichever replica
             // was asked, so its sender says nothing about who leads.  Learning
             // a leader from it would point every later write at a follower.
@@ -160,16 +163,11 @@ void Client::add_overrides(const std::map<int, int>& ov)
     }
 }
 
-// set_live records which nodes are connected for the current test set.  The
-// Live Nodes column of the test file is public knowledge, so the client does
-// not waste retries on nodes that were never connected.  Nodes that fail
-// mid-set through F(ni) are *not* recorded here: discovering those is the
-// retry mechanism's job.
+// The driver may describe failures, but client routing must discover them by
+// timeout. Keep this driver API without using its information for requests.
 void Client::set_live(const std::map<std::string, bool>& live)
 {
-    std::lock_guard<std::mutex> lock(mu_);
-    live_ = live;
-    have_live_ = !live.empty();
+    (void)live;
 }
 
 int Client::cluster_of(int id) const
@@ -192,21 +190,7 @@ std::vector<std::string> Client::all_nodes() const
 
 std::vector<std::string> Client::candidates(int cl) const
 {
-    auto all = msg::nodes_of(cl, cfg_.per_cluster);
-    if (!have_live_) {
-        return all;
-    }
-    std::vector<std::string> out;
-    for (const auto& n : all) {
-        auto it = live_.find(n);
-        if (it != live_.end() && it->second) {
-            out.push_back(n);
-        }
-    }
-    if (out.empty()) {
-        return all;
-    }
-    return out;
+    return msg::nodes_of(cl, cfg_.per_cluster);
 }
 
 // reset_leaders points every cluster back at its first node, which is where
@@ -321,6 +305,7 @@ Result Client::attempt(const msg::Txn& t)
     res.sent = start;
     int hints_seen = 0;
     int attempts = 0;
+    bool broadcast_retry = false;
     while (attempts < opts_.retries) {
         if (target.empty()) {
             target = first;
@@ -335,7 +320,20 @@ Result Client::attempt(const msg::Txn& t)
                 std::lock_guard<std::mutex> lock(mu_);
                 req.epoch = cfg_.epoch;
             }
-            tr_->send(target, std::move(req));
+            if (broadcast_retry) {
+                std::vector<std::string> peers;
+                {
+                    std::lock_guard<std::mutex> lock(mu_);
+                    peers = candidates(cl);
+                }
+                for (const auto& peer : peers) {
+                    req.to = peer;
+                    tr_->send(peer, req);
+                }
+            } else {
+                tr_->send(target, std::move(req));
+            }
+            broadcast_retry = false;
         }
         std::optional<msg::Message> reply;
         bool hinted = false;
@@ -372,6 +370,7 @@ Result Client::attempt(const msg::Txn& t)
             continue;
         }
         attempts++;
+        broadcast_retry = !t.read_only;
         {
             std::lock_guard<std::mutex> lock(mu_);
             rr_[cl]++;

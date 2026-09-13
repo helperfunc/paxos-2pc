@@ -10,6 +10,12 @@ namespace node {
 // start_election begins phase 1 of Multi-Paxos with a fresh ballot.
 void Node::start_election()
 {
+    const auto now = Clock::now();
+    const auto quiet = tm_.elect_delay > Duration::zero() ? tm_.elect_delay : tm_.tick;
+    if (last_prepare_ != TimePoint{} && now - last_prepare_ < quiet) {
+        elect_at_ = last_prepare_ + quiet;
+        return;
+    }
     int r = promised_.round;
     if (ballot_.round > r) {
         r = ballot_.round;
@@ -19,6 +25,7 @@ void Node::start_election()
     candidate_ = true;
     is_leader_ = false;
     leader_.clear();
+    last_leader_ = now;
     promises_.clear();
     promises_[id_] = snapshot_entries();
     vlog(std::format("election: ballot=({},{})", b.round, b.node));
@@ -53,6 +60,29 @@ std::vector<msg::Entry> Node::snapshot_entries() const
 
 void Node::on_prepare(const msg::Message& m)
 {
+    const auto now = Clock::now();
+    last_prepare_ = now;
+    if (!promised_.less(m.ballot) && !promised_.zero()) {
+        return;
+    }
+    if (last_leader_ != TimePoint{} && now - last_leader_ < tm_.election) {
+        if (!pending_prepare_ || pending_prepare_->ballot.less(m.ballot)) {
+            pending_prepare_ = m;
+        }
+        return;
+    }
+    // A message can arrive after the silence deadline but before tick().
+    // Honor the highest deferred PREPARE in that ordering as well.
+    auto prepare = m;
+    if (pending_prepare_ && prepare.ballot.less(pending_prepare_->ballot)) {
+        prepare = *pending_prepare_;
+    }
+    pending_prepare_.reset();
+    promise_prepare(prepare);
+}
+
+void Node::promise_prepare(const msg::Message& m)
+{
     if (!promised_.less(m.ballot) && !promised_.zero()) {
         return; // we already promised an equal or higher ballot
     }
@@ -75,7 +105,6 @@ void Node::on_promise(const msg::Message& m)
         return;
     }
     promises_[m.from] = m.entries;
-    note_ack(m.from);
     check_promises(m.ballot);
 }
 
@@ -161,7 +190,8 @@ void Node::check_promises(const msg::Ballot& b)
     next_seq_ = max_seq + 1;
     promises_.clear();
 
-    record_view(id_, b, entries, noops);
+    rebuild_pending_requests();
+    record_view(id_, b, entries, noops, last_exec_);
     msg::Message nv;
     nv.kind = msg::Kind::NewView;
     nv.ballot = b;
@@ -185,16 +215,18 @@ void Node::check_promises(const msg::Ballot& b)
         acc.phase = e.phase;
         acc.second = e.second;
         acc.entries = {e};
+        acc.txn = e.txn;
         broadcast(acc);
         check_accept_quorum(k);
     }
     advance();
+    apply_installed_decisions();
     recover_in_doubt();
     replay_pending();
 }
 
 void Node::record_view(const std::string& leader, const msg::Ballot& b,
-                       const std::vector<msg::Entry>& entries, const std::vector<int>& noops)
+                       const std::vector<msg::Entry>& entries, const std::vector<int>& noops, int commit_upto)
 {
     msg::NewViewRecord rec;
     rec.node = id_;
@@ -202,6 +234,8 @@ void Node::record_view(const std::string& leader, const msg::Ballot& b,
     rec.ballot = b;
     rec.leader = leader;
     rec.entries = static_cast<int>(entries.size());
+    rec.payload = entries;
+    rec.commit_upto = commit_upto;
     rec.noops = noops;
     rec.at = std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now().time_since_epoch()).count();
     for (const auto& e : entries) {
@@ -233,9 +267,19 @@ void Node::on_new_view(const msg::Message& m)
             noops.push_back(e.seq);
         }
         store_entry(e);
+        msg::Message ack;
+        ack.kind = msg::Kind::Accepted;
+        ack.ballot = m.ballot;
+        ack.seq = e.seq;
+        ack.phase = e.phase;
+        ack.second = e.second;
+        ack.txn = e.txn;
+        send(m.from, std::move(ack));
     }
-    record_view(m.from, m.ballot, m.entries, noops);
+    record_view(m.from, m.ballot, m.entries, noops, m.commit_upto);
+    rebuild_pending_requests();
     advance();
+    apply_installed_decisions();
 }
 
 void Node::on_heartbeat(const msg::Message& m)
@@ -249,65 +293,38 @@ void Node::on_heartbeat(const msg::Message& m)
     candidate_ = false;
     is_leader_ = m.from == id_;
     last_leader_ = Clock::now();
-    // Answering says "I have promised nothing above your ballot", which is the
-    // half of the leader's lease it cannot see for itself.
+    // Echo the request nonce so a read can distinguish this response from
+    // heartbeats sent before it began or for another read.
     msg::Message ack;
     ack.kind = msg::Kind::HeartbeatAck;
     ack.ballot = m.ballot;
+    ack.req_id = m.req_id;
     send(m.from, std::move(ack));
     maybe_sync(m.commit_upto);
 }
 
-// on_heartbeat_ack refreshes the lease entry for one peer.
+// Only a response to this read's fresh probe confirms leadership for it.
 void Node::on_heartbeat_ack(const msg::Message& m)
 {
-    if (!is_leader_ || !(m.ballot == ballot_)) {
+    if (!can_propose() || !(m.ballot == ballot_) || m.req_id == 0
+        || std::find(peers_.begin(), peers_.end(), m.from) == peers_.end()) {
         return;
     }
-    note_ack(m.from);
-}
-
-// note_ack records that a peer has just recognised our ballot.
-void Node::note_ack(const std::string& from)
-{
-    if (from.empty() || from == id_) {
-        return;
-    }
-    acks_[from] = Clock::now();
-}
-
-// lease_ok reports whether a majority of this cluster has recognised our
-// ballot within the last heartbeat period, counting ourselves.  Any message a
-// follower only sends while it has promised nothing higher counts: a PROMISE,
-// an ACCEPTED for the current ballot, or a HEARTBEAT-ACK.  Under load the
-// pipeline keeps the entries fresh on its own and the check is free; when a
-// cluster is idle it is the heartbeat that refreshes them.
-bool Node::lease_ok(TimePoint now) const
-{
-    if (!is_leader_) {
-        return false;
-    }
-    int live = 1; // ourselves
-    for (const auto& p : peers_) {
-        if (p == id_) {
-            continue;
-        }
-        if (auto it = acks_.find(p); it != acks_.end() && now - it->second <= tm_.heartbeat) {
-            ++live;
+    for (auto& read : reads_) {
+        if (read.probe_id == m.req_id && read.ballot == m.ballot) {
+            read.votes.insert(m.from);
         }
     }
-    return live >= quorum_;
+    tick_reads(Clock::now());
 }
 
-// probe_lease sends an out-of-turn heartbeat round so that a leader which has
-// not heard from a majority recently can confirm its leadership now instead of
-// waiting for the next scheduled beat.
-void Node::probe_lease(TimePoint now)
+void Node::probe_read(PendingRead& read, TimePoint now)
 {
-    last_beat_ = now;
+    read.last_probe = now;
     msg::Message hb;
     hb.kind = msg::Kind::Heartbeat;
-    hb.ballot = ballot_;
+    hb.ballot = read.ballot;
+    hb.req_id = read.probe_id;
     hb.commit_upto = last_exec_;
     broadcast(hb);
 }
@@ -318,6 +335,9 @@ void Node::store_entry(const msg::Entry& e)
 {
     if (e.second) {
         ca_log_[e.seq] = e;
+        if (!e.committed && e.seq < ca_scan_) {
+            ca_scan_ = e.seq;
+        }
         return;
     }
     seq_log_[e.seq] = e;
@@ -329,6 +349,9 @@ void Node::store_entry(const msg::Entry& e)
 // propose assigns the entry to the current ballot and drives phase 2.
 void Node::propose(msg::Entry e)
 {
+    if (!can_propose()) {
+        return;
+    }
     e.ballot = ballot_;
     store_entry(e);
     const msg::Key k{e.seq, e.phase, e.second};
@@ -342,13 +365,14 @@ void Node::propose(msg::Entry e)
     acc.phase = e.phase;
     acc.second = e.second;
     acc.entries = {e};
+    acc.txn = e.txn;
     broadcast(acc);
     check_accept_quorum(k);
 }
 
 void Node::on_accept(const msg::Message& m)
 {
-    if (m.ballot.less(promised_)) {
+    if (msg::node_index(m.from) != m.ballot.node || m.ballot.less(promised_)) {
         return;
     }
     if (promised_.less(m.ballot)) {
@@ -374,6 +398,7 @@ void Node::on_accept(const msg::Message& m)
     rep.seq = m.seq;
     rep.phase = m.phase;
     rep.second = m.second;
+    rep.txn = m.txn;
     send(m.from, std::move(rep));
 }
 
@@ -389,7 +414,6 @@ void Node::on_accepted(const msg::Message& m)
     if (!is_leader_ || !(m.ballot == ballot_)) {
         return;
     }
-    note_ack(m.from);
     const msg::Key k{m.seq, m.phase, m.second};
     auto it = votes_.find(k);
     if (it == votes_.end()) {
@@ -401,12 +425,15 @@ void Node::on_accepted(const msg::Message& m)
 
 void Node::check_accept_quorum(const msg::Key& k)
 {
+    if (!can_propose()) {
+        return;
+    }
     auto it = votes_.find(k);
     if (it == votes_.end() || static_cast<int>(it->second.size()) < quorum_) {
         return;
     }
     msg::Entry* e = lookup(k.seq, k.second);
-    if (e == nullptr || e->committed) {
+    if (e == nullptr || e->committed || e->phase != k.phase || !(e->ballot == ballot_)) {
         return;
     }
     e->committed = true;
@@ -421,6 +448,7 @@ void Node::check_accept_quorum(const msg::Key& k)
     cm.phase = k.phase;
     cm.second = k.second;
     cm.entries = {copy};
+    cm.txn = copy.txn;
     cm.commit_upto = last_exec_;
     broadcast(cm);
     commit_entry(copy);
@@ -436,6 +464,8 @@ void Node::on_commit(const msg::Message& m)
         ballot_ = m.ballot;
     }
     leader_ = m.from;
+    candidate_ = false;
+    is_leader_ = m.from == id_ && ballot_.node == idx_;
     last_leader_ = Clock::now();
     for (auto e : m.entries) {
         e.committed = true;
@@ -450,8 +480,8 @@ void Node::commit_entry(const msg::Entry& e)
 {
     if (e.second) {
         if (e.seq <= last_exec_ && !ca_done_.contains(e.seq)) {
-            ca_done_.insert(e.seq);
             exec_ca(e);
+            ca_done_.insert(e.seq);
         }
         return;
     }
@@ -468,19 +498,26 @@ void Node::advance()
         if (it == seq_log_.end() || !it->second.committed) {
             return;
         }
-        ++last_exec_;
         const msg::Entry entry = it->second;
         exec_seq(entry);
+        ++last_exec_;
         auto ca = ca_log_.find(last_exec_);
+        if (entry.phase == msg::Phase::Prep && !ca_done_.contains(last_exec_)
+            && (ca == ca_log_.end() || !ca->second.committed)) {
+            ca_waiting_.insert(last_exec_);
+        }
         if (ca != ca_log_.end() && ca->second.committed && !ca_done_.contains(last_exec_)) {
-            ca_done_.insert(last_exec_);
             exec_ca(ca->second);
+            ca_done_.insert(last_exec_);
         }
     }
 }
 
 void Node::retransmit(TimePoint now)
 {
+    if (!can_propose()) {
+        return;
+    }
     std::vector<msg::Key> gone;
     for (auto& [k, t] : sent_) {
         if (now - t < tm_.retransmit) {
@@ -499,6 +536,7 @@ void Node::retransmit(TimePoint now)
         acc.phase = k.phase;
         acc.second = k.second;
         acc.entries = {*e};
+        acc.txn = e->txn;
         broadcast(acc);
     }
     for (const auto& k : gone) {
@@ -518,17 +556,21 @@ void Node::retransmit(TimePoint now)
 // transaction and releases the sender's lock.
 int Node::lagging_ca(int commit_upto)
 {
+    // The entire C/A round may have been lost, leaving no ca_log_ entry to
+    // scan. Outstanding executed prepares supply that missing trigger.
+    const int waiting = !ca_waiting_.empty() && *ca_waiting_.begin() <= commit_upto ? *ca_waiting_.begin() : 0;
     // Once a second-round entry is decided it stays decided until a view
     // change rebuilds the log, so the cursor lets this run on every COMMIT
     // without walking a log that is thousands of entries long.
     for (auto it = ca_log_.lower_bound(ca_scan_); it != ca_log_.end(); ++it) {
         if (!it->second.committed) {
             ca_scan_ = it->first;
-            return it->first <= commit_upto ? it->first : 0;
+            const int accepted = it->first <= commit_upto ? it->first : 0;
+            return waiting == 0 ? accepted : accepted == 0 ? waiting : std::min(waiting, accepted);
         }
     }
     ca_scan_ = ca_log_.empty() ? 0 : ca_log_.rbegin()->first + 1;
-    return 0;
+    return waiting;
 }
 
 // missing_ca names the second-round decisions this replica is still waiting
@@ -546,20 +588,7 @@ int Node::lagging_ca(int commit_upto)
 // until the next flush.
 std::vector<int> Node::missing_ca() const
 {
-    std::vector<int> out;
-    for (const auto& [seq, e] : seq_log_) {
-        if (seq > last_exec_) {
-            break;
-        }
-        if (!e.committed || e.phase != msg::Phase::Prep) {
-            continue;
-        }
-        const auto ca = ca_log_.find(seq);
-        if (ca == ca_log_.end() || !ca->second.committed) {
-            out.push_back(seq);
-        }
-    }
-    return out;
+    return {ca_waiting_.begin(), ca_waiting_.end()};
 }
 
 // stalled decides whether the leader's advertised commit point proves that
@@ -687,13 +716,97 @@ void Node::on_sync_reply(const msg::Message& m)
         store_entry(e);
     }
     advance();
+    apply_installed_decisions();
+    vlog(std::format("sync complete: lastExec={} maxSeq={}", last_exec_, max_seq_));
+}
+
+// View installation can add a decision whose prepare already executed here.
+// It does not advance last_exec_, so apply those entries explicitly as sync
+// does, retaining ca_done_ across views to keep the WAL and balances idempotent.
+void Node::apply_installed_decisions()
+{
     for (const auto& [seq, ca] : ca_log_) {
         if (ca.committed && seq <= last_exec_ && !ca_done_.contains(seq)) {
-            ca_done_.insert(seq);
             exec_ca(ca);
+            ca_done_.insert(seq);
         }
     }
-    vlog(std::format("sync complete: lastExec={} maxSeq={}", last_exec_, max_seq_));
+}
+
+// Requests inherited from a promise quorum are already in flight. Restore
+// their locks and request IDs before admitting a retry or a conflicting write.
+void Node::rebuild_pending_requests()
+{
+    ca_waiting_.clear();
+    for (auto it = coords_.begin(); it != coords_.end();) {
+        const auto e = seq_log_.find(it->second.seq);
+        if (e == seq_log_.end() || e->second.txn.id != it->first || e->second.phase != msg::Phase::Prep) {
+            it = coords_.erase(it);
+            continue;
+        }
+        it->second.proposed = ca_log_.contains(it->second.seq);
+        ++it;
+    }
+    for (auto it = parts_.begin(); it != parts_.end();) {
+        const auto e = seq_log_.find(it->second.seq);
+        if (e == seq_log_.end() || e->second.txn.id != it->first) {
+            it = parts_.erase(it);
+            continue;
+        }
+        it->second.proposed = ca_log_.contains(it->second.seq);
+        it->second.prepared = e->second.phase == msg::Phase::Prep && e->first <= last_exec_;
+        it->second.vote_abort = e->second.abort_vote;
+        it->second.voted = e->second.abort_vote && e->first <= last_exec_;
+        ++it;
+    }
+    locks_.clear();
+    live_txns_.clear();
+    for (const auto& [seq, e] : seq_log_) {
+        const auto& t = e.txn;
+        if (e.committed && e.phase == msg::Phase::Prep && seq <= last_exec_ && !ca_done_.contains(seq)) {
+            const auto ca = ca_log_.find(seq);
+            if (ca == ca_log_.end() || !ca->second.committed) {
+                ca_waiting_.insert(seq);
+            }
+        }
+        if (e.phase == msg::Phase::Noop) {
+            continue;
+        }
+        if (!executed_txns_.contains(t.id)) {
+            done_.erase(t.id);
+        } else if (e.phase == msg::Phase::Intra) {
+            continue;
+        }
+        if (e.abort_vote) {
+            auto& part = parts_[t.id];
+            part.txn = t;
+            part.seq = seq;
+            part.vote_abort = true;
+            part.voted = seq <= last_exec_;
+            continue;
+        }
+        if (seq <= last_exec_ && (e.phase != msg::Phase::Prep || ca_done_.contains(seq))) {
+            continue;
+        }
+        if (e.phase == msg::Phase::Intra) {
+            lock(t.sender, t.id);
+            lock(t.receiver, t.id);
+            live_txns_.insert(t.id);
+        } else if (e.phase == msg::Phase::Prep) {
+            if (owns(t.sender)) {
+                lock(t.sender, t.id);
+                live_txns_.insert(t.id);
+            } else {
+                lock(t.receiver, t.id);
+                auto [it, inserted] = parts_.try_emplace(t.id);
+                if (inserted) {
+                    it->second.txn = t;
+                    it->second.seq = seq;
+                }
+                it->second.prepared = seq <= last_exec_;
+            }
+        }
+    }
 }
 
 } // namespace node

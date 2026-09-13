@@ -69,7 +69,10 @@ struct PendingRead {
     msg::Txn txn;
     int wait_seq = 0;
     TimePoint deadline;
-    bool probed = false; // a heartbeat round has been sent to confirm leadership
+    std::int64_t probe_id = 0;
+    msg::Ballot ballot;
+    std::set<std::string> votes;
+    TimePoint last_probe;
 };
 
 // CoordState is the coordinator cluster's view of one cross-shard transaction.
@@ -152,6 +155,7 @@ public:
 
     std::unique_ptr<store::Store> db_;
     bool failed_ = false;
+    std::string storage_fault_; // latched until a successful explicit FLUSH
 
     // --- Multi-Paxos ---
     msg::Ballot promised_; // highest ballot promised
@@ -162,13 +166,9 @@ public:
     bool candidate_ = false;
     std::map<std::string, std::vector<msg::Entry>> promises_;
     TimePoint elect_at_; // default-constructed when no election is scheduled
+    std::optional<msg::Message> pending_prepare_;
+    TimePoint last_prepare_;
 
-    // acks_ records, per peer, when it last confirmed this replica's current
-    // ballot -- through a PROMISE, an ACCEPTED or a HEARTBEAT-ACK.  A peer only
-    // sends any of those while it has promised nothing higher, so a majority of
-    // recent entries is proof that no other replica can have been elected in
-    // the meantime.  It is the lease a linearizable read needs.
-    std::map<std::string, TimePoint> acks_;
 
     std::map<int, msg::Entry> seq_log_; // Noop / Intra / Prep / standalone abort vote
     std::map<int, msg::Entry> ca_log_;  // second-round Cmt / Abrt of a cross-shard txn
@@ -179,12 +179,14 @@ public:
     int max_seq_ = 0;   // highest sequence number known
     int next_seq_ = 1;  // next sequence number this leader will hand out
     std::set<int> ca_done_;
+    std::set<int> ca_waiting_; // executed P entries whose C/A is not yet known
 
     // --- application state ---
     std::map<int, std::string> locks_;                       // item -> owning transaction id
     std::map<std::string, std::map<int, std::int64_t>> wal_; // txn id -> applied deltas, negate to undo
     std::map<std::string, bool> prep_;                       // txn id -> the prepare phase moved money
     std::map<std::string, Outcome> done_;                    // txn id -> reply already produced
+    std::set<std::string> executed_txns_;                    // chosen first-phase requests already executed
     std::set<std::string> live_txns_;                        // transactions currently being processed
 
     // --- two-phase commit ---
@@ -195,6 +197,7 @@ public:
     std::vector<msg::NewViewRecord> views_;
     std::vector<msg::Message> pending_; // client / 2PC work buffered while there is no leader
     std::vector<PendingRead> reads_;
+    std::int64_t read_probe_ = 0;
     TimePoint last_beat_;
     // The catch-up watch: the point the log had reached when it last moved,
     // and the lowest second-round entry that was waiting for its decision
@@ -211,6 +214,7 @@ public:
     void handle(msg::Message& m);
     void tick();
     void reset(const msg::Config& cfg);
+    void fail_storage(const std::string& error);
     bool owns(int id) const { return cfg_.cluster_of(id) == cl_; }
 
     void send(const std::string& to, msg::Message m);
@@ -225,17 +229,17 @@ public:
     void start_election();
     std::vector<msg::Entry> snapshot_entries() const;
     void on_prepare(const msg::Message& m);
+    void promise_prepare(const msg::Message& m);
     void on_promise(const msg::Message& m);
     void check_promises(const msg::Ballot& b);
     void record_view(const std::string& leader, const msg::Ballot& b,
-                     const std::vector<msg::Entry>& entries, const std::vector<int>& noops);
+                     const std::vector<msg::Entry>& entries, const std::vector<int>& noops, int commit_upto);
     void on_new_view(const msg::Message& m);
     void on_heartbeat(const msg::Message& m);
     void on_heartbeat_ack(const msg::Message& m);
-    void note_ack(const std::string& from);
-    bool lease_ok(TimePoint now) const;
-    void probe_lease(TimePoint now);
+    void probe_read(PendingRead& read, TimePoint now);
     void store_entry(const msg::Entry& e);
+    bool can_propose() const { return storage_fault_.empty() && !failed_ && is_leader_ && ballot_.node == idx_ && ballot_ == promised_; }
     void propose(msg::Entry e);
     void on_accept(const msg::Message& m);
     msg::Entry* lookup(int seq, bool second);
@@ -244,6 +248,8 @@ public:
     void on_commit(const msg::Message& m);
     void commit_entry(const msg::Entry& e);
     void advance();
+    void apply_installed_decisions();
+    void rebuild_pending_requests();
     void retransmit(TimePoint now);
     int lagging_ca(int commit_upto);
     std::vector<int> missing_ca() const;

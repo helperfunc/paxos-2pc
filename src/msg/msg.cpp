@@ -87,6 +87,11 @@ void encode_view(common::Writer& w, const NewViewRecord& v)
         w.integer(s);
     }
     w.i64(v.at);
+    w.integer(v.commit_upto);
+    w.u32(static_cast<std::uint32_t>(v.payload.size()));
+    for (const auto& e : v.payload) {
+        encode_entry(w, e);
+    }
 }
 
 NewViewRecord decode_view(common::Reader& r)
@@ -110,6 +115,11 @@ NewViewRecord decode_view(common::Reader& r)
         v.noops.push_back(r.integer());
     }
     v.at = r.i64();
+    v.commit_upto = r.integer();
+    n = r.count();
+    for (std::uint32_t i = 0; i < n && r.ok(); ++i) {
+        v.payload.push_back(decode_entry(r));
+    }
     return v;
 }
 

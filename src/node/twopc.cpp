@@ -107,12 +107,18 @@ void Node::on_two_pc(const msg::Message& m)
         on_prepare_request(t);
         break;
     case msg::Kind::TPCPrepared:
+        if (!leader_or_defer(m)) {
+            return;
+        }
         if (auto it = coords_.find(t.id); it != coords_.end()) {
             it->second.prepared = true;
             tick_coordinators(Clock::now());
         }
         break;
     case msg::Kind::TPCAbortVote:
+        if (!leader_or_defer(m)) {
+            return;
+        }
         if (auto it = coords_.find(t.id); it != coords_.end()) {
             it->second.part_aborted = true;
             tick_coordinators(Clock::now());
@@ -136,7 +142,7 @@ void Node::on_two_pc(const msg::Message& m)
     case msg::Kind::TPCDecision: {
         auto it = parts_.find(t.id);
         if (it == parts_.end() || it->second.decided || it->second.proposed || !it->second.prepared
-            || !is_leader_) {
+            || !can_propose()) {
             return;
         }
         const msg::Phase ph = m.outcome == "C" ? msg::Phase::Cmt : msg::Phase::Abrt;
@@ -160,7 +166,7 @@ void Node::on_two_pc(const msg::Message& m)
 // message.  Otherwise it forwards or buffers it.
 bool Node::leader_or_defer(const msg::Message& m)
 {
-    if (is_leader_) {
+    if (can_propose()) {
         return true;
     }
     if (!leader_.empty() && leader_ != id_ && elapsed(Clock::now(), last_leader_) <= tm_.election) {
@@ -179,7 +185,7 @@ void Node::on_prepare_request(const msg::Txn& t)
     const int sc = cfg_.cluster_of(t.sender);
     if (auto it = parts_.find(t.id); it != parts_.end()) {
         // Duplicate PREPARE: repeat whatever vote we already made.
-        if (it->second.vote_abort) {
+        if (it->second.vote_abort && it->second.voted) {
             msg::Message m;
             m.kind = msg::Kind::TPCAbortVote;
             m.txn = t;
@@ -236,12 +242,15 @@ void Node::on_decision(const msg::Message& m)
         return;
     }
     PartState& p = it->second;
-    if (p.decided || p.vote_abort) {
+    if (p.decided) {
         msg::Message ack;
         ack.kind = msg::Kind::TPCAck;
         ack.txn = t;
         broadcast_cluster(sc, ack);
         return;
+    }
+    if (p.vote_abort) {
+        return; // the abort vote has not yet been replicated and executed
     }
     const msg::Phase ph = m.kind == msg::Kind::TPCCommit ? msg::Phase::Cmt : msg::Phase::Abrt;
     if (!p.prepared) {
@@ -295,14 +304,10 @@ void Node::on_decision_request(const msg::Message& m)
     resolve_in_doubt(t);
 }
 
-// decision_for reports the outcome this node has recorded for a transaction, if
-// it has one: either the reply it produced for the client (the checkpointed
-// outcome) or a committed second-round entry that has not executed yet.
+// Only a chosen C/A entry proves a cross-shard outcome. A local refusal cached
+// for a client is not a decision: another view may later choose that request.
 std::optional<std::string> Node::decision_for(const std::string& id) const
 {
-    if (auto it = done_.find(id); it != done_.end()) {
-        return it->second.status == msg::kStatusSuccess ? "C" : "A";
-    }
     for (const auto& [seq, e] : ca_log_) {
         (void)seq;
         if (e.committed && e.txn.id == id) {
@@ -363,8 +368,17 @@ void Node::resolve_in_doubt(const msg::Txn& t)
 // outcome until the participant acknowledges it.
 void Node::tick_coordinators(TimePoint now)
 {
+    if (!can_propose()) {
+        return;
+    }
     for (auto& [id, c] : coords_) {
         (void)id;
+        if (c.decided) {
+            if (!c.acked && elapsed(now, c.last_send) >= tm_.resend) {
+                send_decision(c, now);
+            }
+            continue;
+        }
         if (!c.proposed) {
             if (c.prepared && c.own_done && c.own_ok) {
                 c.proposed = true;
@@ -387,9 +401,6 @@ void Node::tick_coordinators(TimePoint now)
             }
             continue;
         }
-        if (c.decided && !c.acked && c.sends < 20 && elapsed(now, c.last_send) >= tm_.resend) {
-            send_decision(c, now);
-        }
     }
 }
 
@@ -403,7 +414,7 @@ void Node::tick_coordinators(TimePoint now)
 // that starts the next set clears everything.
 void Node::tick_participants(TimePoint now)
 {
-    if (!is_leader_) {
+    if (!can_propose()) {
         return;
     }
     for (auto& [id, p] : parts_) {
@@ -444,10 +455,22 @@ void Node::recover_in_doubt()
         }
         const auto ca = ca_log_.find(seq);
         const bool has_ca = ca != ca_log_.end();
+        const msg::Txn t = e.txn;
         if (has_ca && ca->second.committed) {
+            if (cfg_.cluster_of(t.sender) == cl_) {
+                auto [it, inserted] = coords_.try_emplace(t.id);
+                auto& c = it->second;
+                if (inserted) {
+                    c.txn = t;
+                    c.seq = seq;
+                    c.part = cfg_.cluster_of(t.receiver);
+                }
+                c.proposed = true;
+                c.decided = true;
+                c.decision = ca->second.phase;
+            }
             continue;
         }
-        const msg::Txn t = e.txn;
         if (done_.contains(t.id)) {
             continue;
         }
@@ -473,6 +496,8 @@ void Node::recover_in_doubt()
                 it->second.decision = ca->second.phase;
                 continue;
             }
+            it->second.own_done = seq <= last_exec_;
+            it->second.own_ok = prep_.contains(t.id) && prep_.at(t.id);
             // A PREPARED vote is sent once, to the leader that asked for it.
             // This view will never see the one the previous view was waiting
             // for, so the deadline is re-armed to now and the rule in

@@ -203,7 +203,7 @@ int run_driver(const std::vector<std::string>& args)
     const bool summary = f.flag("summary");
     const int window = f.number("window", 16);
     const bool serial = f.flag("serial");
-    const int retry_locked = f.number("retry-locked", 8);
+    const int retry_locked = f.number("retry-locked", 0);
     const bool verbose = f.flag("verbose");
     const std::string data_dir = f.str("data", "data");
     // The period of the two-phase commit termination protocol, in

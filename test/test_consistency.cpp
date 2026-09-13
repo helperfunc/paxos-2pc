@@ -176,16 +176,9 @@ bool contains(const std::string& hay, const std::string& needle)
 
 TEST_SUITE("system")
 {
-    // The difference between the two read levels, made visible.
-    //
-    // Two replicas are cut off from every decision -- they never receive the
-    // COMMIT and their catch-up SYNC is answered by nothing -- so they sit on
-    // the balance the set started with while the leader has moved on.  A
-    // sequential read is allowed to land on one of them and return the old
-    // value; that is the whole point of the level, and the value is still a
-    // prefix of the same total order.  A linearizable read of the same record,
-    // at the same moment, must return the new one.
-    TEST_CASE("a sequential read sees a stale value a linearizable read cannot")
+    // A later sequential read must respect the client's preceding completed
+    // operations even when another replica has missed the commit notification.
+    TEST_CASE("sequential reads preserve program order despite lagging replicas")
     {
         Levels s;
         s.warm_up({{1001, 1002}});
@@ -216,30 +209,14 @@ TEST_SUITE("system")
         CHECK_MESSAGE(lin.from == lead,
                       "a linearizable read must come from the leader " << lead << ", came from " << lin.from);
 
-        // The lagging replicas answer sequential reads out of their own state,
-        // and their own state is one entry behind.  The client picks a replica
-        // round robin, so a handful of reads is enough to reach one of them.
-        int seen_stale = 0;
-        int seen_fresh = 0;
+        // The sequential level uses the leader read path, which provides an
+        // ordering at least as strong as sequential consistency requires.
         for (int i = 0; i < 6; ++i) {
             const auto r = s.cl().submit_at(1004, 0, 0, true, msg::kSequential);
-            REQUIRE_MESSAGE(r.status == msg::kStatusReadOK,
-                            "sequential read " << i << " = " << r.status << "\n" << s.out.str());
-            if (lagging(r.from)) {
-                CHECK_MESSAGE(r.balance == 10, "sequential read from the lagging "
-                                                   << r.from << " = " << r.balance
-                                                   << ", want the stale 10\n"
-                                                   << s.out.str());
-                ++seen_stale;
-            } else {
-                CHECK_MESSAGE(r.balance == 11,
-                              "sequential read from the leader " << r.from << " = " << r.balance);
-                ++seen_fresh;
-            }
+            REQUIRE_MESSAGE(r.status == msg::kStatusReadOK, s.out.str());
+            CHECK(r.balance == 11);
+            CHECK(r.from == lead);
         }
-        REQUIRE_MESSAGE(seen_stale > 0, "no sequential read was served by a lagging replica\n" << s.out.str());
-        CHECK_MESSAGE(seen_fresh > 0, "no sequential read was served by the leader; "
-                                      "the round robin is not rotating");
 
         // Once the replicas are allowed to catch up the difference disappears,
         // and nothing was lost on the way.
@@ -350,17 +327,9 @@ TEST_SUITE("system")
         }
     }
 
-    // The line between the specification's read and the one the bonus adds.
-    //
-    // The leader is cut off from everything its followers would send it -- no
-    // PROMISE, no ACCEPTED, no HEARTBEAT-ACK -- so its lease lapses while it
-    // still believes it leads and while its own database is perfectly intact.
-    // A read that names no level is answered from that database, which is what
-    // the specification asks for and what set 2 of testcases.csv depends on.  A
-    // read that asks for linearizable is not answered at all, because with no
-    // quorum the leader cannot know whether a newer leader has moved the record
-    // on.
-    TEST_CASE("only an explicitly linearizable read needs the leadership lease")
+    // Neither the default nor explicit linearizable level may serve a read
+    // without a response from a fresh quorum after that read began.
+    TEST_CASE("default and explicitly linearizable reads require a fresh quorum")
     {
         Levels s;
         s.warm_up({{1001, 1002}});
@@ -373,11 +342,7 @@ TEST_SUITE("system")
         std::this_thread::sleep_for(4 * test::fast_timers().heartbeat);
 
         const auto plain = s.cl().submit(1002, 0, 0, true);
-        REQUIRE_MESSAGE(plain.status == msg::kStatusReadOK,
-                        "a read that names no level = " << plain.status << "\n" << s.out.str());
-        CHECK(plain.balance == 11);
-        CHECK_MESSAGE(plain.from == lead, "the specification's read is served by the leader "
-                                              << lead << ", came from " << plain.from);
+        CHECK_MESSAGE(!plain.replied, "a default read without a quorum was answered\n" << s.out.str());
 
         const auto lin = s.cl().submit_at(1002, 0, 0, true, msg::kLinearizable);
         CHECK_MESSAGE(!lin.replied, "a linearizable read from a leader with no quorum was answered "

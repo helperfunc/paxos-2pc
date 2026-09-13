@@ -74,7 +74,7 @@ void Node::on_request(const msg::Message& m)
         replica_read(t);
         return;
     }
-    if (!is_leader_) {
+    if (!can_propose()) {
         if (!leader_.empty() && leader_ != id_ && elapsed(Clock::now(), last_leader_) <= tm_.election) {
             send(leader_, m);
             reply(t, msg::kStatusNotLeader, "", 0);
@@ -145,18 +145,19 @@ void Node::reply_accepted(const msg::Txn& t)
 
 // --------------------------------------------------------------- read-only --
 
-// replica_read answers a sequential or eventual read from this replica's own
-// state.  Whatever it has executed is a prefix of the cluster's single total
-// order, so the answer can be behind the leader's but never disagrees with it
-// about the order things happened in.
-//
-// A locked record is read as it stands.  The lock means a prepare entry has
-// committed and executed here and its decision has not, so the value on show is
-// the prepared one -- already part of the agreed prefix, not a half-written
-// state.
+// Eventual reads may use a replica's stale state, but a prepare is provisional:
+// subtract its outstanding WAL deltas until the final C/A entry executes.
 void Node::replica_read(const msg::Txn& t)
 {
-    const auto v = db_->get(t.sender);
+    auto v = db_->get(t.sender);
+    if (v) {
+        for (const auto& [id, deltas] : wal_) {
+            (void)id;
+            if (const auto it = deltas.find(t.sender); it != deltas.end()) {
+                *v -= it->second;
+            }
+        }
+    }
     const std::string st = v ? msg::kStatusReadOK : msg::kStatusNotLeader;
     done_[t.id] = Outcome{st, "", v.value_or(0)};
     reply(t, st, "", v.value_or(0));
@@ -164,87 +165,55 @@ void Node::replica_read(const msg::Txn& t)
 
 void Node::start_read(const msg::Txn& t)
 {
-    reads_.push_back(PendingRead{t, next_seq_ - 1, Clock::now() + tm_.read_wait, false});
-    tick_reads(Clock::now());
-}
-
-// tick_reads answers the read-only requests the leader serves itself.  Two
-// things have to be true of every one of them first:
-//
-//   - the log has drained past every transaction accepted before the read
-//     arrived, so the read cannot miss a transfer the client was already told
-//     about;
-//   - and the record is unlocked, so the read does not observe a half-finished
-//     two-phase commit.
-//
-// That is the whole of the specification's read, and it is what a request that
-// named no consistency level gets: the leader answers from its own committed
-// state, without consensus.
-//
-// A request that explicitly asks for linearizable adds the part the
-// specification leaves out, and it is not free.  A leader that has been
-// partitioned away still believes it leads, and answering out of its own
-// database would let a client read a value a newer leader has already changed.
-// So such a read is served only while the lease holds: a majority of the
-// cluster has recognised this ballot within the last *heartbeat* period,
-// through a PROMISE, an ACCEPTED or a HEARTBEAT-ACK.  One heartbeat is a safe
-// window because an election only starts after a full election timeout of
-// silence from the leader (300 ms against 60 ms), so no rival can have been
-// elected inside it.  If the window has lapsed the read sends one heartbeat
-// round of its own and waits for the answers: the quick round trip, well under
-// a millisecond on loopback.
-//
-// A leader that still cannot confirm itself by the deadline answers nothing.
-// Guessing would break the very promise the level makes, and staying silent is
-// what a partitioned leader looks like from outside anyway: the client's
-// timeout moves it on to another replica, and the reply is not cached, so the
-// leader can serve the same read the moment it recovers its majority.
-void Node::tick_reads(TimePoint now)
-{
-    if (reads_.empty()) {
+    if (!can_propose()) {
         return;
     }
-    bool lease = false;
-    bool lease_known = false;
-    bool probe = false;
+    const auto now = Clock::now();
+    PendingRead read;
+    read.txn = t;
+    read.wait_seq = next_seq_ - 1;
+    read.deadline = now + tm_.read_wait;
+    read.probe_id = ++read_probe_;
+    read.ballot = ballot_;
+    read.votes.insert(id_);
+    reads_.push_back(std::move(read));
+    probe_read(reads_.back(), now);
+    tick_reads(now);
+}
+
+// Reads require a quorum response to a probe issued after this request, plus
+// execution of the preceding log and release of the record's 2PC lock. A
+// timeout abandons the attempt; it never makes a provisional value readable.
+void Node::tick_reads(TimePoint now)
+{
+    if (!can_propose()) {
+        reads_.clear();
+        return;
+    }
     std::vector<PendingRead> keep;
-    keep.reserve(reads_.size());
     std::vector<PendingRead> ready;
-    for (auto& r : reads_) {
-        // Only an explicitly linearizable read pays for the lease check, so
-        // the lease itself is not even computed until one asks for it.
-        bool held = true;
-        if (r.txn.leased()) {
-            if (!lease_known) {
-                lease = lease_ok(now);
-                lease_known = true;
-            }
-            held = lease;
-            if (!held && !r.probed) {
-                r.probed = true;
-                probe = true;
-            }
-        }
-        const bool drained = last_exec_ >= r.wait_seq && !locked(r.txn.sender);
-        if ((!drained || !held) && now < r.deadline) {
-            keep.push_back(r);
+    keep.reserve(reads_.size());
+    for (auto& read : reads_) {
+        if (!(read.ballot == ballot_)) {
             continue;
         }
-        if (!held) {
-            vlog(std::format("read of {} dropped: cannot confirm leadership", r.txn.sender));
-            continue;
+        const bool confirmed = static_cast<int>(read.votes.size()) >= quorum_;
+        const bool drained = last_exec_ >= read.wait_seq && !locked(read.txn.sender);
+        if (confirmed && drained) {
+            ready.push_back(std::move(read));
+        } else if (now < read.deadline) {
+            if (!confirmed && elapsed(now, read.last_probe) >= tm_.heartbeat) {
+                probe_read(read, now);
+            }
+            keep.push_back(std::move(read));
         }
-        ready.push_back(r);
     }
     reads_.swap(keep);
-    for (const auto& r : ready) {
-        const auto v = db_->get(r.txn.sender);
+    for (const auto& read : ready) {
+        const auto v = db_->get(read.txn.sender);
         const std::string st = v ? msg::kStatusReadOK : msg::kStatusNotLeader;
-        done_[r.txn.id] = Outcome{st, "", v.value_or(0)};
-        reply(r.txn, st, "", v.value_or(0));
-    }
-    if (probe) {
-        probe_lease(now);
+        done_[read.txn.id] = Outcome{st, "", v.value_or(0)};
+        reply(read.txn, st, "", v.value_or(0));
     }
 }
 
@@ -255,6 +224,14 @@ void Node::tick_reads(TimePoint now)
 void Node::exec_seq(const msg::Entry& e)
 {
     const msg::Txn t = e.txn;
+    if (e.phase != msg::Phase::Noop && executed_txns_.contains(t.id)) {
+        return;
+    }
+    if (e.phase != msg::Phase::Noop) {
+        // A local admission refusal is not a chosen outcome. A later learned
+        // instance for this request takes precedence over that cached reply.
+        done_.erase(t.id);
+    }
     switch (e.phase) {
     case msg::Phase::Noop:
         return;
@@ -262,7 +239,10 @@ void Node::exec_seq(const msg::Entry& e)
         const auto bal = db_->get(t.sender);
         std::string status = msg::kStatusFailed;
         if (bal && *bal >= t.amount) {
-            db_->apply({{t.sender, -t.amount}, {t.receiver, t.amount}});
+            std::map<int, std::int64_t> deltas;
+            deltas[t.sender] -= t.amount;
+            deltas[t.receiver] += t.amount;
+            db_->apply(deltas);
             status = msg::kStatusSuccess;
         }
         release(t.id);
@@ -298,6 +278,9 @@ void Node::exec_seq(const msg::Entry& e)
     default:
         break;
     }
+    if (e.phase != msg::Phase::Noop) {
+        executed_txns_.insert(t.id);
+    }
 }
 
 // exec_prepare applies the prepare phase of a cross-shard transaction: the
@@ -306,6 +289,9 @@ void Node::exec_seq(const msg::Entry& e)
 void Node::exec_prepare(const msg::Entry& e)
 {
     const msg::Txn t = e.txn;
+    if (prep_.contains(t.id)) {
+        return;
+    }
     const int sc = cfg_.cluster_of(t.sender);
     const int rc = cfg_.cluster_of(t.receiver);
     if (sc == cl_) { // coordinator side
@@ -372,6 +358,12 @@ void Node::exec_ca(const msg::Entry& e)
     const int sc = cfg_.cluster_of(t.sender);
     const int rc = cfg_.cluster_of(t.receiver);
     const bool commit = e.phase == msg::Phase::Cmt;
+    if (commit) {
+        // The prepare was the balance write. Before discarding its undo
+        // record, verify that the database can still read our local item.
+        const int item = sc == cl_ ? t.sender : t.receiver;
+        if (!db_->read(item)) { throw store::Error("prepared item is missing from database"); }
+    }
     if (!commit) {
         // Undo whatever the prepare phase applied, then release the locks.
         if (auto it = wal_.find(t.id); it != wal_.end()) {
@@ -382,6 +374,7 @@ void Node::exec_ca(const msg::Entry& e)
             db_->apply(neg);
         }
     }
+    ca_waiting_.erase(e.seq);
     wal_.erase(t.id);
     release(t.id);
 
@@ -403,6 +396,7 @@ void Node::exec_ca(const msg::Entry& e)
 
     if (sc == cl_) { // coordinator
         if (auto it = coords_.find(t.id); it != coords_.end()) {
+            it->second.proposed = true;
             it->second.decided = true;
             it->second.decision = e.phase;
         }
@@ -416,6 +410,7 @@ void Node::exec_ca(const msg::Entry& e)
                 c.part = rc;
                 it = coords_.emplace(t.id, c).first;
             }
+            it->second.proposed = true;
             it->second.decided = true;
             it->second.decision = e.phase;
             if (commit || !it->second.part_aborted) {

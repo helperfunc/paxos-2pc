@@ -41,16 +41,16 @@ Performance (measured at the client, send -> reply)
 === set 2 ===
 live nodes: n1, n2, n4, n5, n7, n8
   note: locks still held after the set: n1[1005 1006] n4[3003 3004]
-  (1001, 1002, 1)        -> success (20ms, n1)
-  (1003, 1004, 1)        -> success (20ms, n1)
+  (1001, 1002, 1)        -> success (24ms, n1)
+  (1003, 1004, 1)        -> success (24ms, n1)
   -- fail n2 --
-  (1005, 1006, 1)        -> noreply (4067ms, -)
-  (3001, 3002, 1)        -> success (31ms, n4)
+  (1005, 1006, 1)        -> noreply (4064ms, -)
+  (3001, 3002, 1)        -> success (34ms, n4)
   -- fail n5 --
-  (3003, 3004, 1)        -> noreply (4076ms, -)
-  (3004)                 -> 10
-  (1005)                 -> 10
-  set wall time 10.143s, 3/7 committed
+  (3003, 3004, 1)        -> noreply (4049ms, -)
+  (3004)                 -> noreply
+  (1005)                 -> noreply
+  set wall time 16.603s, 3/7 committed
 
 PrintDB: 6 modified item(s)
   n1: 1001: 9, 1002: 11, 1003: 9, 1004: 11
@@ -67,16 +67,18 @@ PrintDB: 6 modified item(s)
 
 PrintView: 2 new-view message(s)
   <NEW-VIEW, ballot=(1,1), cluster=c1, leader=n1, entries=0> received by n2
+      commit-upto=0
   <NEW-VIEW, ballot=(1,4), cluster=c2, leader=n4, entries=0> received by n5
+      commit-upto=0
 
 Performance (measured at the client, send -> reply)
   transactions submitted : 7
-  replies received       : 5
+  replies received       : 3
   committed              : 3
-  wall time              : 10.143 s
-  throughput             : 0.3 committed txn/s
-  latency  mean/median   : 345.60 ms / 31.08 ms
-  latency  p99/max       : 828.75 ms / 828.75 ms
+  wall time              : 16.603 s
+  throughput             : 0.2 committed txn/s
+  latency  mean/median   : 27.24 ms / 24.09 ms
+  latency  p99/max       : 33.56 ms / 33.56 ms
 
   invariant: total balance preserved
 

@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <random>
+#include <string>
 #include <vector>
 
 #include "msg/msg.hpp"
@@ -56,9 +57,11 @@ public:
     explicit Generator(Params p);
     Op next();
     std::vector<Op> all();
+    const std::string& error() const { return error_; }
 
 private:
     int item(int cl);
+    int shard(const std::vector<int>& eligible, int exclude);
 
     Params p_;
     std::mt19937_64 rnd_;
@@ -66,7 +69,11 @@ private:
     // this keeps the intra/cross ratio exactly as configured while still
     // creating hot keys.
     std::vector<Zipf> per_cluster_;
-    int size_ = 1;
+    std::vector<int> first_;
+    std::vector<int> sizes_;
+    std::vector<int> shards_;
+    std::vector<int> intra_;
+    std::string error_;
 };
 
 struct Mix {

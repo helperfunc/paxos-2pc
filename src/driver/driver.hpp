@@ -210,7 +210,7 @@ private:
     void print_performance(const SetResult& r);
     std::map<std::string, std::string> final_outcomes(const std::vector<client::Result>& res);
     std::string settle(client::Duration timeout);
-    std::pair<std::int64_t, std::map<int, std::int64_t>> cluster_totals();
+    std::expected<std::pair<std::int64_t, std::map<int, std::int64_t>>, std::string> cluster_totals();
     void warm_leaders();
 
     client::Client* cl_ = nullptr;

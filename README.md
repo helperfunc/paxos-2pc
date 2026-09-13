@@ -106,7 +106,7 @@ handle, never by image name.
 | `--items N` | 9000 | size of the data set |
 | `--window N` | 16 | maximum transactions in flight at the client |
 | `--serial` | off | closed-loop client (one transaction at a time) |
-| `--retry-locked N` | 8 | re-submissions of a transfer that was skipped or aborted because a record was locked; `0` disables |
+| `--retry-locked N` | 0 | re-submissions of a transfer that was skipped or aborted because a record was locked; `0` disables |
 | `--default-consistency LEVEL` | the specification's own read | level for rows that name none: `linearizable`, `sequential` or `eventual` (section 8) |
 | `--decision-retry MS` | 500 | how often an in-doubt participant asks the coordinator cluster for the decision (section 5) |
 | `--verbose` | off | protocol logging on the replicas |
@@ -170,135 +170,15 @@ in section 10 possible. The specification requires the leader to *skip* a
 transfer whose sender or receiver is already locked, so with a burst of
 conflicting transactions in flight some of them are legitimately skipped.
 
-A skip is transient: the record is only busy because another transaction of the
-same burst has not finished yet. The client therefore **re-submits** such a
-transfer instead of giving up on it. A reply carries a reason next to its
-status, and the client retries exactly the two outcomes a lock caused:
+The default reports a skipped transfer as `aborted` with reason `locked` and
+never turns it into a new transfer automatically. `--retry-locked N` is an
+explicit optional workload extension: it resubmits lock conflicts with fresh
+request IDs and bounded backoff, up to N times. Network retries retain the
+original request ID and do not execute an inherited request twice.
 
-| outcome | reason | retried? |
-|---|---|---|
-| leader skipped the transfer, either record locked | `locked` | yes |
-| 2PC aborted because the participant's receiver was locked | `locked` | yes |
-| 2PC aborted on the coordinator's 2 s timeout, or in-doubt | — | no |
-| `failed`: the sender did not have the money | — | no |
-| no reply at all (the cluster lost its quorum) | — | no |
-
-Each re-submission is a **new** request with a fresh client timestamp, so the
-replicas' exactly-once cache executes it instead of replaying the old reply. It
-is sent after a randomised pause that starts around 10 ms and doubles up to
-200 ms, and at most `--retry-locked N` (default 8) times, so the whole sequence
-terminates even when a cluster has lost its majority. Latency for `Performance`
-is measured over the whole sequence, from the first send to the final reply,
-and the set report names the re-submissions a transfer needed:
-
-```
-  (3, 3001, 1)           -> success (57ms, n1, 2 retries)
-```
-
-Retries never cross a segment boundary: a segment is finished, and its `F`/`R`
-command applied, only when every one of its transactions — re-submissions
-included — has a final outcome.
-
-`--retry-locked 0` restores the older behaviour, in which a skipped transfer is
-simply reported as `aborted`. The difference is clearest on set 9 of
-`testcases.csv`, seven transfers crowded onto seven records of which 1, 2 and
-3001 are each touched three times:
-
-```
---retry-locked 0 :  2/7 commit in the measured run, the rest are skipped
-default          :  7/7 commit; 1 = 11, 2 = 12, 3 = 9, 4 = 9, 5 = 9, 6 = 9, 3001 = 11
---serial         :  7/7 commit, same balances
-```
-
-Retrying does not make the concurrent mode equivalent to `--serial`, because
-the order in which the leader admits the burst is still the order in which the
-requests happen to arrive. Set 4 of `testcases.csv` shows this: whichever of
-`(3001,3002,1)` and `(3001,3003,10)` reaches the leader first takes 3001's
-lock, the other is skipped and re-submitted, and then finds a balance the
-winner has already changed. Money is conserved either way and every replica of
-the cluster agrees, which is what the driver's `verify` command checks.
-
-The benchmark deliberately does **not** retry: it measures how many
-transactions the system itself commits per second, so the conflict rate a skew
-setting produces must stay visible in its outcome mix.
-
-### Tests
-
-```
-ctest --test-dir build --output-on-failure
-```
-
-registers four suites of the doctest binary `build\shardbank_tests.exe`:
-
-| suite | what it covers |
-|---|---|
-| `unit` | the codec round trips, the CSV parser, the shard mapping for K=3 and K=5, the SQLite store, both transports, the zipfian generator, the partitioner, and the replica's state machine driven directly (locks, WAL undo, every 2PC path, new-view gap filling, the reply cache, flush, a disconnected node) |
-| `system` | whole test sets: every set of all three CSVs runs in one process on the in-memory transport, through the same driver, client and node code the binary uses, asserting the balance tables of the Go tests and the invariants; plus the recovery and catch-up cases, which use the in-memory network's message filter to hold a `COMMIT` (or a recovery `SYNC`) back and then require the replica to catch up on nothing but heartbeats; the three in-doubt cases of section 5; the six consistency cases of section 8; and the three report cases, which hold `printall` to the report `--auto` printed for the set byte for byte, hold it there across a `bench` that flushes the deployment in between, and hold `--auto --summary` to being that same report with two sections left out |
-| `process` | nine replica processes of the real binary over loopback TCP; it skips cleanly when the ports are busy |
-| `baseline` | the regression that holds the bonus features honest: every supplied test file is replayed end to end and compared, line for line, with the report the binary printed *before* the bonus work; plus one case over the comparison itself, pinning the narrowest of its exclusions to the reads it is meant to reach |
-
-The suites are also runnable directly:
-`build\shardbank_tests.exe --test-suite=system`. Measured on this machine the
-`unit`, `system` and `process` suites together take about a minute, and
-`baseline` about three more.
-
-#### The baseline suite
-
-The two bonus features below (the termination protocol of section 5 and the
-consistency levels of section 8) must not change what a plain run prints. A run
-with no new flags, over a test file whose rows name no consistency level, has to
-produce exactly the report the project produced before them.
-
-`tests\baseline\` holds those reports, captured from `shardbank_cpp.exe` as it
-stood at `645e158`: all three test files at the default window and again with
-`--serial`, plus the five-by-five run of set 15. `test\test_baseline.cpp`
-replays the same files through the driver and compares.
-
-What it does *not* compare is the handful of things two runs of the same binary
-genuinely disagree about, each blanked out by one substitution with a reason:
-wall-clock figures in every shape the report writes them; the `note: locks still
-held` line; ballot numbers and the entry list a new leader carried forward;
-whether a transfer had to be re-submitted past a lock, and how often; which
-replica of a cluster answered, and how many views a set installed — leadership
-is demand-driven and the eligible replicas are staggered by 40 ms, so a
-scheduling hiccup on a shared machine hands a cluster to another of its nodes;
-and the outcome of a transfer that raced the client's retry budget. That last
-one is the only interesting exclusion: a cross-shard transfer whose participant
-cluster has no majority is resolved by the coordinator's two-second deadline
-after an election, about three seconds into the client's four-second budget, so
-whether the driver prints `aborted` or `noreply` — and whether the set counts
-one more reply received — is decided by which of the two finishes first. The
-system does the same thing either way, and every balance it produces is still
-compared. Only an outcome the client waited 2.5 s or more for is treated this
-way.
-
-The same race reaches one more kind of line. A read prints no timing at all —
-`  (6002)                 -> 10` — so the 2.5 s rule above cannot see it, and a
-read addressed to a cluster that has been left without a majority earlier in
-the same set is answered only if that cluster has a leader again before the
-client's budget runs out. For those reads, and only for those, `-> noreply` and
-`-> <number>` are treated as the same answer. A missing node is *not* enough: a
-cluster of three that is down to two elects and answers exactly as one at full
-strength does, so a read left unanswered there still fails the test. Of the
-eighteen reads in `testcases.csv` this lets go of three — the two in set 2,
-whose clusters are each down to a single replica, and the one in set 7
-addressed to c3, which starts without n9 and then loses n7.
-
-Everything else must match: the order of the rows, every status, every balance
-in `PrintDB`, and every other line of `Performance`. Set 4 of `testcases.csv`
-and of `testcases_new.csv` is compared in the `--serial` run only, where no race
-decides which of its four contending transfers wins the lock.
-
-The comparison runs in this process on the in-memory transport, with the
-protocol timers and client budgets of a real run. Setting
-`SHARDBANK_BASELINE_EXE` to a built binary compares the real nine-process
-deployment instead, which also passes.
-
-Since ThreadSanitizer is not available on MinGW, the defence against data races
-is structural (section 2): every replica and the client hub is a single-threaded
-state machine fed by an event queue, and the few tables that really are shared
-between threads (the client's pending-request map, its statistics, the
-transport's send queues) are small and mutex-guarded.
+The historical throughput and set examples later in this README used
+`--retry-locked 8`; those measurements are not predictions for the corrected
+default. Actual concurrent admission order determines which conflicts skip.
 
 ---
 
@@ -366,8 +246,8 @@ The fields that matter per message kind:
 | `ACCEPTED` | `ballot`, `seq`, `phase`, `second` |
 | `COMMIT` | `ballot`, `seq`, `phase`, `second`, `entries[0]`, `commit_upto` |
 | `SYNC` / `SYNC-REPLY` | `seq` (executed up to) + `items` (second-round entries still wanted) / `entries`, `commit_upto` |
-| `HEARTBEAT` | `ballot`, `commit_upto` |
-| `HEARTBEAT-ACK` | `ballot` (the leadership lease of section 8) |
+| `HEARTBEAT` | `ballot`, `commit_upto`, optional read `req_id` |
+| `HEARTBEAT-ACK` | `ballot`, echoed read `req_id` |
 | `REQUEST` | `txn` (id, sender, receiver, amount, read-only flag, client, timestamp) |
 | `REPLY` | `txn`, `status`, `reason`, `balance`, `leader`, `ballot` |
 | `2PC-PREPARE` / `PREPARED` / `ABORT-VOTE` / `COMMIT` / `ABORT` / `ACK` | `txn`, `seq` |
@@ -392,6 +272,14 @@ deduplicates by transaction id.
   leader, and runs phase 1 with ballot `(1, id)`. Replicas that receive a
   request while a leader is known simply forward it (and tell the client who the
   leader is so it can retarget).
+* Buffered requests and 2PC traffic keep the current phase-one ballot and its
+  collected promises intact. Only the election timeout schedules a retry of
+  an unfinished candidacy; an obsolete stagger timer cannot restart it.
+  Higher PREPAREs still wait for leader silence, and the highest deferred
+  ballot wins even when another PREPARE arrives after expiry but before a tick.
+  The silence timer is renewed by validated leader messages in their handlers;
+  a PREPARE retry from a previously promised candidate cannot renew it before
+  the election request is examined.
 * `PROMISE` carries the replica's whole accept log. On a quorum of promises the
   new leader merges the logs, keeping for each sequence number the value
   accepted under the highest ballot, **fills every gap up to the highest
@@ -411,7 +299,10 @@ deduplicates by transaction id.
   wake it — the leader stops retransmitting an `ACCEPT` once the instance
   commits. Second-round entries get their own test: a `C`/`A` entry reuses its
   prepare entry's sequence number, so a replica can be level with the leader on
-  `commit_upto` and still hold an accepted-but-uncommitted decision.
+  `commit_upto` and still hold an accepted-but-uncommitted decision, or have
+  missed both the decision's `ACCEPT` and `COMMIT`. Executed prepares without
+  a learned decision remain tracked across view changes until that decision
+  arrives, so either kind of loss can trigger the same catch-up request.
 * Being behind is not by itself a symptom — under load a replica is behind for
   as long as its event queue is deep, and pulling then would only duplicate the
   `COMMIT`s already queued for it. So each of the two ways of being behind
@@ -474,8 +365,18 @@ hold locks).
   the lock on the receiver from the `P` entry until the `C`/`A` entry executes.
 * The WAL is `transaction id -> {item: applied delta}`, also in memory. The
   prepare round writes it, a commit deletes it, an abort applies the negated
-  deltas and then deletes it. Keeping the lock table and the WAL in memory is
-  explicitly allowed by the assignment; only the balances live in the DBMS.
+  deltas and then deletes it. These records survive the assignment's F/R
+  commands because section 5.4 explicitly permits disconnecting a running
+  process. The assignment does not separately specify durable WAL files.
+* SQLite failures stop the affected replica's protocol work and timers. An
+  unexecuted chosen entry is retained; failed undo retains its WAL and locks.
+  `R(ni)` does not clear a storage fault. Only a successful explicit FLUSH
+  resets the replica, after the database reset transaction has committed.
+  No storage failure manufactures an ABORT decision or a successful reply.
+* PrintBalance, PrintDB, AdminStatus, and resharding exports query SQLite directly. Protocol
+  reads use a cache updated only after checked SQLite transactions commit.
+  Failed writes roll back without changing that cache or the modified-item set;
+  administrative failures are returned to the driver and displayed as errors.
 
 ---
 
@@ -525,8 +426,7 @@ flush that starts the next set clears it.
 
 A coordinator node answers a request in one of three ways:
 
-* it **knows the outcome** — a committed `C` or `A` entry, or the checkpointed
-  status in its exactly-once reply cache — and replies `2PC-DECISION(t, C|A)`,
+* it **knows the outcome** — a committed `C` or `A` entry — and replies `2PC-DECISION(t, C|A)`,
   leader or not. A single recovered replica can therefore release a stranded
   participant with no election at all.
 * it **has a `P` entry and no decision**: the request is treated as a pending
@@ -604,7 +504,13 @@ already committed and told the client about, and so lose money.
   the **epoch** that voids messages still in flight from the previous set
   (section 12).
 * After the last segment of a set the driver waits (up to 4 s) for the replicas
-  to release every lock. Without this, a client that exhausts its retry budget
+  to release every lock and for active replicas to reach the highest executed
+  sequence reported by an active replica in their cluster. This prevents a
+  report from capturing a follower that missed the prepare round before its
+  heartbeat-driven catch-up finishes. Failed replicas keep their stale data
+  and do not delay the report solely because their executed prefix is behind.
+  The deadline produces a note if locks or active prefix lag remain.
+  Without waiting for locks, a client that exhausts its retry budget
   while a two-phase commit is still resolving could observe a coordinator that
   has debited the sender but has not yet run its abort round. If locks are still
   held after the wait the driver prints a note. That happens when a cluster
@@ -700,125 +606,34 @@ cross-shard transfer into an intra-shard one` asserts exactly that.
 
 ## 8. Consistency levels (bonus 1)
 
-A transaction may name the consistency level it wants, as the last field of the
-command, in any of the shapes a command takes:
+A CSV transaction can name `linearizable`, `sequential`, or `eventual` as its
+last field. `--default-consistency LEVEL` applies to unnamed rows, and
+`bench --consistency LEVEL` selects a benchmark level.
 
-```
-1,"(1001, 1002, 1, eventual)","[n1, n2, n3]"
- ,"(1002, sequential)",
- ,"-1002, linearizable",
-```
-
-`--default-consistency LEVEL` sets the level for rows that name none, and
-`bench --consistency LEVEL` runs the benchmark at one. **The supplied test files
-name no level anywhere**, so every command in them runs at the default -- and
-the default is the specification's own behaviour, which is why section 11's
-results are exactly what they were before this section existed and why
-`test\test_baseline.cpp` holds them there.
-
-| level | a read | a write |
+| level | read behavior | write behavior |
 |---|---|---|
-| *unnamed* | the leader answers from its own committed state, no consensus | replies once it has committed and executed |
-| `linearizable` | the leader answers only while it can prove it still leads | as above |
-| `sequential` | any replica answers from its own executed state | as above |
-| `eventual` | as `sequential` | replies `accepted` once the entry is appended and its `ACCEPT` broadcast |
+| unnamed / `linearizable` | current leader, fresh quorum confirmation, drained log and unlocked record | reply after commit and execution |
+| `sequential` | shares the stronger leader read path, preserving client program order | reply after commit and execution |
+| `eventual` | any replica's finalized local value, which can be stale | provisional `accepted` before consensus, then a separately reported final outcome |
 
-**Unnamed** is the level of the project specification: the leader of the cluster
-returns the balance from its state, without consensus and without a leadership
-check. It is never spelled in a test file -- leaving the field out is how a row
-asks for it -- and it is the default of `--default-consistency`, so the three
-opt-in levels cannot change what a plain run prints.
+Every strong read sends a fresh nonce in the existing heartbeat message. Only
+matching responses from a quorum in that ballot count; old heartbeats, delayed
+responses to another read, and a recent timestamp cannot authorize the read.
+This does not replicate a read transaction or consume a Paxos sequence number.
+The leader waits for earlier log entries and the record's 2PC lock to finish.
+If it loses leadership or the deadline expires before those conditions hold,
+it leaves the request unanswered so the client can retry.
 
-**`linearizable`** adds the part the specification leaves out: the leader proves
-it still leads before answering. Every message a follower only sends while it
-has promised nothing higher -- a `PROMISE`, an `ACCEPTED` for the current
-ballot, or the new `HEARTBEAT-ACK` -- is recorded against it, and a read is
-served only while a majority has been recorded within the last *heartbeat*. One
-heartbeat is a safe window because an election needs a full election timeout of
-silence from the leader first (60 ms against 300 ms), so no rival can have been
-elected inside it. A lapsed window makes the read send one heartbeat round of
-its own and wait; a leader that still cannot confirm itself by the read deadline
-answers **nothing** rather than guessing, and does not cache the refusal, so it
-can serve the same read the moment it regains its majority. The lease is
-computed lazily, so a read that did not ask for it does not pay for it.
+Sequential reads currently use the same path instead of alternating between
+lagging replicas, which could violate program order. This implementation makes
+no claim of a separate sequential-read performance optimization. Eventual reads
+subtract unfinished prepare deltas using the WAL: a tentative credit or debit
+is not exposed as a completed transaction. An eventual write's `accepted`
+response remains distinct from successful commitment in the set report.
 
-That is the difference set 2 of `testcases.csv` would show: after `F(n2)` and
-`F(n5)` those leaders have no majority, so a `linearizable` read there is
-answered by nobody, while the read the file actually asks for -- the unnamed
-one -- is answered `10` from the leader's own database.
-
-**`sequential`** hands a read to any replica, picked round robin, which answers
-from its own executed state without waiting. That state is always a prefix of
-the one total order the cluster agrees on, so the answer may be behind the
-leader's but never disagrees with it about the order things happened in. A
-locked record is read as it stands: the lock means a prepare entry has committed
-and executed here while its decision has not, so the value on show is the
-prepared one, already part of the agreed prefix and not a half-written state.
-The client does not learn who leads from such a reply -- its sender says nothing
-about that, and believing it would point every later write at a follower -- and
-the set report names the replica that answered, because which replica it was is
-part of the answer:
-
-```
-  (1002, sequential)     -> 10 (n2)
-```
-
-**`eventual`** relaxes writes too: the leader replies `accepted` once it has
-appended the entry and broadcast its `ACCEPT`, and consensus and execution run
-behind the reply. A cross-shard transfer is answered once the coordinator's
-prepare entry is accepted. Nothing is written to the exactly-once cache at that
-point, so the real outcome still overwrites it later; a subsequent read finds it
-there, and so does the driver, which asks every replica for it (`ADMIN-OUTCOME`)
-once the set has settled and prints both:
-
-A whole set of them, as the binary prints it (the two transfers were answered
-before consensus, and the sequential read that follows landed on a replica that
-had not executed the first one yet -- exactly the staleness the level allows):
-
-```
-=== set 99 ===
-live nodes: n1, n2, n3, n4, n5, n6, n7, n8, n9
-  (1001, 1002, 1, eventual) -> accepted (31ms, n1) -> success
-  (1003, 1004, 99, eventual) -> accepted (31ms, n1) -> failed
-  (1002, sequential)     -> 10 (n2)
-  set wall time 0.033s, 0/3 committed, 2 accepted (1 failed, 1 success)
-...
-Performance (measured at the client, send -> reply)
-  transactions submitted : 3
-  replies received       : 3
-  committed              : 0
-  accepted (eventual)    : 2 (1 failed, 1 success)
-  wall time              : 0.033 s
-  throughput             : 61.3 completed txn/s
-```
-
-`Performance` counts an accepted write alongside a committed one, because
-`accepted` is what the client waited for, and renames its unit to
-`completed txn/s` only when at least one write really was counted before it
-committed. At the other levels the count is zero and every figure is unchanged.
-
-### What the levels cost
-
-`bench --n 9000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 11`, run
-five times at each level, interleaved level by level so that a drift in the
-machine's load hits all four equally.  The medians:
-
-| level | throughput (txn/s) | mean latency | median latency |
-|---|---|---|---|
-| *unnamed* | 2 239 | 7.89 ms | 5.29 ms |
-| `linearizable` | 1 811 | 10.16 ms | 4.98 ms |
-| `sequential` | 2 223 | 7.26 ms | **0.92 ms** |
-| `eventual` | 1 964 | 9.15 ms | 1.82 ms |
-
-The median latency is where the levels separate, and it separates the way the
-design says it should: a sequential read is answered out of the nearest
-replica's database with no waiting at all, five times faster than a read that
-has to reach the leader and wait for its log to drain, and an eventual write is
-answered before consensus.  The throughput column is not a measurement of the
-levels: this machine is shared, and across those runs the same workload varied
-between 1 363 and 4 725 txn/s at one level or another, so all four figures sit
-inside one band.  The same is true of section 10's absolute numbers, which were
-taken on a quiet machine.
+Earlier performance measurements compared different read semantics and are not
+retained as evidence of the corrected behavior. Run the benchmark for current
+measurements on the target machine.
 
 ---
 
@@ -846,6 +661,9 @@ so a whole CSV takes seconds.
 ---
 
 ## 10. Measured performance
+
+These historical measurements predate the current read and recovery corrections.
+Use a fresh benchmark run to measure the corrected implementation.
 
 Windows 11, nine replica processes plus the client on loopback, `--items 9000`,
 9000 transactions per run, SQLite with `synchronous=OFF` and an in-memory
@@ -876,15 +694,23 @@ path, which does not cross clusters, is unaffected.
 
 **Durability trade-off.** `synchronous=OFF` with a memory journal means SQLite
 does not fsync on every commit, so an operating-system crash could lose the tail
-of the balance updates. The assignment's failure model is fail-stop with
-in-memory recovery (a failed node keeps running and catches up through `SYNC`),
-and the whole system is flushed between sets, so nothing in the tests depends on
-crash durability. A production deployment would turn the pragma off or
-group-commit with an explicit sync per batch.
+of the balance updates or damage the database. Section 5.4 permits simulated
+disconnection of a running node, preserving its memory for F/R recovery, and
+requires a complete FLUSH between sets. This implementation supports that
+simulation; it does not support restarting a killed process. Durable restart
+would also require preserved databases, durable Paxos acceptor state and 2PC
+decisions/undo state, and reconstruction of in-doubt transactions and locks.
+Changing the SQLite pragmas alone would not supply that recovery protocol.
 
 ---
 
 ## 11. Results of the supplied test files
+
+The tables below preserve historical runs with automatic lock retries enabled.
+They are not current acceptance criteria. In particular, the corrected default
+read stays unanswered when a fresh quorum cannot be obtained, and default lock
+conflicts are reported without a new submission. Current tests validate those
+behaviors; fresh audit captures provide the corresponding updated transcripts.
 
 `shardbank_cpp.exe run --tests tests\testcases.csv --auto` — every set preserves
 the global balance invariant (90 000 units) and every up-to-date replica of a
@@ -961,20 +787,22 @@ request as required.
   `synchronous=OFF`, `journal_mode=MEMORY` and `locking_mode=EXCLUSIVE`, with
   prepared statements reused and every commit's writes applied inside one
   transaction. A flush deletes and re-seeds the table in a single transaction.
-  Reads are answered from an in-memory image of the shard that the writes keep
-  up to date, exactly as the Go store did over bbolt.
-* **Skipped transactions still get a reply, and the client re-submits them.**
+  Protocol reads use an in-memory image updated after successful transactions.
+  PrintBalance, PrintDB, AdminStatus, and exports query SQLite directly.
+  A database error rolls back the write and pauses protocol work on that
+  replica until a successful FLUSH; failed undo retains its WAL and locks.
+* **Skipped transactions get a reply; new submissions require an explicit option.**
   The specification says the leader "simply skips" a transfer whose records are
   locked. The transaction is indeed never proposed and consumes no sequence
   number, but the client is told `aborted` with the reason `locked` rather than
-  left to time out. Because a lock conflict is transient, the client then
-  re-submits the transfer as a new request, up to `--retry-locked` times.
+  left to time out. Only `--retry-locked N` with N greater than zero enables a new request after
+  a lock conflict.
   Concurrency, not the retry, is what reorders a burst; the retry only keeps a
   legitimate transfer from being dropped because it lost a race.
-  `--retry-locked 0` gives the plain behaviour the specification describes.
+  `--retry-locked 0` is the default behavior.
 * **Read-only requests wait for the log to drain.** A read is answered once the
   leader has executed every entry it had accepted when the read arrived and the
-  record is unlocked (or after 800 ms). Without this a read issued concurrently
+  record is unlocked. The 800 ms deadline abandons an unsafe read attempt. Without this a read issued concurrently
   with a transfer could return a value the client has not been told about yet.
   The driver additionally treats a read-only row in a set as a barrier: the
   transfers submitted before it are allowed to finish first.
@@ -1020,10 +848,10 @@ request as required.
   flush that starts the next set clears them.  An earlier version aborted
   unilaterally after 3 s to keep the sets terminating, which could undo a
   transfer the coordinator had already committed.
-* **The lock table and the WAL are in memory**, as the assignment allows. Only
-  the balances are in SQLite. A replica that is killed and restarted (rather
-  than disconnected) therefore loses its in-flight 2PC state; the failure model
-  of the project is disconnection, and `R(ni)` is handled correctly.
+* **The lock table and undo WAL are in memory.** Balances live in SQLite, but
+  startup recreates that database. F/R retains the process as permitted by
+  section 5.4; killed-process recovery and the papers' stable-storage failure
+  model are outside this implementation. Neither is claimed as implemented.
 * **Only exclusive locks.** Read-only transactions do not take locks; they wait
   for the record to be unlocked instead.
 * **The resharding movement is offline.** It assumes no transaction is in

@@ -24,7 +24,11 @@ std::expected<std::unique_ptr<Node>, std::string> Node::create(Options o)
     n->dir_ = o.dir;
     n->verbose_ = o.verbose;
     n->db_ = std::move(*db);
-    n->reset(o.config);
+    try {
+        n->reset(o.config);
+    } catch (const store::Error& e) {
+        return std::unexpected(e.what());
+    }
     return n;
 }
 
@@ -65,19 +69,23 @@ void Node::vlog(const std::string& text) const
 // leadership and the client reply cache are all dropped.
 void Node::reset(const msg::Config& cfg)
 {
-    cfg_ = cfg;
-    if (cfg_.per_cluster <= 0) {
-        cfg_.per_cluster = 3;
+    msg::Config next = cfg;
+    if (next.per_cluster <= 0) {
+        next.per_cluster = 3;
     }
-    if (cfg_.clusters <= 0) {
-        cfg_.clusters = 3;
+    if (next.clusters <= 0) {
+        next.clusters = 3;
     }
-    if (cfg_.items <= 0) {
-        cfg_.items = 9000;
+    if (next.items <= 0) {
+        next.items = 9000;
     }
-    if (cfg_.start == 0) {
-        cfg_.start = 10;
+    if (next.start == 0) {
+        next.start = 10;
     }
+    const int next_cluster = msg::cluster_of_node(idx_, next.per_cluster);
+    // A failed FLUSH must retain the old protocol state and its undo records.
+    db_->reset(next.items, next.start, [&](int id) { return next.cluster_of(id) == next_cluster; });
+    cfg_ = std::move(next);
     cl_ = msg::cluster_of_node(idx_, cfg_.per_cluster);
     peers_ = msg::nodes_of(cl_, cfg_.per_cluster);
     quorum_ = cfg_.per_cluster / 2 + 1;
@@ -90,12 +98,14 @@ void Node::reset(const msg::Config& cfg)
     candidate_ = false;
     promises_.clear();
     elect_at_ = {};
-    acks_.clear();
+    pending_prepare_.reset();
+    last_prepare_ = {};
     seq_log_.clear();
     ca_log_.clear();
     votes_.clear();
     sent_.clear();
     ca_done_.clear();
+    ca_waiting_.clear();
     last_exec_ = 0;
     max_seq_ = 0;
     next_seq_ = 1;
@@ -103,12 +113,14 @@ void Node::reset(const msg::Config& cfg)
     wal_.clear();
     prep_.clear();
     done_.clear();
+    executed_txns_.clear();
     live_txns_.clear();
     coords_.clear();
     parts_.clear();
     views_.clear();
     pending_.clear();
     reads_.clear();
+    read_probe_ = 0;
     last_beat_ = {};
     last_sync_ = {};
     stuck_exec_ = 0;
@@ -121,12 +133,25 @@ void Node::reset(const msg::Config& cfg)
         auto it = cfg.live.find(id_);
         failed_ = it == cfg.live.end() || !it->second;
     }
-    db_->reset(cfg_.items, cfg_.start, [this](int id) { return owns(id); });
+    storage_fault_.clear();
+}
+
+void Node::fail_storage(const std::string& error)
+{
+    if (storage_fault_.empty()) {
+        storage_fault_ = error;
+        std::fprintf(stderr, "[%s] storage error: %s\n", id_.c_str(), error.c_str());
+    }
+    // The chosen log and application state stay available for diagnosis. A
+    // storage failure cannot be converted into a different consensus outcome.
+    elect_at_ = {};
+    candidate_ = false;
+    is_leader_ = false;
 }
 
 void Node::send(const std::string& to, msg::Message m)
 {
-    if (failed_ || tr_ == nullptr) {
+    if (failed_ || !storage_fault_.empty() || tr_ == nullptr) {
         return;
     }
     m.from = id_;
@@ -168,21 +193,21 @@ void Node::broadcast_cluster(int cl, const msg::Message& m)
 }
 
 // handle dispatches one message.  It runs on the loop thread.
-void Node::handle(msg::Message& m)
+void Node::handle(msg::Message& m) try
 {
     if (msg::is_admin(m.kind)) {
         handle_admin(m);
         return;
     }
-    if (failed_) {
+    if (failed_ || !storage_fault_.empty()) {
         return; // a disconnected node logs nothing and answers nothing
     }
     if (m.epoch != cfg_.epoch) {
         return; // left over from a previous test set: the flush voided it
     }
-    if (!m.from.empty() && m.from == leader_) {
-        last_leader_ = Clock::now();
-    }
+    // Only validated leader messages renew silence in their handlers.
+    // PREPARE from a previously promised candidate is not leader activity:
+    // renewing here would defer every retry before its ballot is examined.
     switch (m.kind) {
     case msg::Kind::Prepare: on_prepare(m); break;
     case msg::Kind::Promise: on_promise(m); break;
@@ -207,38 +232,37 @@ void Node::handle(msg::Message& m)
         break;
     default: break;
     }
+} catch (const store::Error& e) {
+    fail_storage(e.what());
 }
 
 // tick drives every timer: elections, heartbeats, ACCEPT retransmission, the
 // 2PC coordinator deadlines and deferred read-only replies.
-void Node::tick()
+void Node::tick() try
 {
-    if (failed_) {
+    if (failed_ || !storage_fault_.empty()) {
         // The timers of a failed node are stopped so its ballot cannot grow
         // while it is disconnected.
         return;
     }
     const TimePoint now = Clock::now();
+    if (pending_prepare_ && elapsed(now, last_leader_) >= tm_.election) {
+        const auto prepare = *pending_prepare_;
+        pending_prepare_.reset();
+        promise_prepare(prepare);
+    }
     if (elect_at_ != TimePoint{} && now > elect_at_) {
         elect_at_ = {};
-        if (!is_leader_ && (leader_.empty() || elapsed(now, last_leader_) > tm_.election)) {
+        if (!is_leader_ && !candidate_ && (leader_.empty() || elapsed(now, last_leader_) > tm_.election)) {
             start_election();
-        } else {
+        } else if (!candidate_) {
             replay_pending();
         }
     }
-    if (!is_leader_ && !leader_.empty() && leader_ != id_ && elapsed(now, last_leader_) > tm_.election) {
+    if (!is_leader_ && (!leader_.empty() || candidate_) && elapsed(now, last_leader_) > tm_.election) {
         leader_.clear();
-        // Elections are demand-driven: a cluster with nothing to do does not
-        // elect a leader just because the old one went quiet.  Buffered client
-        // or 2PC work is one demand; an in-doubt participant entry is the
-        // other, and it is a demand no message will ever create, because the
-        // transaction that raised it is already in this replica's log.
-        // Without this the termination protocol would stop dead the moment the
-        // participant's own leader failed.
-        if (!pending_.empty() || in_doubt_participant()) {
-            schedule_election();
-        }
+        candidate_ = false;
+        schedule_election();
     }
     if (is_leader_) {
         if (elapsed(now, last_beat_) >= tm_.heartbeat) {
@@ -254,11 +278,15 @@ void Node::tick()
     }
     tick_participants(now);
     tick_reads(now);
+} catch (const store::Error& e) {
+    fail_storage(e.what());
 }
 
 void Node::schedule_election()
 {
-    if (is_leader_ || elect_at_ != TimePoint{}) {
+    // Buffered traffic must not reset phase one and discard its promises.
+    // The election timeout above clears candidate_ before scheduling a retry.
+    if (is_leader_ || candidate_ || elect_at_ != TimePoint{}) {
         return;
     }
     const int first = (cl_ - 1) * cfg_.per_cluster + 1;
@@ -294,12 +322,17 @@ void Node::buffer(const msg::Message& m)
 
 // ---------------------------------------------------------- administration --
 
-void Node::handle_admin(const msg::Message& m)
+void Node::handle_admin(const msg::Message& m) try
 {
     msg::Message rep;
     rep.kind = msg::Kind::AdminReply;
     rep.req_id = m.req_id;
     rep.ok = true;
+    if (!storage_fault_.empty() && (m.kind == msg::Kind::AdminRecover
+        || m.kind == msg::Kind::AdminImport || m.kind == msg::Kind::AdminDelete
+        || m.kind == msg::Kind::AdminSetMapping)) {
+        throw store::Error(storage_fault_ + "; successful FLUSH required before resuming");
+    }
     switch (m.kind) {
     case msg::Kind::AdminFlush:
         reset(m.config);
@@ -323,7 +356,7 @@ void Node::handle_admin(const msg::Message& m)
         break;
     case msg::Kind::AdminPrintBalance: {
         const int id = m.items.empty() ? 0 : m.items.front();
-        const auto v = db_->get(id);
+        const auto v = db_->read(id);
         rep.ok = v.has_value();
         rep.balance = v.value_or(0);
         rep.items = {id};
@@ -331,12 +364,18 @@ void Node::handle_admin(const msg::Message& m)
         break;
     }
     case msg::Kind::AdminPrintDB: {
+        const auto stored = db_->snapshot();
         rep.items = db_->modified();
         rep.values.reserve(rep.items.size());
         for (int id : rep.items) {
-            rep.values.push_back(db_->get(id).value_or(0));
+            const auto value = stored.find(id);
+            if (value == stored.end()) { throw store::Error("modified item is missing from database"); }
+            rep.values.push_back(value->second);
         }
-        rep.balance = db_->total();
+        for (const auto& [id, value] : stored) {
+            (void)id;
+            rep.balance += value;
+        }
         break;
     }
     case msg::Kind::AdminPrintView:
@@ -346,8 +385,14 @@ void Node::handle_admin(const msg::Message& m)
         rep.leader = leader_;
         rep.ballot = ballot_;
         rep.seq = last_exec_;
+        rep.commit_upto = max_seq_;
+        rep.status = failed_ ? "failed" : (!pending_.empty() || !reads_.empty() || candidate_
+                     || !locks_.empty() || last_exec_ != max_seq_) ? "busy" : "ready";
         rep.ok = is_leader_;
-        rep.balance = db_->total();
+        for (const auto& [id, value] : db_->snapshot()) {
+            (void)id;
+            rep.balance += value;
+        }
         rep.items = locked_items();
         std::string locks;
         for (const auto& [item, holder] : locks_) {
@@ -355,6 +400,11 @@ void Node::handle_admin(const msg::Message& m)
         }
         rep.text = std::format("failed={} leader={} ballot=({},{}) lastExec={} maxSeq={} locks=[{}]",
                                failed_, is_leader_, ballot_.round, ballot_.node, last_exec_, max_seq_, locks);
+        if (!storage_fault_.empty()) {
+            rep.ok = false;
+            rep.status = "storage_error";
+            rep.text += " storage error: " + storage_fault_;
+        }
         break;
     }
     case msg::Kind::AdminOutcome:
@@ -370,7 +420,7 @@ void Node::handle_admin(const msg::Message& m)
         break;
     case msg::Kind::AdminExport:
         for (int id : m.items) {
-            if (auto v = db_->get(id)) {
+            if (auto v = db_->read(id)) {
                 rep.items.push_back(id);
                 rep.values.push_back(*v);
             }
@@ -406,6 +456,15 @@ void Node::handle_admin(const msg::Message& m)
         return;
     default: break;
     }
+    send_admin(m.from, std::move(rep));
+} catch (const store::Error& e) {
+    fail_storage(e.what());
+    msg::Message rep;
+    rep.kind = msg::Kind::AdminReply;
+    rep.req_id = m.req_id;
+    rep.ok = false;
+    rep.status = "storage_error";
+    rep.text = e.what();
     send_admin(m.from, std::move(rep));
 }
 

@@ -179,6 +179,11 @@ std::expected<void, std::string> Driver::wait_ready(client::Duration timeout)
             m.kind = msg::Kind::AdminStatus;
             return m;
         });
+        for (const auto& [id, reply] : reps) {
+            if (reply.status == "storage_error") {
+                return std::unexpected("driver: storage error on " + id + ": " + reply.text);
+            }
+        }
         if (reps.size() == nodes().size()) {
             return {};
         }
@@ -213,6 +218,9 @@ std::expected<void, std::string> Driver::flush(const std::map<std::string, bool>
     if (reps.size() != nodes().size()) {
         return std::unexpected(
             std::format("driver: flush acknowledged by {}/{} nodes", reps.size(), nodes().size()));
+    }
+    for (const auto& [id, reply] : reps) {
+        if (!reply.ok) { return std::unexpected("driver: flush failed on " + id + ": " + reply.text); }
     }
     return {};
 }
@@ -277,6 +285,7 @@ std::expected<SetResult, std::string> Driver::run_set(const testcase::Set& s)
 std::string Driver::settle(client::Duration timeout)
 {
     const auto deadline = client::Clock::now() + timeout;
+    const auto cfg = cl_->config();
     for (;;) {
         auto reps = cl_->admin_all(nodes(), [](const std::string&) {
             msg::Message m;
@@ -284,11 +293,25 @@ std::string Driver::settle(client::Duration timeout)
             return m;
         });
         std::size_t held = 0;
+        std::map<int, int> executed;
         for (const auto& [n, r] : reps) {
-            (void)n;
+            if (r.status == "storage_error") {
+                return "  note: set could not settle due to storage error on " + n + ": " + r.text;
+            }
             held += r.items.size();
+            if (r.status != "failed") {
+                const int cluster = msg::cluster_of_node(msg::node_index(n), cfg.per_cluster);
+                executed[cluster] = std::max(executed[cluster], r.seq);
+            }
         }
-        if (held == 0) {
+        std::vector<std::string> lagging;
+        for (const auto& [n, r] : reps) {
+            const int cluster = msg::cluster_of_node(msg::node_index(n), cfg.per_cluster);
+            if (r.status != "failed" && r.seq < executed[cluster]) {
+                lagging.push_back(std::format("{}({}/{})", n, r.seq, executed[cluster]));
+            }
+        }
+        if (held == 0 && lagging.empty()) {
             return "";
         }
         if (client::Clock::now() > deadline) {
@@ -299,7 +322,17 @@ std::string Driver::settle(client::Duration timeout)
                 }
             }
             std::sort(stuck.begin(), stuck.end());
-            return std::format("  note: locks still held after the set: {}", join(stuck, " "));
+            std::string note;
+            if (!stuck.empty()) {
+                note = std::format("  note: locks still held after the set: {}", join(stuck, " "));
+            }
+            if (!lagging.empty()) {
+                if (!note.empty()) {
+                    note += "\n";
+                }
+                note += std::format("  note: active replicas still behind after the set: {}", join(lagging, " "));
+            }
+            return note;
         }
         std::this_thread::sleep_for(std::chrono::milliseconds(100));
     }
@@ -381,6 +414,9 @@ std::string Driver::apply_control(const testcase::Cmd& c)
     auto rep = cl_->admin(c.node, m);
     if (!rep) {
         return std::format("  {}({}): no acknowledgment ({})", recover ? "R" : "F", c.node, rep.error());
+    }
+    if (!rep->ok) {
+        return std::format("  {}({}): failed ({})", recover ? "R" : "F", c.node, rep->text);
     }
     // Give the cluster a moment to notice the change before the next segment.
     std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -493,7 +529,8 @@ void Driver::print_balance(int id)
         if (it == reps.end()) {
             parts.push_back(n + ": ?");
         } else if (!it->second.ok) {
-            parts.push_back(n + ": -");
+            parts.push_back(it->second.status == "storage_error"
+                ? n + ": storage error (" + it->second.text + ")" : n + ": -");
         } else {
             parts.push_back(std::format("{}: {}", n, it->second.balance));
         }
@@ -512,12 +549,17 @@ void Driver::print_db()
         return m;
     });
     std::set<int> union_ids;
+    bool read_error = false;
     for (const auto& [n, r] : reps) {
-        (void)n;
+        if (!r.ok) {
+            print(std::format("PrintDB: {}: {}\n", n, r.text));
+            read_error = true;
+            continue;
+        }
         union_ids.insert(r.items.begin(), r.items.end());
     }
     if (union_ids.empty()) {
-        print("PrintDB: no data items were modified in this set\n");
+        if (!read_error) { print("PrintDB: no data items were modified in this set\n"); }
         return;
     }
     print(std::format("PrintDB: {} modified item(s)\n", union_ids.size()));
@@ -527,6 +569,9 @@ void Driver::print_db()
         if (it == reps.end()) {
             print(std::format("  {}: no reply\n", n));
             continue;
+        }
+        if (!it->second.ok) {
+            continue; // the failed database read was reported above
         }
         std::map<int, std::int64_t> vals;
         for (std::size_t i = 0; i < it->second.items.size(); ++i) {
@@ -551,7 +596,12 @@ void Driver::print_db()
         }
         print(std::format("  {}: {}\n", n, b));
     }
-    const auto [sum, per] = cluster_totals();
+    const auto totals = cluster_totals();
+    if (!totals) {
+        print("  shard totals unavailable: " + totals.error() + "\n");
+        return;
+    }
+    const auto& [sum, per] = *totals;
     std::vector<std::string> parts;
     for (int cl = 1; cl <= cfg.clusters; ++cl) {
         auto it = per.find(cl);
@@ -567,7 +617,7 @@ void Driver::print_db()
 // the answer of the replica that has executed the most log entries.  A
 // disconnected replica is stale by construction, so it must not be used to
 // check the global balance invariant.
-std::pair<std::int64_t, std::map<int, std::int64_t>> Driver::cluster_totals()
+std::expected<std::pair<std::int64_t, std::map<int, std::int64_t>>, std::string> Driver::cluster_totals()
 {
     const msg::Config cfg = cl_->config();
     auto reps = cl_->admin_all(nodes(), [](const std::string&) {
@@ -579,6 +629,7 @@ std::pair<std::int64_t, std::map<int, std::int64_t>> Driver::cluster_totals()
     std::map<int, int> best;
     std::set<int> seen;
     for (const auto& [n, r] : reps) {
+        if (r.status == "storage_error") { return std::unexpected(n + ": " + r.text); }
         const int cl = msg::cluster_of_node(msg::node_index(n), cfg.per_cluster);
         if (!seen.contains(cl) || r.seq > best[cl] || (r.seq == best[cl] && r.ok)) {
             seen.insert(cl);
@@ -591,7 +642,7 @@ std::pair<std::int64_t, std::map<int, std::int64_t>> Driver::cluster_totals()
         auto it = per.find(cl);
         sum += it == per.end() ? 0 : it->second;
     }
-    return {sum, per};
+    return std::pair{sum, per};
 }
 
 // print_view prints every NEW-VIEW message exchanged since the start of the
@@ -665,6 +716,14 @@ void Driver::print_view()
                 log += std::format("{}:{}", v.seqs[i], i < v.phases.size() ? v.phases[i] : "?");
             }
             print(std::format("      log: {}\n", log));
+        }
+        print(std::format("      commit-upto={}\n", v.commit_upto));
+        for (const auto& entry : v.payload) {
+            const auto& t = entry.txn;
+            print(std::format("      ACCEPT ballot=({},{}) seq={} phase={} second={} committed={} abort-vote={} req={} client={} ts={} txn=({},{},{}) read-only={} level={}\n",
+                              entry.ballot.round, entry.ballot.node, entry.seq, msg::phase_name(entry.phase),
+                              entry.second, entry.committed, entry.abort_vote, t.id, t.client, t.ts,
+                              t.sender, t.receiver, t.amount, t.read_only, t.level));
         }
     }
 }
@@ -769,94 +828,11 @@ void Driver::print_reshard(int last)
     print(std::format("  {} record(s) relocated and the shard mapping updated on every node\n", moves.size()));
 }
 
-// move carries out the physical relocation of items between clusters: read the
-// balances from the source cluster, write them on every replica of the
-// destination cluster, delete them at the source, and publish the new mapping
-// everywhere.
-std::expected<void, std::string> Driver::move(const std::vector<reshard::Move>& moves)
-{
-    const msg::Config cfg = cl_->config();
-    std::map<int, std::vector<int>> by_src;
-    std::map<int, int> dst;
-    for (const auto& m : moves) {
-        by_src[m.from].push_back(m.item);
-        dst[m.item] = m.to;
-    }
-    std::map<int, std::int64_t> values;
-    for (const auto& [src, items] : by_src) {
-        const auto ns = msg::nodes_of(src, cfg.per_cluster);
-        auto reps = cl_->admin_all(ns, [&items](const std::string&) {
-            msg::Message m;
-            m.kind = msg::Kind::AdminExport;
-            m.items = items;
-            return m;
-        });
-        bool got = false;
-        for (const auto& [n, r] : reps) {
-            (void)n;
-            for (std::size_t i = 0; i < r.items.size(); ++i) {
-                if (i < r.values.size()) {
-                    values[r.items[i]] = r.values[i];
-                    got = true;
-                }
-            }
-            if (got) {
-                break;
-            }
-        }
-        if (!got) {
-            return std::unexpected(std::format("driver: could not export items from cluster c{}", src));
-        }
-    }
-    std::map<int, std::vector<int>> by_dst;
-    for (const auto& [item, to] : dst) {
-        by_dst[to].push_back(item);
-    }
-    for (auto& [to, items] : by_dst) {
-        std::sort(items.begin(), items.end());
-        std::vector<std::int64_t> vals;
-        vals.reserve(items.size());
-        for (int id : items) {
-            vals.push_back(values[id]);
-        }
-        const auto ns = msg::nodes_of(to, cfg.per_cluster);
-        auto reps = cl_->admin_all(ns, [&items, &vals](const std::string&) {
-            msg::Message m;
-            m.kind = msg::Kind::AdminImport;
-            m.items = items;
-            m.values = vals;
-            return m;
-        });
-        if (reps.empty()) {
-            return std::unexpected(std::format("driver: no node of cluster c{} accepted the import", to));
-        }
-    }
-    for (auto& [src, items] : by_src) {
-        std::sort(items.begin(), items.end());
-        const auto ns = msg::nodes_of(src, cfg.per_cluster);
-        cl_->admin_all(ns, [&items](const std::string&) {
-            msg::Message m;
-            m.kind = msg::Kind::AdminDelete;
-            m.items = items;
-            return m;
-        });
-    }
-    cl_->admin_all(nodes(), [&dst](const std::string&) {
-        msg::Message m;
-        m.kind = msg::Kind::AdminSetMapping;
-        m.config.overrides = dst;
-        return m;
-    });
-    cl_->add_overrides(dst);
-    cfg_ = cl_->config();
-    return {};
-}
-
 // ---------------------------------------------------------------- benchmark
 
 void Driver::benchmark(BenchParams p)
 {
-    const msg::Config cfg = cl_->config();
+    msg::Config cfg = cl_->config();
     if (p.n <= 0) {
         p.n = 3000;
     }
@@ -881,7 +857,13 @@ void Driver::benchmark(BenchParams p)
     }
     p.level = msg::norm_level(p.level);
     bench::Generator g(bp);
+    if (!g.error().empty()) {
+        print(std::format("Benchmark failed: {}\n", g.error()));
+        return;
+    }
     const auto ops = g.all();
+    // The benchmark flush restores the initial range mapping.
+    cfg.overrides.clear();
     const auto mix = bench::describe(ops, cfg);
     print(std::format("Benchmark: n={} read={}% cross={}% skew={:.2f} window={} consistency={}\n",
                       p.n, p.read_pct, p.cross_pct, p.skew, p.window, p.level));
@@ -980,12 +962,14 @@ void Driver::warm_leaders()
 bool Driver::verify()
 {
     const msg::Config cfg = cl_->config();
-    const auto [sum, per] = cluster_totals();
-    (void)per;
+    const auto totals = cluster_totals();
     const std::int64_t want = static_cast<std::int64_t>(cfg.items) * cfg.start;
     bool ok = true;
-    if (sum != want) {
-        print(std::format("  invariant VIOLATED: total balance {}, expected {}\n", sum, want));
+    if (!totals) {
+        print("  verification failed: " + totals.error() + "\n");
+        ok = false;
+    } else if (totals->first != want) {
+        print(std::format("  invariant VIOLATED: total balance {}, expected {}\n", totals->first, want));
         ok = false;
     }
     auto reps = cl_->admin_all(nodes(), [](const std::string&) {
@@ -998,6 +982,18 @@ bool Driver::verify()
         m.kind = msg::Kind::AdminPrintDB;
         return m;
     });
+    for (const auto& [n, r] : reps) {
+        if (r.status == "storage_error") {
+            print(std::format("  verification failed: {}: {}\n", n, r.text));
+            ok = false;
+        }
+    }
+    for (const auto& [n, r] : dbs) {
+        if (!r.ok) {
+            print(std::format("  database inspection failed: {}: {}\n", n, r.text));
+            ok = false;
+        }
+    }
     std::map<int, int> best;
     for (const auto& [n, r] : reps) {
         const int cl = msg::cluster_of_node(msg::node_index(n), cfg.per_cluster);
@@ -1012,7 +1008,7 @@ bool Driver::verify()
             continue; // legitimately behind: disconnected or still catching up
         }
         auto db = dbs.find(n);
-        if (db == dbs.end()) {
+        if (db == dbs.end() || !db->second.ok) {
             continue;
         }
         for (std::size_t i = 0; i < db->second.items.size(); ++i) {

@@ -329,15 +329,19 @@ TEST_SUITE("unit")
         CHECK_FALSE(f->in_doubt_participant());
     }
 
-    TEST_CASE("2PC coordinator: a node answers a decision request from its reply cache")
+    TEST_CASE("2PC coordinator: only a chosen decision answers a decision request")
     {
         Fixture f;
         const auto t = txn("x", 1, 21, 1);
         f->is_leader_ = false; // any replica may answer, leader or not
         f->done_["x"] = node::Outcome{msg::kStatusSuccess, "", 0};
+        CHECK_FALSE(f->decision_for("x").has_value());
+        f->ca_log_[1] = entry(1, msg::Phase::Cmt, f->ballot_, t, true, true);
         CHECK(f->decision_for("x") == std::optional<std::string>{"C"});
 
         f->done_["y"] = node::Outcome{msg::kStatusAborted, "", 0};
+        CHECK_FALSE(f->decision_for("y").has_value());
+        f->ca_log_[2] = entry(2, msg::Phase::Abrt, f->ballot_, txn("y", 1, 21, 1), true, true);
         CHECK(f->decision_for("y") == std::optional<std::string>{"A"});
 
         // A committed C entry that has not executed yet answers just as well.
@@ -422,6 +426,7 @@ TEST_SUITE("unit")
         f->is_leader_ = true;
         f->leader_ = f->id_;
         f->quorum_ = 1;
+        f->start_election();
 
         msg::Message stale;
         stale.kind = msg::Kind::Request;
@@ -496,7 +501,6 @@ TEST_SUITE("unit")
         f->reads_.front().deadline = node::Clock::now() - std::chrono::milliseconds(1);
         f->tick_reads(node::Clock::now());
         CHECK(f->reads_.empty());
-        CHECK(f->done_["r1"].status == msg::kStatusReadOK);
-        CHECK(f->done_["r1"].balance == 10); // the transfer has not executed
+        CHECK_FALSE(f->done_.contains("r1")); // no reply may bypass the outstanding transfer
     }
 }

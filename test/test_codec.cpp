@@ -104,12 +104,19 @@ TEST_SUITE("unit")
         v.phases = {"I", "P"};
         v.noops = {2};
         v.at = 123456789;
+        v.payload = {e};
+        v.commit_upto = 8;
         m.views.push_back(v);
 
         common::Writer w;
         m.encode(w);
         auto back = msg::Message::decode(w.bytes());
         REQUIRE(back.has_value());
+        REQUIRE(back->views.size() == 1);
+        CHECK(back->views.front().commit_upto == 8);
+        REQUIRE(back->views.front().payload.size() == 1);
+        CHECK(back->views.front().payload.front().txn.id == e.txn.id);
+        CHECK(back->views.front().payload.front().committed);
 
         CHECK(back->kind == m.kind);
         CHECK(back->from == m.from);

@@ -176,8 +176,6 @@ private:
 
     mutable std::mutex mu_;
     msg::Config cfg_;
-    std::map<std::string, bool> live_; // empty means "every node"
-    bool have_live_ = false;
     std::map<int, std::string> leaders_;
     std::map<int, int> rr_;
     std::map<std::string, std::shared_ptr<Pend>> pends_;

@@ -46,6 +46,7 @@ add_library(shardbank_core STATIC
   src/bench/bench.cpp
   src/reshard/reshard.cpp
   src/driver/driver.cpp
+  src/driver/move.cpp
   src/driver/repl.cpp
   src/driver/inproc.cpp)
 target_include_directories(shardbank_core PUBLIC src)
@@ -74,12 +75,17 @@ add_executable(shardbank_tests
   test/test_msg.cpp
   test/test_testcase.cpp
   test/test_store.cpp
+  test/test_storage_fault.cpp
   test/test_transport.cpp
   test/test_bench.cpp
+  test/test_bench_bounds.cpp
+  test/test_move.cpp
   test/test_reshard.cpp
   test/test_node.cpp
+  test/test_protocol_regression.cpp
   test/test_system.cpp
   test/test_report.cpp
+  test/test_report_catchup.cpp
   test/test_recovery.cpp
   test/test_catchup.cpp
   test/test_indoubt.cpp
