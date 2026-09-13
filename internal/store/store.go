@@ -10,39 +10,68 @@ import (
 	"path/filepath"
 	"sort"
 	"sync"
+	"time"
 
 	bolt "go.etcd.io/bbolt"
 )
 
 var bucket = []byte("balances")
 
-// Store holds one node's shard.  Writes go through bbolt with NoSync enabled:
-// we trade crash durability (an OS crash may lose the tail of the log) for the
-// throughput the project asks for. Assignment F/R disconnects a running node
-// and retains its memory; this store does not provide process-restart recovery.
+// Store holds one node's shard. The assignment default uses NoSync and fresh
+// startup; F/R disconnects a running node and retains its memory. Opt-in durable
+// mode syncs a whole node event, including protocol/undo state, before replies.
 type Store struct {
-	mu       sync.RWMutex
-	db       *bolt.DB
-	path     string
-	cache    map[int]int64 // image of successfully committed database writes
-	modified map[int]bool  // items written since the last flush
+	mu             sync.RWMutex
+	db             *bolt.DB
+	path           string
+	cache          map[int]int64 // image of successfully committed database writes
+	modified       map[int]bool  // items written since the last flush
+	durable        bool
+	event          *bolt.Tx
+	eventErr       error
+	eventDirty     bool
+	beforeCache    map[int]int64
+	beforeModified map[int]bool
 }
 
 // Open creates (or truncates) the database file for node id in dir and seeds
 // the given item range with the starting balance.
 func Open(dir, id string) (*Store, error) {
+	return OpenMode(dir, id, false, false)
+}
+
+// OpenMode preserves the assignment's fresh default. Resume requires an
+// existing durable database and never creates, truncates or seeds one.
+func OpenMode(dir, id string, durable, resume bool) (*Store, error) {
+	durable = durable || resume
+	path := filepath.Join(dir, id+".db")
+	if resume {
+		info, err := os.Stat(path)
+		if err != nil {
+			return nil, fmt.Errorf("resume database: %w", err)
+		}
+		if info.Size() == 0 {
+			return nil, fmt.Errorf("resume database is empty")
+		}
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
-	path := filepath.Join(dir, id+".db")
-	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-		return nil, err
+	if !resume {
+		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+			return nil, err
+		}
 	}
-	db, err := bolt.Open(path, 0o600, &bolt.Options{NoSync: true, NoFreelistSync: true})
+	// During resume validation bbolt must not auto-write a legacy freelist.
+	// Synced freelists are enabled only after the node snapshot is accepted.
+	db, err := bolt.Open(path, 0o600, &bolt.Options{NoSync: !durable, NoFreelistSync: !durable || resume, Timeout: time.Second})
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, path: path, cache: make(map[int]int64), modified: make(map[int]bool)}
+	s := &Store{db: db, path: path, durable: durable, cache: make(map[int]int64), modified: make(map[int]bool)}
+	if resume {
+		return s, nil
+	}
 	if err := db.Update(func(tx *bolt.Tx) error {
 		_, err := tx.CreateBucketIfNotExists(bucket)
 		return err
@@ -59,7 +88,7 @@ func (s *Store) Reset(items int, start int64, owned func(int) bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := make(map[int]int64, items)
-	if err := s.db.Update(func(tx *bolt.Tx) error {
+	if err := s.update(func(tx *bolt.Tx) error {
 		if tx.Bucket(bucket) != nil {
 			if err := tx.DeleteBucket(bucket); err != nil {
 				return err
@@ -108,7 +137,7 @@ func (s *Store) Apply(deltas map[int]int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := make(map[int]int64, len(deltas))
-	if err := s.db.Update(func(tx *bolt.Tx) error {
+	if err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucket)
 		if b == nil {
 			return fmt.Errorf("store: balances bucket is missing")
@@ -147,7 +176,7 @@ func (s *Store) Apply(deltas map[int]int64) error {
 func (s *Store) Put(vals map[int]int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.db.Update(func(tx *bolt.Tx) error {
+	if err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucket)
 		if b == nil {
 			return fmt.Errorf("store: balances bucket is missing")
@@ -175,7 +204,7 @@ func (s *Store) Put(vals map[int]int64) error {
 func (s *Store) Delete(ids []int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if err := s.db.Update(func(tx *bolt.Tx) error {
+	if err := s.update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucket)
 		if b == nil {
 			return fmt.Errorf("store: balances bucket is missing")
@@ -205,7 +234,7 @@ func (s *Store) Read(id int) (int64, bool, error) {
 	defer s.mu.RUnlock()
 	var balance int64
 	var found bool
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucket)
 		if b == nil {
 			return fmt.Errorf("store: balances bucket is missing")
@@ -230,7 +259,7 @@ func (s *Store) SnapshotDB() (map[int]int64, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	out := make(map[int]int64)
-	err := s.db.View(func(tx *bolt.Tx) error {
+	err := s.view(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucket)
 		if b == nil {
 			return fmt.Errorf("store: balances bucket is missing")

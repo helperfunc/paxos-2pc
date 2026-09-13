@@ -33,6 +33,8 @@ separate replica processes by default. TCP endpoints use localhost ports
 | `--default-consistency` | unspecified | Default strong reads and committed writes |
 | `--decision-retry` | 500ms | In-doubt participant inquiry interval |
 | `--data` | data | Database directory |
+| `--durable` | false | Fresh deployment with synced node/protocol checkpoints |
+| `--resume` | false | Recover existing durable databases; implies `--durable` |
 | `--verbose` | false | Protocol diagnostics |
 | `--summary` | false | Shorter automatic set report |
 
@@ -80,11 +82,59 @@ as completed or discarding its locks and undo state. Status reports the error;
 R cannot clear it. An explicit FLUSH clears it only after the database reset
 succeeds. FLUSH is a destructive reset for the next independent test set.
 
-The undo WAL and Paxos/2PC protocol state are retained in memory. Startup
-recreates the balance database, and bbolt uses `NoSync`; F/R preserves the running
-process and its memory. Killing and restarting a process or rebooting the machine
-does not recover the previous transaction/protocol state. Durable WAL and full
-crash-restart recovery are not implemented.
+In the default assignment mode, undo WAL and Paxos/2PC state remain in memory.
+Startup recreates the balance database and bbolt uses `NoSync`; F/R preserves the
+running process. Default mode cannot recover after killing that process.
+
+## Optional durable recovery
+
+`--durable` enables a learning extension for real process restart. A fresh run
+still resets the selected data directory and each CSV set still performs FLUSH.
+Use `--resume` to reopen an existing durable deployment without seeding, resetting,
+or replaying CSV requests:
+
+```powershell
+./shardbank.exe run --durable --data durable-data --tests tests/demo.csv --auto
+./shardbank.exe run --resume --data durable-data
+./shardbank.exe run --resume --data durable-data --auto
+```
+
+Each incoming message or timer event commits one synced bbolt transaction that
+contains the balances, modified IDs and a complete node checkpoint. The checkpoint
+includes identity/configuration/epoch/mapping, promised and issued ballots,
+accepted entries and decisions for both consensus rounds, execution/deduplication
+markers, undo WAL, prepared records, locks, and pending coordinator/participant
+retry state. Outgoing messages and administrative success replies are buffered
+until that transaction commits. Failed events restore the prior state and pause
+the node without acknowledging an unpersisted promise, decision or balance change.
+This full-checkpoint approach favors clarity over throughput; default-mode
+benchmark results do not describe durable-mode performance.
+
+Restart validates the checkpoint version, identity, configuration and checksums
+before accepting TCP traffic. Missing, corrupt or mismatched state fails without
+resetting the file. Saved ballots and the read-probe counter survive, but old
+leadership, election votes and read quorums never authorize new work: replicas
+elect again and obtain fresh quorums. A prepared participant keeps its undo state
+and lock until the replicated coordinator decision is recovered; 2PC can remain
+blocked while that coordinator shard is unavailable. F/R remains simulated
+disconnect/reconnect, and its failed state also survives a durable restart.
+
+`run --resume` preflights every replica and adopts the saved configuration, epoch
+and mapping; explicitly conflicting geometry and CSV/set options are rejected.
+It allows up to five seconds of recovery before showing diagnostics. `--auto`
+then exits; interactive mode accepts `transfer S R AMOUNT`, `read S`, balance/DB/
+view/status/verify diagnostics, `fail NODE`, `recover NODE`, and `quit`. New explicit
+requests use a fresh random client incarnation so earlier request IDs are not
+reused. Retrying an existing transaction ID returns its persisted outcome.
+Standalone `node --durable` and `node --resume` provide the same storage modes.
+
+Recovery covers node/Paxos/2PC transactions, not the driver's CSV position or
+interrupted multi-node FLUSH/resharding orchestration. Completed offline mappings
+persist. An interrupted migration can leave staged or stale rows even when all
+replicas report the same mapping; matching configurations do not prove completion.
+Inspect and clean up such migrations manually before further work. FLUSH remains
+a destructive reset, and fresh `--durable` startup replaces existing files;
+`--resume` is required to preserve them.
 
 ## Reads and described bonuses
 
@@ -145,6 +195,10 @@ recovery idempotence, inherited client/participant retries, quorum read freshnes
 WAL isolation, election timers and administrative migration failures, as well as
 in-memory and TCP system tests. Historical golden fixtures explicitly exercise
 lock resubmissions; their settings are separate from the default skip policy.
+Durable tests kill real subprocesses before commit or at dependent outgoing
+messages, reopen promises/first- and second-round accepts/prepares/final decisions,
+check duplicate results and rollback, and restart six replicas with unresolved
+prepared work that ordinary elections and 2PC retries must resolve.
 
 Protocol references: [Paxos Made Simple](https://lamport.azurewebsites.net/pubs/paxos-simple.pdf)
 and the two-phase-commit discussion in

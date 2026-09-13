@@ -60,6 +60,8 @@ type Options struct {
 	Verbose bool
 	Timers  Timers
 	Config  msg.Config
+	Durable bool
+	Resume  bool
 }
 
 type result struct {
@@ -142,13 +144,18 @@ type Node struct {
 	parts  map[string]*partState
 
 	// --- misc ---
-	views    []msg.NewViewRecord
-	pending  []*msg.Message // client / 2PC work buffered while there is no leader
-	reads    []*pendingRead
-	lastBeat time.Time
-	stop     chan struct{}
-	wg       sync.WaitGroup
-	logger   *log.Logger
+	views           []msg.NewViewRecord
+	pending         []*msg.Message // client / 2PC work buffered while there is no leader
+	reads           []*pendingRead
+	lastBeat        time.Time
+	stop            chan struct{}
+	wg              sync.WaitGroup
+	logger          *log.Logger
+	durable         bool
+	eventActive     bool
+	eventFailure    error
+	outbox          []*msg.Message
+	shutdownPending bool
 }
 
 // New builds a replica and opens its database.  The caller must call
@@ -158,24 +165,52 @@ func New(o Options) (*Node, error) {
 	if idx == 0 {
 		return nil, fmt.Errorf("node: bad id %q", o.ID)
 	}
-	db, err := store.Open(o.Dir, o.ID)
+	db, err := store.OpenMode(o.Dir, o.ID, o.Durable, o.Resume)
 	if err != nil {
 		return nil, err
 	}
 	n := &Node{
-		id:     o.ID,
-		idx:    idx,
-		tm:     o.Timers,
-		dir:    o.Dir,
-		vb:     o.Verbose,
-		db:     db,
-		stop:   make(chan struct{}),
-		logger: log.New(os.Stderr, "["+o.ID+"] ", log.Lmicroseconds),
+		id:      o.ID,
+		idx:     idx,
+		tm:      o.Timers,
+		dir:     o.Dir,
+		vb:      o.Verbose,
+		db:      db,
+		stop:    make(chan struct{}),
+		logger:  log.New(os.Stderr, "["+o.ID+"] ", log.Lmicroseconds),
+		durable: o.Durable || o.Resume,
 	}
 	if n.tm.Tick == 0 {
 		n.tm = DefaultTimers()
 	}
-	if err := n.reset(o.Config); err != nil {
+	if o.Resume {
+		var saved []byte
+		saved, err = db.LoadState()
+		if err == nil {
+			err = n.restoreState(saved, true, o.Config)
+		}
+		if err == nil {
+			db.ResumeValidated()
+		}
+	} else if n.durable {
+		err = db.BeginEvent()
+		if err == nil {
+			err = n.reset(o.Config)
+		}
+		if err == nil {
+			var saved []byte
+			saved, err = n.encodeState()
+			if err == nil {
+				err = db.CommitEvent(saved)
+			}
+		}
+		if err != nil {
+			db.RollbackEvent()
+		}
+	} else {
+		err = n.reset(o.Config)
+	}
+	if err != nil {
 		_ = db.Close()
 		return nil, err
 	}
@@ -300,6 +335,9 @@ func (n *Node) reset(cfg msg.Config) error {
 // ABORT. Its log, locks, undo WAL and execution markers remain available for
 // inspection. R only reconnects simulated failures; it cannot repair storage.
 func (n *Node) storageFault(err error) {
+	if err != nil && n.eventActive {
+		n.eventFailure = err
+	}
 	if err == nil || n.storageErr != nil {
 		return
 	}
@@ -322,7 +360,7 @@ func (n *Node) send(to string, m *msg.Message) {
 	m.To = to
 	m.Cluster = n.cl
 	m.Epoch = n.epoch
-	n.tr.Send(to, m)
+	n.emit(m)
 }
 
 // sendAdmin bypasses the failure check: the driver must be able to inspect a
@@ -335,7 +373,7 @@ func (n *Node) sendAdmin(to string, m *msg.Message) {
 	m.To = to
 	m.Cluster = n.cl
 	m.Epoch = n.epoch
-	n.tr.Send(to, m)
+	n.emit(m)
 }
 
 func (n *Node) broadcast(m *msg.Message) {
@@ -359,6 +397,19 @@ func (n *Node) broadcastCluster(cl int, m *msg.Message) {
 func (n *Node) Handle(m *msg.Message) {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	var admin *msg.Message
+	if m.Kind >= msg.AdminFlush {
+		admin = m
+	}
+	// Diagnostics remain available when storage cannot open a write event.
+	if n.storageErr != nil && (m.Kind == msg.AdminStatus || m.Kind == msg.AdminPrintBalance || m.Kind == msg.AdminPrintDB || m.Kind == msg.AdminPrintView || m.Kind == msg.AdminOutcome) {
+		n.handle(m)
+		return
+	}
+	_ = n.durableEvent(func() { n.handle(m) }, admin)
+}
+
+func (n *Node) handle(m *msg.Message) {
 	if m.Kind >= msg.AdminFlush {
 		n.handleAdmin(m)
 		return
@@ -408,6 +459,13 @@ func (n *Node) Handle(m *msg.Message) {
 func (n *Node) tick() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
+	if n.failed || n.storageErr != nil {
+		return
+	}
+	_ = n.durableEvent(n.tickState, nil)
+}
+
+func (n *Node) tickState() {
 	if n.failed || n.storageErr != nil {
 		// Timers of a failed node are stopped so its ballot cannot grow while
 		// it is disconnected.
@@ -567,6 +625,7 @@ func (n *Node) handleAdmin(m *msg.Message) {
 	case msg.AdminPrintView:
 		rep.Views = append([]msg.NewViewRecord(nil), n.views...)
 	case msg.AdminStatus:
+		rep.Config = n.cfg
 		rep.Leader = n.leader
 		rep.Ballot = n.ballot
 		rep.Seq = n.lastExec
@@ -641,7 +700,11 @@ func (n *Node) handleAdmin(m *msg.Message) {
 		rep.OK = true
 	case msg.AdminShutdown:
 		n.sendAdmin(m.From, rep)
-		go func() { time.Sleep(100 * time.Millisecond); os.Exit(0) }()
+		if n.eventActive {
+			n.shutdownPending = true
+		} else {
+			n.shutdown()
+		}
 		return
 	}
 	if err != nil {
@@ -657,6 +720,8 @@ func (n *Node) handleAdmin(m *msg.Message) {
 	}
 	n.sendAdmin(m.From, rep)
 }
+
+func (n *Node) shutdown() { go func() { time.Sleep(100 * time.Millisecond); os.Exit(0) }() }
 
 func (n *Node) lockedItems() []int {
 	out := make([]int, 0, len(n.locks))

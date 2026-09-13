@@ -8,11 +8,14 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"flag"
 	"fmt"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"time"
@@ -55,7 +58,29 @@ func usage() {
   shardbank run  --tests FILE [--clusters K] [--per-cluster M] [--auto] [--summary]
                  [--sets 1,2] [--window N] [--serial] [--retry-locked N]
                  [--decision-retry D] [--default-consistency LEVEL] [--verbose]
+                 [--durable | --resume]
+  --durable starts fresh with synced transaction/protocol persistence.
+  --resume restores existing durable files; run resumes without CSV or FLUSH.
 `)
+}
+
+// Zero geometry inside node.Options means "use the saved value". Explicit CLI
+// arguments must not accidentally use that sentinel and evade validation.
+func validateResumeGeometry(fs *flag.FlagSet, resume bool) error {
+	if !resume {
+		return nil
+	}
+	var err error
+	fs.Visit(func(f *flag.Flag) {
+		switch f.Name {
+		case "clusters", "per-cluster", "items":
+			value, parseErr := strconv.Atoi(f.Value.String())
+			if parseErr != nil || value <= 0 {
+				err = fmt.Errorf("resume: --%s must be positive when supplied", f.Name)
+			}
+		}
+	})
+	return err
 }
 
 func runNode(args []string) error {
@@ -68,10 +93,15 @@ func runNode(args []string) error {
 	peers := fs.String("peers", "", "comma separated id=addr list of every node")
 	clientAddr := fs.String("client", "127.0.0.1:9200", "client address")
 	dir := fs.String("data", "data", "directory for the bbolt databases")
+	durable := fs.Bool("durable", false, "fresh durable database and protocol state")
+	resume := fs.Bool("resume", false, "restore existing durable database before network startup")
 	decision := fs.Duration("decision-retry", node.DefaultTimers().Decision,
 		"how often an in-doubt participant asks the coordinator cluster for the decision")
 	verbose := fs.Bool("verbose", false, "log protocol events")
 	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if err := validateResumeGeometry(fs, *resume); err != nil {
 		return err
 	}
 	if *id == "" || *listen == "" {
@@ -90,18 +120,33 @@ func runNode(args []string) error {
 		addrs[kv[0]] = kv[1]
 	}
 	cfg := msg.Config{Clusters: *clusters, PerCluster: *perCluster, Items: *items, Start: 10}
+	if *resume {
+		cfg = msg.Config{}
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "clusters":
+				cfg.Clusters = *clusters
+			case "per-cluster":
+				cfg.PerCluster = *perCluster
+			case "items":
+				cfg.Items = *items
+			}
+		})
+	}
 	timers := node.DefaultTimers()
 	if *decision > 0 {
 		timers.Decision = *decision
 	}
 	n, err := node.New(node.Options{
 		ID: *id, Dir: *dir, Verbose: *verbose, Timers: timers, Config: cfg,
+		Durable: *durable, Resume: *resume,
 	})
 	if err != nil {
 		return err
 	}
 	tr, err := transport.NewTCP(*id, *listen, addrs, n.Handle)
 	if err != nil {
+		_ = n.Close()
 		return err
 	}
 	n.SetTransport(tr)
@@ -129,6 +174,8 @@ func runDriver(args []string) error {
 		"re-submissions of a transfer that was skipped or aborted on a lock (0 disables)")
 	verbose := fs.Bool("verbose", false, "log protocol events on the nodes")
 	dataDir := fs.String("data", "data", "directory for the bbolt databases")
+	durable := fs.Bool("durable", false, "start fresh with synced durable node state")
+	resume := fs.Bool("resume", false, "restore existing deployment without FLUSH or CSV replay")
 	decision := fs.Duration("decision-retry", node.DefaultTimers().Decision,
 		"how often an in-doubt participant asks the coordinator cluster for the decision")
 	consistency := fs.String("default-consistency", msg.Unspecified,
@@ -137,12 +184,28 @@ func runDriver(args []string) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
+	if err := validateResumeGeometry(fs, *resume); err != nil {
+		return err
+	}
 	if *consistency != msg.Unspecified && !msg.IsLevel(*consistency) {
 		return fmt.Errorf("run: unknown consistency level %q", *consistency)
 	}
-	sets, err := testcase.Load(*tests)
+	var sets []testcase.Set
+	var err error
+	if *resume {
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "tests" || f.Name == "sets" {
+				err = fmt.Errorf("run --resume does not replay CSV; omit --tests/--sets and use explicit transfer/read commands")
+			}
+		})
+	} else {
+		sets, err = testcase.Load(*tests)
+	}
 	if err != nil {
 		return err
+	}
+	if *resume {
+		*durable = true
 	}
 	if *setList != "" {
 		want := map[int]bool{}
@@ -173,16 +236,61 @@ func runDriver(args []string) error {
 	if err != nil {
 		return err
 	}
-	if err := os.MkdirAll(abs, 0o755); err != nil {
+	cfg := msg.Config{Clusters: *clusters, PerCluster: *perCluster, Items: *items, Start: 10}
+	if *resume {
+		cfg, err = node.ReadSavedConfig(abs, "n1")
+		if err != nil {
+			return err
+		}
+		fs.Visit(func(f *flag.Flag) {
+			switch f.Name {
+			case "clusters":
+				if *clusters != cfg.Clusters {
+					err = fmt.Errorf("resume: --clusters differs from saved layout")
+				}
+			case "per-cluster":
+				if *perCluster != cfg.PerCluster {
+					err = fmt.Errorf("resume: --per-cluster differs from saved layout")
+				}
+			case "items":
+				if *items != cfg.Items {
+					err = fmt.Errorf("resume: --items differs from saved layout")
+				}
+			}
+		})
+		if err != nil {
+			return err
+		}
+		for i := 2; i <= cfg.Clusters*cfg.PerCluster; i++ {
+			other, e := node.ReadSavedConfig(abs, msg.NodeID(i))
+			if e != nil {
+				return e
+			}
+			if !reflect.DeepEqual(cfg, other) {
+				return fmt.Errorf("resume: node %s configuration/epoch/mapping mismatch", msg.NodeID(i))
+			}
+		}
+		*clusters, *perCluster, *items = cfg.Clusters, cfg.PerCluster, cfg.Items
+	} else if err := os.MkdirAll(abs, 0o755); err != nil {
 		return err
+	}
+	incarnation := ""
+	if *durable {
+		var nonce [16]byte
+		if _, err = rand.Read(nonce[:]); err != nil {
+			return err
+		}
+		incarnation = hex.EncodeToString(nonce[:])
 	}
 	fleet, err := driver.Spawn(driver.SpawnOptions{
 		Exe: exe, DataDir: abs, Clusters: *clusters, PerCluster: *perCluster,
 		Items: *items, Verbose: *verbose, Decision: *decision,
+		Durable: *durable, Resume: *resume,
 	})
 	if err != nil {
 		return err
 	}
+	defer fleet.Kill()
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt)
 	go func() {
@@ -191,8 +299,9 @@ func runDriver(args []string) error {
 		os.Exit(1)
 	}()
 
-	cfg := msg.Config{Clusters: *clusters, PerCluster: *perCluster, Items: *items, Start: 10}
-	cl := client.New(client.Options{Config: cfg, RetryLocked: *retryLocked})
+	clientCfg := cfg
+	clientCfg.Live = nil
+	cl := client.New(client.Options{Config: clientCfg, RetryLocked: *retryLocked, Incarnation: incarnation})
 	tr, err := transport.NewTCP(client.Endpoint,
 		fmt.Sprintf("%s:%d", driver.Host, driver.ClientPort),
 		driver.Addrs(*clusters**perCluster), cl.Handle)
@@ -215,6 +324,9 @@ func runDriver(args []string) error {
 	}
 	fmt.Printf("shardbank: %d clusters x %d nodes, %d data items, window %d\n",
 		*clusters, *perCluster, *items, maxInt(1, boolInt(*serial, 1, *window)))
+	if *resume {
+		return d.Resume(*auto, os.Stdin)
+	}
 	return d.Interactive(sets, *auto, os.Stdin)
 }
 

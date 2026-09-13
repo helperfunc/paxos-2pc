@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -17,7 +18,7 @@ import (
 // Golden transcripts check stable results and report structure using an explicit
 // lock-resubmission policy of eight retries. The default CLI policy is zero.
 // Concurrent contention is checked separately from deterministic serial replay.
-// Timing, scheduling-dependent recovery payloads and retry counts are normalized;
+// Timing, reply origins, recovery payloads and retry counts are normalized;
 // independent assertions check the actual NEW-VIEW payload and protocol results.
 // These fixtures were refreshed only for independently verified corrections.
 //
@@ -146,6 +147,11 @@ var (
 	// clause itself is stable.
 	reRetries = regexp.MustCompile(`, \d+ retr(y|ies)\)`)
 
+	// A retry can receive the same saved outcome from any caught-up replica.
+	// Only the reply suffix is variable; view leaders and database node IDs
+	// remain part of the oracle, as do outcomes, balances and result counts.
+	reReplyOrigin = regexp.MustCompile(`\(<t>ms, n\d+\)$`)
+
 	// A ballot number counts the elections a cluster has held, and an election
 	// that only lost a race still spends one.
 	reBallot = regexp.MustCompile(`ballot=\(\d+,`)
@@ -194,6 +200,7 @@ func normalise(s string, skipSet int) []string {
 		line = reThroughp.ReplaceAllString(line, ": <t> $1 txn/s")
 		line = reLatencies.ReplaceAllString(line, ": <t> ms / <t> ms")
 		line = reRetries.ReplaceAllString(line, ")")
+		line = reReplyOrigin.ReplaceAllString(line, "(<t>ms, <node>)")
 		line = reBallot.ReplaceAllString(line, "ballot=(<b>,")
 		line = reEntries.ReplaceAllString(line, "entries=<n>")
 		out = append(out, line)
@@ -202,4 +209,31 @@ func normalise(s string, skipSet int) []string {
 		out = out[:len(out)-1]
 	}
 	return out
+}
+
+func TestBaselineOracleIgnoresOnlyReplyOrigin(t *testing.T) {
+	const report = "  (3, 5401, 1) -> aborted (100ms, n1)\n" +
+		"  (3) -> 10\n  transactions submitted : 1\n  replies received : 1\n  committed : 0\n" +
+		"  n1: 3: 10\n  system total: 90000 (expected 90000)\n" +
+		"  <NEW-VIEW, ballot=(1,1), cluster=c1, leader=n1, entries=0> received by n2,n3\n"
+	want := normalise(report, 0)
+	for _, change := range []struct {
+		name, from, to string
+		equal          bool
+	}{
+		{"origin", "100ms, n1)", "100ms, n2)", true},
+		{"outcome", "aborted", "success", false},
+		{"read", "(3) -> 10", "(3) -> 9", false},
+		{"count", "committed : 0", "committed : 1", false},
+		{"balance", "n1: 3: 10", "n1: 3: 9", false},
+		{"total", "total: 90000", "total: 90001", false},
+		{"view_leader", "leader=n1", "leader=n2", false},
+	} {
+		t.Run(change.name, func(t *testing.T) {
+			got := normalise(strings.Replace(report, change.from, change.to, 1), 0)
+			if reflect.DeepEqual(got, want) != change.equal {
+				t.Fatalf("unexpected oracle comparison for %s: %v", change.name, got)
+			}
+		})
+	}
 }

@@ -57,6 +57,19 @@ func newStub(t *testing.T, retryLocked int, reply func(int) (string, string)) (*
 	return cl, s
 }
 
+func TestNewClientIncarnationDoesNotReusePersistedRequestID(t *testing.T) {
+	first := client.New(client.Options{Incarnation: "first-process"})
+	resumed := client.New(client.Options{Incarnation: "second-process"})
+	a := first.NextTxnAt(1, 2, 3, false, "")
+	b := resumed.NextTxnAt(1, 2, 3, false, "")
+	if a.ID == b.ID || a.TS != b.TS {
+		t.Fatalf("equal local sequence numbers must have different process identities: %s / %s", a.ID, b.ID)
+	}
+	if next := resumed.NextTxnAt(1, 2, 3, false, ""); next.ID == b.ID || next.TS <= b.TS {
+		t.Fatal("new requests reused an ID within an incarnation")
+	}
+}
+
 func TestSubmitRetriesATransferSkippedOnALock(t *testing.T) {
 	cl, s := newStub(t, 8, func(n int) (string, string) {
 		if n == 0 {

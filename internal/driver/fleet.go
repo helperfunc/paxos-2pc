@@ -46,6 +46,8 @@ type SpawnOptions struct {
 	PerCluster int
 	Items      int
 	Verbose    bool
+	Durable    bool
+	Resume     bool
 
 	// Decision is the --decision-retry value passed to every replica: the
 	// period of the two-phase commit termination protocol.
@@ -83,6 +85,11 @@ func Spawn(o SpawnOptions) (*Fleet, error) {
 		}
 		if verbose {
 			args = append(args, "--verbose")
+		}
+		if o.Resume {
+			args = append(args, "--resume")
+		} else if o.Durable {
+			args = append(args, "--durable")
 		}
 		c := exec.Command(exe, args...)
 		c.Stdout = os.Stdout

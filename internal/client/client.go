@@ -65,6 +65,7 @@ type Options struct {
 	// RetryLocked bounds how often Submit re-sends a transfer that was
 	// refused because a record was locked.  Zero disables the behaviour.
 	RetryLocked int
+	Incarnation string // unique process identity for durable/resumed deployments
 }
 
 // Backoff bounds for the lock-conflict retry: the first pause is around
@@ -316,8 +317,12 @@ func (c *Client) NextTxn(sender, receiver int, amount int64, readOnly bool) msg.
 // means msg.Unspecified.
 func (c *Client) NextTxnAt(sender, receiver int, amount int64, readOnly bool, level string) msg.Txn {
 	ts := c.seq.Add(1)
+	prefix := Endpoint
+	if c.opts.Incarnation != "" {
+		prefix += ":" + c.opts.Incarnation
+	}
 	return msg.Txn{
-		ID:       Endpoint + ":" + itoa64(ts),
+		ID:       prefix + ":" + itoa64(ts),
 		Sender:   sender,
 		Receiver: receiver,
 		Amount:   amount,
