@@ -136,18 +136,31 @@ func TestTheBackOffSurvivesAnInstalledView(t *testing.T) {
 
 	n.mu.Lock()
 	n.beginViewChange(2)
+	n.mu.Unlock()
+	// Joining a target does not increase the timeout. A quorum must first
+	// join that round and its interval must expire.
+	for _, id := range []string{"n1", "n2", "n4", "n5"} {
+		vc := &msg.ViewChange{NewView: 2, From: id}
+		vc.Sig = keys.SignAs(id, vc)
+		n.Deliver(&msg.Envelope{Kind: msg.KindViewChange, ViewChange: vc})
+	}
+	n.mu.Lock()
+	epoch, gen := n.epoch, n.timerGen
+	n.mu.Unlock()
+	n.onTimeout(epoch, gen)
+	n.mu.Lock()
 	consecutive := n.consecutive
 	n.mu.Unlock()
 	if consecutive != 1 {
 		t.Fatalf("consecutive = %d after one view-change round, want 1", consecutive)
 	}
 
-	n.Deliver(&msg.Envelope{Kind: msg.KindNewView, NewView: newView(2, "n2", nil)})
+	n.Deliver(&msg.Envelope{Kind: msg.KindNewView, NewView: newView(3, "n3", nil)})
 	n.mu.Lock()
 	view, consecutive := n.view, n.consecutive
 	n.mu.Unlock()
-	if view != 2 {
-		t.Fatalf("view = %d, want 2", view)
+	if view != 3 {
+		t.Fatalf("view = %d, want 3", view)
 	}
 	if consecutive != 1 {
 		t.Fatalf("consecutive = %d: installing a view that has executed nothing cleared the "+
@@ -155,10 +168,10 @@ func TestTheBackOffSurvivesAnInstalledView(t *testing.T) {
 	}
 
 	// Executing something in the new view is the evidence that clears it.
-	pp := prePrepare("n2", 2, 1, req)
-	n.Deliver(&msg.Envelope{Kind: msg.KindPrepareCert, PrepareCert: prepareCert("n2", pp, quorumIDs()...)})
+	pp := prePrepare("n3", 3, 1, req)
+	n.Deliver(&msg.Envelope{Kind: msg.KindPrepareCert, PrepareCert: prepareCert("n3", pp, quorumIDs()...)})
 	n.Deliver(&msg.Envelope{Kind: msg.KindCommitCert,
-		CommitCert: commitCert("n2", 2, 1, pp.Digest, quorumIDs()...)})
+		CommitCert: commitCert("n3", 3, 1, pp.Digest, quorumIDs()...)})
 	n.mu.Lock()
 	status, consecutive := n.log[1].status, n.consecutive
 	n.mu.Unlock()

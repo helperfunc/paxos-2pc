@@ -19,6 +19,7 @@ func newCheckpointingNode(t *testing.T, id string, period int) (*Node, *transpor
 		Alive: true, ReplicaTimeoutMs: 60000, CheckpointPeriod: period,
 	}})
 	t.Cleanup(net.Close)
+	t.Cleanup(func() { n.Control(msg.ControlReq{Op: msg.OpQuiesce}) })
 	return n, net
 }
 
@@ -87,7 +88,7 @@ func TestCheckpointsAgreeOnTheDigest(t *testing.T) {
 }
 
 // TestACheckpointBecomesStableWithAQuorum walks the certificate: the replica's
-// own checkpoint plus 2f+1 matching ones from peers, with a mismatched one
+// own checkpoint plus 2f matching ones from peers, with a mismatched one
 // mixed in to show it does not count.
 func TestACheckpointBecomesStableWithAQuorum(t *testing.T) {
 	n, _ := newCheckpointingNode(t, "n2", 2)
@@ -157,21 +158,17 @@ func TestABadlySignedCheckpointIsDropped(t *testing.T) {
 }
 
 // TestAnInDarkReplicaIsRestoredByStateTransfer is the mechanism the spec asks
-// for. Two replicas run four transfers; a third saw none of them, because the
+// for. Five replicas run four transfers; a sixth saw none of them, because the
 // leader was hiding from it. It hears their checkpoints, fetches the state, and
 // ends with their balances -- without ever having received a pre-prepare.
 func TestAnInDarkReplicaIsRestoredByStateTransfer(t *testing.T) {
 	net := transport.NewNetwork()
 	defer net.Close()
 
-	// A little cluster over one network: three replicas that execute and one
-	// that is in the dark. Three is exactly the f+1 a state transfer needs and
-	// two short of the 2f+1 a *stable* checkpoint needs, which is the position
-	// set 4 puts the in-dark n6 in -- the leader is hiding from it and the
-	// seventh replica is not live, so it can never assemble a strong
-	// certificate and must be rescued by the weak one.
+	// Five executing replicas provide the stable-checkpoint certificate to
+	// the sixth replica, which never receives the pre-prepares.
 	nodes := map[string]*Node{}
-	for _, id := range []string{"n2", "n3", "n4", "n6"} {
+	for _, id := range []string{"n2", "n3", "n4", "n5", "n7", "n6"} {
 		nd := New(id, net.Endpoint(id), false)
 		nd.Control(msg.ControlReq{Op: msg.OpFlush, Cfg: msg.SetConfig{
 			Alive: true, ReplicaTimeoutMs: 60000, CheckpointPeriod: 2,
@@ -184,7 +181,7 @@ func TestAnInDarkReplicaIsRestoredByStateTransfer(t *testing.T) {
 		transferRequest("E", "E", "F", 3, 1),
 		transferRequest("G", "G", "H", 4, 1),
 	}
-	for _, id := range []string{"n2", "n3", "n4"} {
+	for _, id := range []string{"n2", "n3", "n4", "n5", "n7"} {
 		for i, r := range reqs {
 			drive(t, nodes[id], i+1, r)
 		}
@@ -192,7 +189,7 @@ func TestAnInDarkReplicaIsRestoredByStateTransfer(t *testing.T) {
 
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
-		if balanceOf(nodes["n6"], "G") == 9 {
+		if balanceOf(nodes["n6"], "G") == 6 {
 			break
 		}
 		time.Sleep(10 * time.Millisecond)
@@ -225,7 +222,7 @@ func TestAnInDarkReplicaIsRestoredByStateTransfer(t *testing.T) {
 
 // TestAStateResponseThatDoesNotMatchTheCertificateIsRejected is the safety half
 // of state transfer. The signature on a STATE-RESPONSE says only who sent it;
-// what makes the state safe to install is that it digests to the value f+1
+// what makes the state eligible to install is that it digests to the value 2f+1
 // replicas independently vouched for.
 func TestAStateResponseThatDoesNotMatchTheCertificateIsRejected(t *testing.T) {
 	n, _ := newCheckpointingNode(t, "n6", 2)
@@ -234,8 +231,8 @@ func TestAStateResponseThatDoesNotMatchTheCertificateIsRejected(t *testing.T) {
 	drive(t, honest, 2, transferRequest("C", "C", "D", 2, 1))
 	good := ownCheckpoint(t, honest, 2)
 
-	// n6 hears f+1 matching checkpoints, so it will fetch.
-	for _, id := range []string{"n2", "n3", "n4"} {
+	// n6 hears 2f+1 matching checkpoints, so it will fetch.
+	for _, id := range []string{"n1", "n2", "n3", "n4", "n5"} {
 		n.Deliver(&msg.Envelope{Kind: msg.KindCheckpoint, Checkpoint: checkpointFrom(id, 2, good.Digest)})
 	}
 

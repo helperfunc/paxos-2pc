@@ -8,7 +8,7 @@ import (
 	"pbftbank/internal/msg"
 )
 
-// The optimistic fast path, SBFT style.
+// The assignment's optimistic all-seven fast path.
 //
 // In the ordinary linear-PBFT flow the collector waits for 2f+1 = 5 matching
 // PREPAREs, announces them as a PREPARE-CERTIFICATE, and every replica then
@@ -16,10 +16,10 @@ import (
 // COMMIT-CERTIFICATE. Two of those four linear hops exist only to establish
 // that a quorum will still be able to find the request after a view change.
 //
-// If *every* replica prepared, that is already established: there is no later
-// quorum of 2f+1 view-change messages that does not contain at least
-// 2f+1-f = f+1 correct replicas which prepared it, and no Byzantine replica can
-// forge a competing certificate in a higher view. So the collector waits a
+// All-seven votes permit skipping COMMIT only because voters retain their own
+// fast-vote evidence and later view-change quorums recover it; see
+// fast_recovery.go. A certificate may reach just one executor, so retaining
+// certificates at recipients alone is insufficient. The collector waits a
 // little longer -- fastPathWait, well under the view-change timer -- for all
 // 3f+1 = 7 PREPAREs, and if it gets them it announces a
 // FULL-PREPARE-CERTIFICATE instead. A replica that verifies one commits
@@ -31,19 +31,18 @@ import (
 // replica sends no prepare, a dark one hides its prepare from the leader, a
 // sign attacker's prepare does not verify, an equivocating leader splits the
 // backups over two sequence numbers -- which is what makes the optimisation
-// safe to leave on by default.
+// available only in sets where every replica votes. The option is off by default.
 
 // sendFullPrepareCertLocked announces that all 3f+1 replicas prepared, and
 // commits locally without a commit phase.
 func (n *Node) sendFullPrepareCertLocked(inst *instance) {
 	prepares := allPreparesOf(inst.prepares)
 	cert := &msg.FullPrepareCert{
-		Epoch:   n.setEpoch,
-		View:    inst.view,
-		Seq:     inst.seq,
-		Digest:  inst.digest,
-		PrePrep: inst.prePrep,
-		From:    n.id,
+		Epoch:  n.setEpoch,
+		View:   inst.view,
+		Seq:    inst.seq,
+		Digest: inst.digest,
+		From:   n.id,
 	}
 	if n.threshold {
 		// Under the n-of-n key: a signature that cannot exist unless every one
@@ -113,6 +112,7 @@ func (n *Node) fastPathExpired(epoch, view, seq int) {
 	if len(inst.prepares) < msg.Quorum {
 		return
 	}
+	n.stats.FastPathFallback++
 	n.event("fast path timed out for seq=%d with %d of %d prepares; falling back to the commit phase",
 		seq, len(inst.prepares), msg.N)
 	n.sendPrepareCertLocked(inst)
@@ -121,7 +121,8 @@ func (n *Node) fastPathExpired(epoch, view, seq int) {
 // applyFullPrepared adopts a full certificate: the instance is prepared *and*
 // committed, and no COMMIT is sent.
 //
-// Recording it as prepared is not bookkeeping, it is the safety condition. The
+// In addition to every voter's fast evidence, the recipient retains the full
+// certificate as ordinary prepared evidence. The
 // entry has to appear in the P set of every VIEW-CHANGE this replica sends from
 // now on, because that is how the next leader learns the request was agreed;
 // the 3f+1 prepares that came with the certificate are a proof a quorum of
@@ -150,7 +151,7 @@ func (n *Node) applyFullPrepared(inst *instance, proof []*msg.Prepare, sig []byt
 }
 
 func (n *Node) handleFullPrepareCert(cert *msg.FullPrepareCert) {
-	if cert == nil {
+	if cert == nil || n.fastWait <= 0 {
 		return
 	}
 	if cert.From != msg.LeaderOf(cert.View) {
@@ -161,7 +162,7 @@ func (n *Node) handleFullPrepareCert(cert *msg.FullPrepareCert) {
 		n.badSig("FULL-PREPARE-CERT")
 		return
 	}
-	if n.viewChanging || cert.View != n.view {
+	if n.viewChanging || cert.View != n.view || !n.inLiveWindow(cert.Seq) {
 		return
 	}
 	// The whole claim of a full certificate is that *every* replica prepared.
@@ -188,18 +189,9 @@ func (n *Node) handleFullPrepareCert(cert *msg.FullPrepareCert) {
 	}
 	inst, ok := n.log[cert.Seq]
 	if !ok || inst.view != cert.View || inst.digest != cert.Digest {
-		if cert.PrePrep == nil || !n.validPrePrepare(cert.PrePrep) || cert.PrePrep.Digest != cert.Digest {
-			n.stats.Rejected++
-			return
-		}
-		inst = n.instanceFor(cert.PrePrep)
-		if inst == nil {
-			return
-		}
-		if cert.PrePrep.Req.Type != msg.OpNoOp {
-			n.addPending(cert.PrePrep.Req)
-		}
-		n.event("adopted PRE-PREPARE seq=%d from a full certificate", cert.Seq)
+		n.stats.Rejected++
+		n.event("rejected FULL-PREPARE-CERT seq=%d: no matching local PRE-PREPARE", cert.Seq)
+		return
 	}
 	n.event("FULL-PREPARE-CERTIFICATE seq=%d verified; committing without a commit phase", cert.Seq)
 	n.applyFullPrepared(inst, cert.Prepares, cert.ThreshSig)

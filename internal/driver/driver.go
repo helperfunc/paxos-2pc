@@ -6,6 +6,7 @@ package driver
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"sort"
@@ -105,6 +106,7 @@ type SetResult struct {
 	Elapsed    time.Duration
 	Executed   int
 	NoReply    int
+	Skipped    int // subset of NoReply: rows that were never transmitted
 	Installed  int // views installed by at least a quorum of replicas
 	Rounds     int // view-change rounds any honest live replica went through
 	FinalView  int
@@ -194,21 +196,21 @@ func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
 		return SetResult{}, err
 	}
 	res := SetResult{Set: s}
-	// The submission goroutines write into outcomes while the set runs. If the
-	// set deadline fires we read the slice before they are all finished, and a
-	// goroutine that is still blocked in Submit keeps writing after we have
-	// read it, so every access is guarded. They write into this local slice
-	// rather than into res so that publishing the result below is not itself a
-	// race with a goroutine that outlived the deadline.
 	outcomes := make([]client.Outcome, len(s.Txns))
-	var outMu sync.Mutex
 	start := time.Now()
+	ctx, cancel := context.WithTimeout(context.Background(), d.cfg.SetDeadline)
+	defer cancel()
+	generation := d.hub.Generation()
+	halted := map[string]string{}
 
 	// Transactions are dispatched in file order. Different clients run in
 	// parallel; a single client is closed-loop and waits for its previous
 	// reply. Read-only rows form their own segment so that they observe the
 	// state produced by the transfers written before them in the file.
 	for _, seg := range segments(s.Txns) {
+		if ctx.Err() != nil {
+			break
+		}
 		var wg sync.WaitGroup
 		byClient := map[string][]int{}
 		var order []string
@@ -221,11 +223,17 @@ func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
 		}
 		segStart := time.Now()
 		for _, c := range order {
+			if halted[c] != "" {
+				continue
+			}
 			idxs := byClient[c]
 			wg.Add(1)
 			go func(cl string, idxs []int) {
 				defer wg.Done()
 				for i, idx := range idxs {
+					if ctx.Err() != nil {
+						return
+					}
 					// The client's first request is staggered by its position
 					// in the file so that the leader's arrival order matches
 					// the order written in the test file. Later requests of the
@@ -233,29 +241,56 @@ func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
 					// is what a closed-loop client does.
 					if i == 0 {
 						if wait := time.Until(segStart.Add(time.Duration(idx) * d.cfg.Stagger)); wait > 0 {
-							time.Sleep(wait)
+							timer := time.NewTimer(wait)
+							select {
+							case <-timer.C:
+							case <-ctx.Done():
+								timer.Stop()
+								return
+							}
 						}
 					}
 					t := s.Txns[idx]
-					o := d.hub.Submit(cl, t.Type, t.Sender, t.Receiver, t.Amount)
-					outMu.Lock()
+					o := d.hub.SubmitContext(ctx, generation, cl, t.Type, t.Sender, t.Receiver, t.Amount)
 					outcomes[idx] = o
-					outMu.Unlock()
+					if !o.OK {
+						return
+					}
 				}
 			}(c, idxs)
 		}
-		done := make(chan struct{})
-		go func() { wg.Wait(); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(d.cfg.SetDeadline):
-			d.printf("  ! set deadline reached; giving up on the remaining transactions\n")
+		// Every blocking producer operation observes ctx. Joining here also on
+		// deadline prevents either a queued row or a staggered worker from
+		// entering the next segment or the next set's reset.
+		wg.Wait()
+		for _, idx := range seg {
+			o := outcomes[idx]
+			if o.Req != nil && !o.OK {
+				halted[s.Txns[idx].Client()] = o.GaveUp
+			}
+		}
+	}
+	deadlineReached := ctx.Err() != nil
+	cancel()
+	for idx, txn := range s.Txns {
+		if outcomes[idx].Req != nil {
+			continue
+		}
+		reason := "set deadline reached before submission"
+		if why := halted[txn.Client()]; why != "" {
+			reason = "previous request has no reply: " + why
+		}
+		outcomes[idx] = client.Outcome{
+			Req: &msg.Request{Epoch: d.epoch, Client: txn.Client(), Type: txn.Type,
+				Sender: txn.Sender, Receiver: txn.Receiver, Amount: txn.Amount},
+			Skipped: true, GaveUp: reason,
 		}
 	}
 	res.Elapsed = time.Since(start)
-	outMu.Lock()
-	res.Outcomes = append([]client.Outcome(nil), outcomes...)
-	outMu.Unlock()
+	res.Outcomes = outcomes
+	if deadlineReached {
+		d.printf("  ! set deadline reached; giving up on the remaining transactions\n")
+	}
 
 	// Wait for the replicas to stop executing, then stop them so that the
 	// inspection commands see a stable state.
@@ -284,6 +319,9 @@ func (d *Driver) RunSet(s testcase.Set) (SetResult, error) {
 			res.Executed++
 		} else {
 			res.NoReply++
+			if o.Skipped {
+				res.Skipped++
+			}
 		}
 	}
 	res.Consistent, res.Conserved, res.Comparable = d.invariants(s, res)
@@ -612,7 +650,10 @@ func (d *Driver) Summary(res SetResult) {
 	d.printf("\n=== Set %d ===\n", s.Number)
 	d.printf("live=%v byzantine=%v attack=%s\n", s.Live, s.Byzantine, s.AttackRaw)
 	d.printf("transactions: %d, replied: %d, no reply: %d, elapsed: %s\n",
-		len(s.Txns), res.Executed, res.NoReply, res.Elapsed.Round(time.Millisecond))
+		len(s.Txns), res.Executed, res.NoReply, ms(res.Elapsed))
+	if res.Skipped > 0 {
+		d.printf("  %d unanswered transaction(s) were skipped before submission\n", res.Skipped)
+	}
 	for _, o := range res.Outcomes {
 		if o.Req == nil {
 			continue
@@ -628,9 +669,12 @@ func (d *Driver) Summary(res SetResult) {
 		}
 	}
 	if n > 0 {
-		tps := float64(n) / res.Elapsed.Seconds()
+		tps := 0.0
+		if res.Elapsed > 0 {
+			tps = float64(n) / res.Elapsed.Seconds()
+		}
 		d.printf("throughput: %.1f replies/s over %s, average latency %.1f ms\n",
-			tps, res.Elapsed.Round(time.Millisecond), float64(lat.Microseconds())/float64(n)/1000.0)
+			tps, ms(res.Elapsed), float64(lat)/float64(n)/float64(time.Millisecond))
 	}
 	d.printf("highest view installed on an honest live replica: %d; view changes completed: %d; view-change rounds started: %d\n",
 		res.FinalView, res.Installed, res.Rounds)
@@ -789,6 +833,10 @@ func (d *Driver) PrintView() {
 			for _, p := range vc.Prepared {
 				d.printf("      prepared seq=%d view=%d digest=%s req=%s prepares=%d\n",
 					p.Seq, p.View, p.Digest, p.Summary, p.NumPrepares)
+			}
+			for _, p := range vc.FastVotes {
+				d.printf("      fast-vote seq=%d view=%d digest=%s req=%s\n",
+					p.Seq, p.View, p.Digest, p.Summary)
 			}
 		}
 		d.printf("  O (%d pre-prepares for the new view):\n", len(nv.O))

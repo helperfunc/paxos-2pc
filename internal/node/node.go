@@ -44,7 +44,6 @@ func (s Status) String() string {
 const (
 	startingBalance = 10
 	maxEvents       = 4000
-	maxTimeout      = 8 * time.Second
 )
 
 // DefaultFastPathWait is how long the collector waits for the last prepares
@@ -88,6 +87,8 @@ type instance struct {
 	preparedPrePrep *msg.PrePrepare
 	preparedProof   []*msg.Prepare
 	preparedSig     []byte
+	fastVote        *msg.Prepare
+	fastPrePrep     *msg.PrePrepare
 
 	sentPrepare bool
 	sentCommit  bool
@@ -149,14 +150,16 @@ type Node struct {
 	setEpoch int
 
 	// Protocol state.
-	view       int
-	seqCounter int
-	assigned   map[string]int // digest -> seq, for the current view (leader only)
-	log        map[int]*instance
-	lastExec   int
-	balances   map[string]int
-	applied    map[string]execResult // request digest -> execution result
-	lastTS     map[string]int64
+	view          int
+	seqCounter    int
+	equivNextBase int            // next lower sequence for overlapping equivocation; zero starts after seqCounter
+	assigned      map[string]int // digest -> seq, for the current view (leader only)
+	log           map[int]*instance
+	recoverySlots map[int]bool // slots certified by the current installed NEW-VIEW
+	lastExec      int
+	balances      map[string]int
+	applied       map[string]execResult // request digest -> execution result
+	lastTS        map[string]int64
 	// lastReply is the reply the replica last produced for each client. It is
 	// part of the state a checkpoint covers, so that a replica which installs
 	// somebody else's state can still answer a retransmission exactly once.
@@ -182,13 +185,14 @@ type Node struct {
 	pendingOrder []string
 
 	// View change state.
-	viewChanging bool
-	vcTarget     int
-	vcMsgs       map[int]map[string]*msg.ViewChange
-	newViewSent  map[int]bool
-	newViews     []*msg.NewView
-	vcRounds     []int
-	consecutive  int
+	viewChanging         bool
+	awaitingViewProgress bool // installed NEW-VIEW has not executed a fresh client request yet
+	vcTarget             int
+	vcMsgs               map[int]map[string]*msg.ViewChange
+	newViewSent          map[int]bool
+	newViews             []*msg.NewView
+	vcRounds             []int
+	consecutive          int
 
 	timer    *time.Timer
 	timerGen int
@@ -236,10 +240,13 @@ func (n *Node) ID() string { return n.id }
 func (n *Node) resetLocked() {
 	n.epoch++
 	n.stopTimerLocked()
+	n.stopStateTransfersLocked()
 	n.view = 1
 	n.seqCounter = 0
+	n.equivNextBase = 0
 	n.assigned = map[string]int{}
 	n.log = map[int]*instance{}
+	n.recoverySlots = map[int]bool{}
 	n.lastExec = 0
 	n.balances = map[string]int{}
 	for _, c := range msg.ClientIDs() {
@@ -257,6 +264,7 @@ func (n *Node) resetLocked() {
 	n.pending = map[string]*pendingReq{}
 	n.pendingOrder = nil
 	n.viewChanging = false
+	n.awaitingViewProgress = false
 	n.vcTarget = 0
 	n.vcMsgs = map[int]map[string]*msg.ViewChange{}
 	n.newViewSent = map[int]bool{}
@@ -321,9 +329,11 @@ func (n *Node) Control(req msg.ControlReq) msg.ControlResp {
 		// Stop making progress but keep the state for the print functions.
 		n.alive = false
 		n.stopTimerLocked()
+		n.stopStateTransfersLocked()
 	case msg.OpShutdown:
 		n.alive = false
 		n.stopTimerLocked()
+		n.stopStateTransfersLocked()
 	case msg.OpPrintDB:
 	case msg.OpPrintStatus:
 		if inst, ok := n.log[req.Seq]; ok {
@@ -555,7 +565,7 @@ func (n *Node) handleRequest(req *msg.Request) {
 	d := req.Digest()
 	// Exactly once: a request that has already been executed is never
 	// executed again; the stored reply is resent.
-	if res, ok := n.applied[d]; ok {
+	if res, ok := n.cachedResultLocked(req, d); ok {
 		n.sendReply(res, false)
 		return
 	}
@@ -618,7 +628,7 @@ func (n *Node) sendReply(res execResult, readOnly bool) {
 
 func (n *Node) addPending(req *msg.Request) {
 	d := req.Digest()
-	if _, ok := n.applied[d]; ok {
+	if _, ok := n.cachedResultLocked(req, d); ok {
 		return
 	}
 	if _, ok := n.pending[d]; ok {
@@ -640,9 +650,10 @@ func (n *Node) removePending(d string) {
 			break
 		}
 	}
-	if n.viewChanging {
+	if n.viewChanging || n.awaitingViewProgress {
 		// The timer is counting down to the next view-change round; a request
-		// leaving the pending set does not make the round any less necessary.
+		// leaving the pending set without a fresh execution does not prove
+		// progress or extend the existing round/watchdog deadline.
 		return
 	}
 	if len(n.pending) == 0 {
@@ -686,25 +697,41 @@ func (n *Node) makePrePrepare(view, seq int, req *msg.Request) *msg.PrePrepare {
 }
 
 // leaderAssign orders one request. Under the equivocation attack the leader
-// assigns two consecutive sequence numbers to the same request and sends them
-// to disjoint subsets of the backups.
+// sends each request at two consecutive sequence numbers to separate subsets.
+// Successive requests overlap: (1,2), (2,3), (3,4), ... . seqCounter still
+// records the highest issued slot, independently of the attack's lower cursor.
 func (n *Node) leaderAssign(req *msg.Request) {
 	d := req.Digest()
 	if _, ok := n.assigned[d]; ok {
 		return
 	}
-	if _, ok := n.applied[d]; ok {
+	if _, ok := n.cachedResultLocked(req, d); ok {
 		return
 	}
 	if len(n.byz.Equiv) > 0 {
-		lowSeq := n.nextSeq()
-		highSeq := n.nextSeq()
+		lowSeq := n.equivNextBase
+		if lowSeq == 0 {
+			if n.seqCounter == int(^uint(0)>>1) {
+				return
+			}
+			lowSeq = n.seqCounter + 1
+		}
+		if lowSeq < 1 || lowSeq == int(^uint(0)>>1) {
+			return
+		}
+		highSeq := lowSeq + 1
+		if !n.inLiveWindow(lowSeq) || !n.inLiveWindow(highSeq) {
+			return
+		}
+		n.equivNextBase = highSeq
+		n.seqCounter = max(n.seqCounter, highSeq)
 		n.assigned[d] = highSeq
 		low := n.makePrePrepare(n.view, lowSeq, req)
 		high := n.makePrePrepare(n.view, highSeq, req)
-		// The leader keeps both instances so that it still collects prepares
-		// for whichever subset reaches a quorum.
-		n.adoptOwnPrePrepare(low)
+		// The Byzantine primary signs both variants, but its local log/vote
+		// follows the higher branch. The next lower variant overlaps that
+		// branch with a different request; it must not overwrite the local
+		// slot or relax the honest replicas' conflict checks.
 		n.adoptOwnPrePrepare(high)
 		for _, p := range n.peers {
 			if p == n.id {
@@ -719,6 +746,9 @@ func (n *Node) leaderAssign(req *msg.Request) {
 		n.stats.PrePreparesSent += 2
 		n.event("equivocation attack: %s assigned seq %d to %v and seq %d to everyone else",
 			req.String(), lowSeq, n.byz.Equiv, highSeq)
+		return
+	}
+	if n.seqCounter == int(^uint(0)>>1) || !n.inLiveWindow(n.seqCounter+1) {
 		return
 	}
 	seq := n.nextSeq()
@@ -751,6 +781,7 @@ func (n *Node) adoptOwnPrePrepare(pp *msg.PrePrepare) {
 	}
 	inst.prepares[n.id] = pr
 	inst.sentPrepare = true
+	n.retainFastVoteLocked(inst, pr)
 	n.checkPrepareCert(inst)
 }
 
@@ -785,6 +816,7 @@ func (n *Node) instanceFor(pp *msg.PrePrepare) *instance {
 		// it is not: the preparedView/preparedProof snapshot survives so the
 		// next VIEW-CHANGE still carries the certificate.
 		inst.proof = nil
+		inst.proofSig = nil
 		inst.sentPrepare = false
 		inst.sentCommit = false
 		inst.certSent = false
@@ -806,7 +838,7 @@ func (n *Node) instanceFor(pp *msg.PrePrepare) *instance {
 }
 
 func (n *Node) validPrePrepare(pp *msg.PrePrepare) bool {
-	if pp == nil || pp.Req == nil {
+	if pp == nil || pp.Req == nil || pp.View < 1 || pp.Seq < 1 {
 		return false
 	}
 	// Reached for pre-prepares nested inside a certificate, a P set or an O
@@ -842,7 +874,7 @@ func (n *Node) handlePrePrepare(pp *msg.PrePrepare) {
 	if !n.validPrePrepare(pp) {
 		return
 	}
-	if n.viewChanging || pp.View != n.view {
+	if n.viewChanging || pp.View != n.view || !n.inLiveWindow(pp.Seq) {
 		return
 	}
 	inst := n.instanceFor(pp)
@@ -872,6 +904,7 @@ func (n *Node) sendPrepare(inst *instance) {
 		pr.Sig = n.sign(pr)
 	}
 	inst.sentPrepare = true
+	n.retainFastVoteLocked(inst, pr)
 	n.send(msg.LeaderOf(inst.view), &msg.Envelope{Kind: msg.KindPrepare, From: n.id, Prepare: pr})
 }
 
@@ -886,7 +919,7 @@ func (n *Node) handlePrepare(pr *msg.Prepare) {
 	if !n.validPrepareVote(pr) {
 		return
 	}
-	if n.viewChanging || pr.View != n.view || !n.isLeader() {
+	if n.viewChanging || pr.View != n.view || !n.isLeader() || !n.inLiveWindow(pr.Seq) {
 		return
 	}
 	inst, ok := n.log[pr.Seq]
@@ -935,12 +968,11 @@ func (n *Node) checkPrepareCert(inst *instance) {
 func (n *Node) sendPrepareCertLocked(inst *instance) {
 	prepares := quorumOf(inst.prepares)
 	cert := &msg.PrepareCert{
-		Epoch:   n.setEpoch,
-		View:    inst.view,
-		Seq:     inst.seq,
-		Digest:  inst.digest,
-		PrePrep: inst.prePrep,
-		From:    n.id,
+		Epoch:  n.setEpoch,
+		View:   inst.view,
+		Seq:    inst.seq,
+		Digest: inst.digest,
+		From:   n.id,
 	}
 	if n.threshold {
 		// One combined signature stands in for the 2f+1 votes. A sign attacker
@@ -1035,7 +1067,7 @@ func (n *Node) handlePrepareCert(cert *msg.PrepareCert) {
 		n.badSig("PREPARE-CERT")
 		return
 	}
-	if n.viewChanging || cert.View != n.view {
+	if n.viewChanging || cert.View != n.view || !n.inLiveWindow(cert.Seq) {
 		return
 	}
 	if !n.validPrepareProof(cert.View, cert.Seq, cert.Digest, cert.Prepares, cert.ThreshSig) {
@@ -1043,20 +1075,10 @@ func (n *Node) handlePrepareCert(cert *msg.PrepareCert) {
 	}
 	inst, ok := n.log[cert.Seq]
 	if !ok || inst.view != cert.View || inst.digest != cert.Digest {
-		// The replica missed the pre-prepare; adopt it from the certificate.
-		if cert.PrePrep == nil || !n.validPrePrepare(cert.PrePrep) || cert.PrePrep.Digest != cert.Digest {
-			n.stats.Rejected++
-			return
-		}
-		inst = n.instanceFor(cert.PrePrep)
-		if inst == nil {
-			return
-		}
-		if cert.PrePrep.Req.Type != msg.OpNoOp {
-			n.addPending(cert.PrePrep.Req)
-		}
-		n.event("adopted PRE-PREPARE seq=%d from certificate", cert.Seq)
-		n.sendPrepare(inst)
+		// A vote certificate does not supply a request or assign a log slot.
+		n.stats.Rejected++
+		n.event("rejected PREPARE-CERT seq=%d: no matching local PRE-PREPARE", cert.Seq)
+		return
 	}
 	n.applyPrepared(inst, cert.Prepares, cert.ThreshSig)
 }
@@ -1093,7 +1115,7 @@ func (n *Node) validPrepareProof(view, seq int, digest string, prepares []*msg.P
 			n.stats.ForeignEpoch++
 			return false
 		}
-		if pr == nil || pr.View != view || pr.Seq != seq || pr.Digest != digest {
+		if pr == nil || !msg.IsReplica(pr.From) || pr.View != view || pr.Seq != seq || pr.Digest != digest {
 			n.stats.Rejected++
 			return false
 		}
@@ -1121,7 +1143,7 @@ func (n *Node) handleCommit(cm *msg.Commit) {
 	if !n.validCommitVote(cm) {
 		return
 	}
-	if n.viewChanging || cm.View != n.view || !n.isLeader() {
+	if n.viewChanging || cm.View != n.view || !n.isLeader() || !n.inLiveWindow(cm.Seq) {
 		return
 	}
 	inst, ok := n.log[cm.Seq]
@@ -1191,7 +1213,7 @@ func (n *Node) handleCommitCert(cert *msg.CommitCert) {
 		n.badSig("COMMIT-CERT")
 		return
 	}
-	if n.viewChanging || cert.View != n.view {
+	if n.viewChanging || cert.View != n.view || !n.inLiveWindow(cert.Seq) {
 		return
 	}
 	if cert.ThreshSig != nil {
@@ -1201,7 +1223,8 @@ func (n *Node) handleCommitCert(cert *msg.CommitCert) {
 			return
 		}
 		inst, ok := n.log[cert.Seq]
-		if !ok || inst.view != cert.View || inst.digest != cert.Digest {
+		if !ok || inst.view != cert.View || inst.digest != cert.Digest ||
+			(len(inst.proof) < msg.Quorum && inst.proofSig == nil) {
 			n.stats.Rejected++
 			return
 		}
@@ -1218,7 +1241,7 @@ func (n *Node) handleCommitCert(cert *msg.CommitCert) {
 			n.stats.ForeignEpoch++
 			return
 		}
-		if cm == nil || cm.View != cert.View || cm.Seq != cert.Seq || cm.Digest != cert.Digest || seen[cm.From] {
+		if cm == nil || !msg.IsReplica(cm.From) || cm.View != cert.View || cm.Seq != cert.Seq || cm.Digest != cert.Digest || seen[cm.From] {
 			n.stats.Rejected++
 			return
 		}
@@ -1229,7 +1252,8 @@ func (n *Node) handleCommitCert(cert *msg.CommitCert) {
 		seen[cm.From] = true
 	}
 	inst, ok := n.log[cert.Seq]
-	if !ok || inst.view != cert.View || inst.digest != cert.Digest {
+	if !ok || inst.view != cert.View || inst.digest != cert.Digest ||
+		(len(inst.proof) < msg.Quorum && inst.proofSig == nil) {
 		n.stats.Rejected++
 		return
 	}
@@ -1260,6 +1284,7 @@ func (n *Node) tryExecute() {
 	for {
 		inst, ok := n.log[n.lastExec+1]
 		if !ok || inst.status < StatusC {
+			n.assignPendingLocked()
 			return
 		}
 		n.lastExec++
@@ -1276,7 +1301,7 @@ func (n *Node) execute(inst *instance) {
 		return
 	}
 	d := inst.digest
-	if res, ok := n.applied[d]; ok {
+	if res, ok := n.cachedResultLocked(req, d); ok {
 		// Exactly once: the same request landed at a second sequence number.
 		n.event("seq=%d is a duplicate of an executed request; not re-executed", inst.seq)
 		n.removePending(d)
@@ -1314,6 +1339,7 @@ func (n *Node) execute(inst *instance) {
 	n.lastReply[req.Client] = res
 	n.stats.Executed++
 	n.event("executed seq=%d %s -> %s balance(%s)=%d", inst.seq, req.String(), res.result, req.Sender, res.balance)
+	n.awaitingViewProgress = false
 	n.removePending(d)
 	n.sendReply(res, false)
 }
@@ -1326,20 +1352,25 @@ func (n *Node) armTimerLocked() {
 	if n.timer != nil || n.byz.Crash || !n.alive {
 		return
 	}
-	if len(n.pending) == 0 && !n.viewChanging {
+	// PBFT 4.4 assigns the ordinary request timer to backups. The primary
+	// can still join via f+1 peer VIEW-CHANGEs and use the round/progress
+	// timers from 4.5.2 after view change has started.
+	if !n.viewChanging && !n.awaitingViewProgress && n.isLeader() {
+		return
+	}
+	if len(n.pending) == 0 && !n.viewChanging && !n.awaitingViewProgress {
+		return
+	}
+	// A view-change round gets a timer only after a quorum has joined it.
+	// With fewer replicas, advancing targets on a local timer prevents the
+	// surviving replicas from ever gathering in the same view.
+	if n.viewChanging && len(n.vcMsgs[n.vcTarget]) < msg.Quorum {
 		return
 	}
 	n.timerGen++
 	gen := n.timerGen
 	epoch := n.epoch
-	shift := n.consecutive
-	if shift > 3 {
-		shift = 3
-	}
-	d := n.baseTO << uint(shift)
-	if d > maxTimeout {
-		d = maxTimeout
-	}
+	d := backedOffTimeout(n.baseTO, n.consecutive)
 	n.timer = time.AfterFunc(d, func() { n.onTimeout(epoch, gen) })
 }
 
@@ -1358,12 +1389,21 @@ func (n *Node) onTimeout(epoch, gen int) {
 		return
 	}
 	n.timer = nil
+	if !n.viewChanging && !n.awaitingViewProgress && n.isLeader() {
+		return
+	}
 	target := n.view + 1
 	if n.viewChanging && n.vcTarget >= target {
 		target = n.vcTarget + 1
 	}
-	if len(n.pending) == 0 && !n.viewChanging {
+	if len(n.pending) == 0 && !n.viewChanging && !n.awaitingViewProgress {
 		return
+	}
+	// A quorum-paced round (or a newly installed view that made no progress)
+	// exhausted its interval. Joining someone else's target alone does not
+	// double the timeout.
+	if n.viewChanging || n.consecutive > 0 || len(n.newViews) > 0 {
+		n.consecutive++
 	}
 	n.event("timer expired with %d pending request(s); moving towards view %d", len(n.pending), target)
 	n.beginViewChange(target)
@@ -1415,13 +1455,13 @@ func (n *Node) beginViewChange(target int) {
 	}
 	n.vcTarget = target
 	n.viewChanging = true
-	n.consecutive++
+	n.awaitingViewProgress = false
 	n.vcRounds = append(n.vcRounds, target)
 	minS, minSDig, C := n.stableCertLocked()
 	vc := &msg.ViewChange{
 		Epoch: n.setEpoch, NewView: target,
 		MinS: minS, MinSDigst: minSDig, C: C,
-		P: n.preparedSetLocked(minS), From: n.id,
+		P: n.preparedSetLocked(minS), FastP: n.fastPreparedSetLocked(minS), From: n.id,
 	}
 	vc.Sig = n.sign(vc)
 	n.stats.ViewChangesSent++
@@ -1448,7 +1488,7 @@ func (n *Node) recordViewChange(vc *msg.ViewChange) {
 }
 
 func (n *Node) validViewChange(vc *msg.ViewChange) bool {
-	if vc == nil {
+	if vc == nil || !msg.IsReplica(vc.From) || vc.NewView < 2 || vc.MinS < 0 {
 		return false
 	}
 	if vc.Epoch != n.setEpoch {
@@ -1464,12 +1504,13 @@ func (n *Node) validViewChange(vc *msg.ViewChange) bool {
 	if !n.validCheckpointCert(vc.MinS, vc.MinSDigst, vc.C) {
 		return false
 	}
+	seenSeq := map[int]bool{}
 	for _, p := range vc.P {
 		if p == nil || p.PrePrep == nil {
 			n.stats.Rejected++
 			return false
 		}
-		if p.Seq <= vc.MinS {
+		if p.Seq <= vc.MinS || p.View >= vc.NewView || seenSeq[p.Seq] {
 			n.stats.Rejected++
 			n.event("rejected VIEW-CHANGE from %s: P entry at seq=%d is below min-s=%d",
 				vc.From, p.Seq, vc.MinS)
@@ -1485,8 +1526,9 @@ func (n *Node) validViewChange(vc *msg.ViewChange) bool {
 		if !n.validPrepareProof(p.View, p.Seq, p.Digest, p.Prepares, p.ThreshSig) {
 			return false
 		}
+		seenSeq[p.Seq] = true
 	}
-	return true
+	return n.validFastPreparedSet(vc)
 }
 
 func (n *Node) handleViewChange(vc *msg.ViewChange) {
@@ -1507,25 +1549,34 @@ func (n *Node) handleViewChange(vc *msg.ViewChange) {
 	// PBFT liveness rule: on f+1 view-change messages for views above our own,
 	// join the smallest of them even if our own timer has not expired.
 	if !n.byz.Crash {
-		best := 0
+		bySender := map[string]int{}
 		for v, m := range n.vcMsgs {
 			if v <= n.view || v <= n.vcTarget {
 				continue
 			}
-			if len(m) >= msg.WeakQuorum && (best == 0 || v < best) {
-				best = v
+			for sender := range m {
+				if sender != n.id && v > bySender[sender] {
+					bySender[sender] = v
+				}
 			}
 		}
-		if best != 0 {
+		if len(bySender) >= msg.WeakQuorum {
+			best := 0
+			for _, v := range bySender {
+				if best == 0 || v < best {
+					best = v
+				}
+			}
 			n.event("f+1 view-change messages seen for view %d; joining", best)
 			n.beginViewChange(best)
 		}
 	}
+	n.armTimerLocked()
 	n.maybeSendNewView(vc.NewView)
 }
 
 func (n *Node) maybeSendNewView(view int) {
-	if msg.LeaderOf(view) != n.id || n.newViewSent[view] || view <= n.view {
+	if msg.LeaderOf(view) != n.id || n.newViewSent[view] || view <= n.view || view < n.vcTarget {
 		return
 	}
 	if len(n.vcMsgs[view]) < msg.Quorum {
@@ -1582,13 +1633,16 @@ func buildO(epoch, view int, V []*msg.ViewChange, from string, sign func(msg.Sig
 	minS, maxS := minSOf(V), 0
 	for _, vc := range V {
 		for _, p := range vc.P {
-			if p.Seq > maxS {
-				maxS = p.Seq
-			}
 			cur, ok := best[p.Seq]
 			if !ok || p.View > cur.View {
 				best[p.Seq] = p
 			}
+		}
+	}
+	best = mergeFastCandidates(V, best)
+	for s := range best {
+		if s > maxS {
+			maxS = s
 		}
 	}
 	if maxS < minS {
@@ -1633,7 +1687,7 @@ func (n *Node) handleNewView(nv *msg.NewView) {
 		n.badSig("NEW-VIEW")
 		return
 	}
-	if nv.View <= n.view {
+	if nv.View <= n.view || nv.View < n.vcTarget {
 		return
 	}
 	if len(nv.V) < msg.Quorum {
@@ -1660,7 +1714,7 @@ func (n *Node) handleNewView(nv *msg.NewView) {
 		return
 	}
 	for i := range want {
-		if want[i].Seq != nv.O[i].Seq || want[i].Digest != nv.O[i].Digest {
+		if nv.O[i] == nil || nv.O[i].View != nv.View || want[i].Seq != nv.O[i].Seq || want[i].Digest != nv.O[i].Digest {
 			n.stats.Rejected++
 			n.event("rejected NEW-VIEW %d: O entry %d does not match", nv.View, i)
 			return
@@ -1674,9 +1728,24 @@ func (n *Node) handleNewView(nv *msg.NewView) {
 
 func (n *Node) enterNewView(nv *msg.NewView) {
 	n.view = nv.View
-	n.viewChanging = false
+	n.awaitingViewProgress = true
+	n.equivNextBase = 0
+	// Suppress fresh assignments while checkpoint installation and O replay
+	// establish the recovered sequence range.
+	n.viewChanging = true
+	n.recoverySlots = map[int]bool{}
+	for _, pp := range nv.O {
+		n.recoverySlots[pp.Seq] = true
+	}
 	n.vcTarget = 0
 	n.assigned = map[string]int{}
+	if n.id == nv.From {
+		for _, pp := range nv.O {
+			if pp.Req.Type != msg.OpNoOp {
+				n.assigned[pp.Digest] = pp.Seq
+			}
+		}
+	}
 	n.newViews = append(n.newViews, nv)
 	// n.consecutive is deliberately *not* cleared here. Installing a view is
 	// not evidence that the timeout is long enough; catching up is, so
@@ -1686,7 +1755,7 @@ func (n *Node) enterNewView(nv *msg.NewView) {
 	// so a replica whose own execution point is below min-s would otherwise
 	// have a hole it can never fill: the requests between its execution point
 	// and min-s are in nobody's O set. Adopting the certificates makes the
-	// replica see f+1 matching checkpoints ahead of itself and fetch the state
+	// replica see 2f+1 matching checkpoints ahead of itself and fetch the state
 	// behind them, which is exactly the case checkpointing exists for.
 	minS := minSOf(nv.V)
 	for _, vc := range nv.V {
@@ -1700,8 +1769,9 @@ func (n *Node) enterNewView(nv *msg.NewView) {
 			maxS = pp.Seq
 		}
 	}
-	if maxS > n.seqCounter {
-		n.seqCounter = maxS
+	n.seqCounter = maxS
+	if n.lastExec > n.seqCounter {
+		n.seqCounter = n.lastExec
 	}
 	if n.checkpointingLocked() {
 		n.event("entered view %d (leader %s), min-s=%d, replaying %d pre-prepare(s)",
@@ -1726,6 +1796,7 @@ func (n *Node) enterNewView(nv *msg.NewView) {
 			n.sendPrepare(inst)
 		}
 	}
+	n.viewChanging = false
 	if n.id == nv.From {
 		// The new leader orders whatever it already knows about and that the
 		// O set did not cover.

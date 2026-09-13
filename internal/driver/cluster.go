@@ -74,7 +74,14 @@ func (c *MemCluster) Control(id string, req msg.ControlReq) (msg.ControlResp, er
 func (c *MemCluster) ClientTransport() transport.Transport { return c.client }
 
 // Close implements Cluster.
-func (c *MemCluster) Close() { c.net.Close() }
+func (c *MemCluster) Close() {
+	// Stop protocol timers before removing their transport. Otherwise a
+	// pending state transfer keeps retrying against the closed network.
+	for _, n := range c.nodes {
+		n.Control(msg.ControlReq{Op: msg.OpShutdown})
+	}
+	c.net.Close()
+}
 
 // ---------------------------------------------------------------------------
 // Process cluster

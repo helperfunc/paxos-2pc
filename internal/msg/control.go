@@ -119,12 +119,13 @@ type PreparedDump struct {
 
 // ViewChangeDump is the printable form of a view-change message.
 type ViewChangeDump struct {
-	From     string
-	NewView  int
-	MinS     int
-	MinSDig  string
-	NumC     int
-	Prepared []PreparedDump
+	From      string
+	NewView   int
+	MinS      int
+	MinSDig   string
+	NumC      int
+	Prepared  []PreparedDump
+	FastVotes []PreparedDump
 }
 
 // CheckpointDump is the printable form of one sequence number's checkpoint

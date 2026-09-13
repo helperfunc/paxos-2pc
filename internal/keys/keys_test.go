@@ -51,6 +51,29 @@ func TestSignatureIsBoundToTheSigner(t *testing.T) {
 	}
 }
 
+func TestVerifyRequiresRegisteredIdentity(t *testing.T) {
+	for _, id := range []string{"", "n0", "n8", "n01", "unknown", "Z"} {
+		t.Run("unregistered_"+id, func(t *testing.T) {
+			// Signing derives and caches this identity's key. That must not
+			// enroll it as a participant in the configured system.
+			r := &msg.Request{Client: id, Type: msg.OpTransfer, Sender: "A", Receiver: "B", Amount: 1, Timestamp: 1}
+			r.Sig = Sign(r)
+			if Verify(r, r.Sig) {
+				t.Fatal("an unregistered signing identity verified")
+			}
+		})
+	}
+	for _, id := range append(msg.NodeIDs(), msg.ClientIDs()...) {
+		t.Run("registered_"+id, func(t *testing.T) {
+			r := &msg.Request{Client: id, Type: msg.OpTransfer, Sender: "A", Receiver: "B", Amount: 1, Timestamp: 1}
+			r.Sig = Sign(r)
+			if !Verify(r, r.Sig) {
+				t.Fatal("a registered signing identity was rejected")
+			}
+		})
+	}
+}
+
 func TestCanonicalEncodingIsUnambiguous(t *testing.T) {
 	a := &msg.Request{Client: "A", Sender: "AB", Receiver: "C"}
 	b := &msg.Request{Client: "A", Sender: "A", Receiver: "BC"}

@@ -190,7 +190,7 @@ func (n *Node) verifyCommittedSig(view, seq int, digest string, sig []byte) bool
 // does not verify (tsig.CombineValid). A share that is nonsense therefore costs
 // one failed combination, not one failed run.
 func (n *Node) validPrepareVote(pr *msg.Prepare) bool {
-	if pr == nil {
+	if pr == nil || !msg.IsReplica(pr.From) {
 		return false
 	}
 	if !n.threshold {
@@ -210,7 +210,7 @@ func (n *Node) validPrepareVote(pr *msg.Prepare) bool {
 
 // validCommitVote is the same for a COMMIT.
 func (n *Node) validCommitVote(cm *msg.Commit) bool {
-	if cm == nil {
+	if cm == nil || !msg.IsReplica(cm.From) {
 		return false
 	}
 	if !n.threshold {

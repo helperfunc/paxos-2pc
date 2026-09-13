@@ -80,7 +80,7 @@ func TestAQuorumThresholdSignatureIsNotAFullCertificate(t *testing.T) {
 	n, _ := newThresholdNode(t, "n2", 100*time.Millisecond)
 	n.Deliver(&msg.Envelope{Kind: msg.KindPrePrepare, PrePrepare: pp})
 	cert := &msg.FullPrepareCert{
-		Epoch: pp.Epoch, View: pp.View, Seq: pp.Seq, Digest: pp.Digest, PrePrep: pp,
+		Epoch: pp.Epoch, View: pp.View, Seq: pp.Seq, Digest: pp.Digest,
 		ThreshSig: quorumSig, From: "n1",
 	}
 	cert.Sig = keys.SignAs("n1", cert)
@@ -124,7 +124,7 @@ func TestAThresholdFastPathCommitStillTravelsInAViewChange(t *testing.T) {
 		t.Fatalf("the n-of-n shares did not combine: %v", err)
 	}
 	cert := &msg.FullPrepareCert{
-		Epoch: pp.Epoch, View: pp.View, Seq: pp.Seq, Digest: pp.Digest, PrePrep: pp,
+		Epoch: pp.Epoch, View: pp.View, Seq: pp.Seq, Digest: pp.Digest,
 		ThreshSig: fullSig, From: "n1",
 	}
 	cert.Sig = keys.SignAs("n1", cert)
@@ -157,4 +157,127 @@ func TestAThresholdFastPathCommitStillTravelsInAViewChange(t *testing.T) {
 	if balanceOf(n, "A") != 9 {
 		t.Fatalf("A = %d, want 9: the executed transfer was undone", balanceOf(n, "A"))
 	}
+}
+
+// These tests keep the request, pre-prepare, VIEW-CHANGE and NEW-VIEW properly
+// signed. Only the nested threshold statement/proof is wrong in the negative
+// cases, so outer Ed25519 authentication cannot explain their rejection.
+func TestNestedThresholdPrepareProofValidation(t *testing.T) {
+	const epoch = 7
+	req := transferRequestIn(epoch, "A", "A", "B", 1, 1)
+	pp := prePrepare("n1", 1, 1, req)
+	for _, fast := range []bool{false, true} {
+		name := "quorum"
+		group, err := tsig.Quorum()
+		statement := msg.PreparedStatement
+		count := msg.Quorum
+		if fast {
+			name, group, statement, count = "full", nil, msg.AllPreparedStatement, msg.N
+			group, err = tsig.Full()
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, variant := range []string{"valid", "mutated", "missing", "wrong-seq", "wrong-view", "wrong-digest", "wrong-epoch"} {
+			t.Run(name+"/"+variant, func(t *testing.T) {
+				e, v, s, d := epoch, pp.View, pp.Seq, pp.Digest
+				switch variant {
+				case "wrong-seq":
+					s++
+				case "wrong-view":
+					v++
+				case "wrong-digest":
+					d = transferRequestIn(epoch, "A", "A", "B", 2, 1).Digest()
+				case "wrong-epoch":
+					e++
+				}
+				stmt := statement(e, v, s, d)
+				var shares []*tsig.Share
+				for id := 1; id <= count; id++ {
+					share, err := tsig.Sign(group, id, stmt)
+					if err != nil {
+						t.Fatal(err)
+					}
+					shares = append(shares, share)
+				}
+				sig, err := group.Combine(stmt, shares)
+				if err != nil || !group.Verify(stmt, sig) {
+					t.Fatalf("fixture did not produce a genuine threshold signature: %v", err)
+				}
+				if variant == "mutated" {
+					sig = keys.Corrupt(sig)
+				} else if variant == "missing" {
+					sig = nil
+				}
+				p := &msg.Prepared{Seq: pp.Seq, View: pp.View, Digest: pp.Digest, PrePrep: pp, ThreshSig: sig}
+				vc, nv := nestedThresholdViewMessages(epoch, p)
+				if !keys.Verify(vc, vc.Sig) || !keys.Verify(nv, nv.Sig) || !keys.Verify(pp, pp.Sig) || !keys.Verify(req, req.Sig) {
+					t.Fatal("outer-message or proposal authentication is invalid")
+				}
+				for _, route := range []string{"view-change", "new-view"} {
+					t.Run(route, func(t *testing.T) {
+						n, _ := newThresholdNode(t, "n7", 100*time.Millisecond)
+						n.Control(msg.ControlReq{Op: msg.OpFlush, Cfg: msg.SetConfig{Epoch: epoch, Alive: true, ReplicaTimeoutMs: 60000, ThresholdSignatures: true, FastPathWaitMs: 100}})
+						if route == "view-change" {
+							n.Deliver(&msg.Envelope{Kind: msg.KindViewChange, ViewChange: vc})
+						} else {
+							n.Deliver(&msg.Envelope{Kind: msg.KindNewView, NewView: nv})
+						}
+						n.mu.Lock()
+						defer n.mu.Unlock()
+						accepted := n.vcMsgs[3]["n5"] != nil
+						if route == "new-view" {
+							accepted = n.view == 3 && len(n.newViews) == 1 && n.log[1] != nil && n.log[1].digest == pp.Digest
+						}
+						if accepted != (variant == "valid") {
+							t.Fatalf("accepted=%v for %s nested proof", accepted, variant)
+						}
+						if variant != "valid" {
+							if n.view != 1 || len(n.log) != 0 || len(n.newViews) != 0 {
+								t.Fatal("bad nested evidence changed protocol state")
+							}
+							if variant != "missing" && n.stats.InvalidSigs == 0 {
+								t.Fatal("bad nested signature did not reach cryptographic verification")
+							}
+						}
+					})
+				}
+				if variant == "valid" {
+					t.Run("new-view-recomputes-O", func(t *testing.T) {
+						n, _ := newThresholdNode(t, "n7", 100*time.Millisecond)
+						n.Control(msg.ControlReq{Op: msg.OpFlush, Cfg: msg.SetConfig{Epoch: epoch, Alive: true, ReplicaTimeoutMs: 60000, ThresholdSignatures: true, FastPathWaitMs: 100}})
+						other := transferRequestIn(epoch, "A", "A", "B", 2, 1)
+						nv.O[0] = prePrepare("n3", 3, 1, other)
+						nv.Sig = keys.SignAs("n3", nv)
+						if !keys.Verify(nv, nv.Sig) || !keys.Verify(nv.O[0], nv.O[0].Sig) {
+							t.Fatal("replacement O must be correctly signed")
+						}
+						n.Deliver(&msg.Envelope{Kind: msg.KindNewView, NewView: nv})
+						n.mu.Lock()
+						defer n.mu.Unlock()
+						if n.view != 1 || len(n.log) != 0 || n.stats.Rejected == 0 || n.stats.InvalidSigs != 0 {
+							t.Fatal("NEW-VIEW did not reject an authenticated O contradicting its valid threshold evidence")
+						}
+					})
+				}
+			})
+		}
+	}
+}
+
+func nestedThresholdViewMessages(epoch int, p *msg.Prepared) (*msg.ViewChange, *msg.NewView) {
+	var carrying *msg.ViewChange
+	nv := &msg.NewView{Epoch: epoch, View: 3, From: "n3"}
+	for _, id := range quorumIDs() {
+		vc := &msg.ViewChange{Epoch: epoch, NewView: 3, From: id}
+		if id == "n5" {
+			vc.P = []*msg.Prepared{p}
+			carrying = vc
+		}
+		vc.Sig = keys.SignAs(id, vc)
+		nv.V = append(nv.V, vc)
+	}
+	nv.O = buildO(epoch, 3, nv.V, "n3", func(m msg.Signable) []byte { return keys.SignAs("n3", m) })
+	nv.Sig = keys.SignAs("n3", nv)
+	return carrying, nv
 }

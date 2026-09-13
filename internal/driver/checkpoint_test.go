@@ -66,54 +66,19 @@ func runSetsWithPeriod(t *testing.T, path string, period int, want map[int]expec
 	}
 }
 
-// checkpointedExpected is testcasesExpected with the one difference
-// checkpointing makes: a replica that a Byzantine leader kept in the dark no
-// longer ends the set stale.
-//
-// Set 4 is the case. Its leader n1 hides from n6, and n7 is not live, so n6
-// hears from four replicas -- one short of the 2f+1 a *stable* checkpoint
-// needs, which is exactly why a state transfer runs on the f+1 weak
-// certificate PBFT uses for it. At a period of 3, and with four transfers
-// consensus-ordered in the set, the only checkpoint boundary crossed is
-// sequence number 3, so n6 catches up to the state after three transfers:
-// A=9, B=10, C=10, D=11 rather than the A=9, E=11 the others reach after four.
-// It is a genuine prefix of the agreed history, which is all a checkpoint ever
-// promises, and it is four transfers better than the fresh datastore the same
-// replica ended with before.
-//
-// Set 6 has all seven replicas live, so the in-dark n6 there reaches a full
-// 2f+1 certificate -- but it already caught up in that set without
-// checkpointing, under the honest leader of view 2, so its balances do not
-// move.
-var checkpointedExpected = func() map[int]expectation {
-	m := map[int]expectation{}
-	for k, v := range testcasesExpected {
-		m[k] = v
-	}
-	m[4] = expectation{balances: merge(
-		same([]string{"n1", "n2", "n3", "n4", "n5"}, []int{9, 10, 10, 10, 11, 10, 10, 10, 10, 10}),
-		same([]string{"n6"}, []int{9, 10, 10, 11, 10, 10, 10, 10, 10, 10}),
-		same([]string{"n7"}, fresh)),
-		installed: 0}
-	return m
-}()
-
 // TestTestcasesCSVWithCheckpointing runs the whole supplied file at a period of
-// three. Every set must still produce the documented balances, views and reply
-// counts, except that the in-dark replica of set 4 is restored by a state
-// transfer instead of ending the set untouched.
+// three. In set 4, n6 hears only n2-n5: n1 hides from it and n7 is offline.
+// Four checkpoint messages do not authorize recovery, so its balances remain
+// unchanged. The other sets retain their documented balances and view counts.
 func TestTestcasesCSVWithCheckpointing(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping the full test file in short mode")
 	}
-	runSetsWithPeriod(t, "../../tests/testcases.csv", 3, checkpointedExpected)
+	runSetsWithPeriod(t, "../../tests/testcases.csv", 3, testcasesExpected)
 }
 
-// TestInDarkReplicaCatchesUpWithASmallPeriod is set 4 on its own with a period
-// of two, the case the specification names: with a checkpoint every second
-// request the in-dark n6 crosses the boundary at sequence number 4 and ends the
-// set with exactly the balances the replicas that could see the leader have.
-func TestInDarkReplicaCatchesUpWithASmallPeriod(t *testing.T) {
+// A smaller checkpoint period does not lower the certificate quorum.
+func TestInDarkReplicaWaitsForAFullCheckpointCertificate(t *testing.T) {
 	set := loadSet(t, "../../tests/testcases.csv", 4)
 	cfg := testTune()
 	cfg.CheckpointPeriod = 2
@@ -126,9 +91,8 @@ func TestInDarkReplicaCatchesUpWithASmallPeriod(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := []int{9, 10, 10, 10, 11, 10, 10, 10, 10, 10}
-	if got := res.Balances["n6"]; !equalInts(got, want) {
-		t.Errorf("the in-dark n6 ends with %v, want %v -- the whole point of checkpointing is "+
-			"that it no longer has to stay behind", got, want)
+	if got := res.Balances["n6"]; !equalInts(got, fresh) {
+		t.Errorf("n6 installed state with only four checkpoint senders: got %v, want %v", got, fresh)
 	}
 	for _, id := range []string{"n1", "n2", "n3", "n4", "n5"} {
 		if got := res.Balances[id]; !equalInts(got, want) {

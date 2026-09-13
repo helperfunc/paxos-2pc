@@ -60,7 +60,7 @@ func preparesIn(epoch, view, seq int, digest string, from ...string) []*msg.Prep
 
 func prepareCert(leader string, pp *msg.PrePrepare, from ...string) *msg.PrepareCert {
 	c := &msg.PrepareCert{
-		Epoch: pp.Epoch, View: pp.View, Seq: pp.Seq, Digest: pp.Digest, PrePrep: pp,
+		Epoch: pp.Epoch, View: pp.View, Seq: pp.Seq, Digest: pp.Digest,
 		Prepares: preparesIn(pp.Epoch, pp.View, pp.Seq, pp.Digest, from...), From: leader,
 	}
 	c.Sig = keys.SignAs(leader, c)
@@ -194,11 +194,11 @@ func TestPrepareCertificateValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("certificate carries the pre-prepare for a replica that missed it", func(t *testing.T) {
+	t.Run("certificate cannot supply a missing pre-prepare", func(t *testing.T) {
 		n, _ := newLiveNode(t, "n2")
 		n.Deliver(&msg.Envelope{Kind: msg.KindPrepareCert, PrepareCert: prepareCert("n1", pp, quorumIDs()...)})
-		if statusOf(n, 1) != StatusP {
-			t.Fatalf("status = %s, want P", statusOf(n, 1))
+		if statusOf(n, 1) != StatusNone {
+			t.Fatalf("status = %s, want no log entry", statusOf(n, 1))
 		}
 	})
 }

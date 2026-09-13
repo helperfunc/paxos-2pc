@@ -140,6 +140,7 @@ type TypeStat struct {
 	Succeeded int
 	Failed    int
 	NoReply   int
+	Skipped   int
 	latencies []time.Duration
 	Mean      time.Duration
 	P99       time.Duration
@@ -153,6 +154,7 @@ type Result struct {
 	Succeeded  int
 	Failed     int
 	NoReply    int
+	Skipped    int // planned operations never issued after this client's NoReply
 	Throughput float64
 	Mean       time.Duration
 	Median     time.Duration
@@ -279,7 +281,10 @@ type Submitter interface {
 
 // Run issues cfg.Ops operations through sub and measures what came back. The
 // operations are generated up front, so the generator's determinism is not
-// disturbed by how the workers interleave.
+// disturbed by how the workers interleave. Latency samples come from the
+// client's verified reply quorum; elapsed includes the complete dispatch and
+// outcome-collection interval, including work outside each client's timer.
+// Statistics are aggregated after that interval.
 func Run(cfg Config, sub Submitter) Result {
 	cfg.Normalise()
 	gen := NewGenerator(cfg)
@@ -288,9 +293,8 @@ func Run(cfg Config, sub Submitter) Result {
 		ops[i] = gen.Next()
 	}
 
-	byType := map[string]*TypeStat{}
-	var mu sync.Mutex
-	res := Result{Cfg: cfg, Issued: cfg.Ops}
+	outcomes := make([]client.Outcome, len(ops))
+	res := Result{Cfg: cfg}
 	ids := msg.ClientIDs()[:cfg.Clients]
 
 	start := time.Now()
@@ -299,41 +303,55 @@ func Run(cfg Config, sub Submitter) Result {
 		wg.Add(1)
 		go func(worker int, cl string) {
 			defer wg.Done()
+			halted := false
 			for i := worker; i < len(ops); i += cfg.Clients {
 				op := ops[i]
-				t0 := time.Now()
-				out := sub.Submit(cl, op.Type, op.Sender, op.Receiver, op.Amount)
-				lat := time.Since(t0)
-
-				mu.Lock()
-				st, ok := byType[op.Name]
-				if !ok {
-					st = &TypeStat{Name: op.Name}
-					byType[op.Name] = st
+				out := client.Outcome{Skipped: true}
+				if !halted {
+					out = sub.Submit(cl, op.Type, op.Sender, op.Receiver, op.Amount)
+					halted = !out.OK
 				}
-				st.Issued++
-				if op.Hot {
-					res.HotHits++
-				}
-				switch {
-				case !out.OK:
-					st.NoReply++
-					res.NoReply++
-				case strings.HasPrefix(out.Result, "FAILED"):
-					st.Failed++
-					res.Failed++
-					st.latencies = append(st.latencies, lat)
-				default:
-					st.Succeeded++
-					res.Succeeded++
-					st.latencies = append(st.latencies, lat)
-				}
-				mu.Unlock()
+				// Each worker owns distinct indexes; collection needs no
+				// statistics lock between this reply and its next request.
+				outcomes[i] = out
 			}
 		}(w, id)
 	}
 	wg.Wait()
 	res.Elapsed = time.Since(start)
+
+	byType := map[string]*TypeStat{}
+	for i, op := range ops {
+		out := outcomes[i]
+		st, ok := byType[op.Name]
+		if !ok {
+			st = &TypeStat{Name: op.Name}
+			byType[op.Name] = st
+		}
+		if !out.Skipped {
+			st.Issued++
+			res.Issued++
+			if op.Hot {
+				res.HotHits++
+			}
+		}
+		switch {
+		case out.Skipped:
+			st.Skipped++
+			res.Skipped++
+		case !out.OK:
+			st.NoReply++
+			res.NoReply++
+		case strings.HasPrefix(out.Result, "FAILED"):
+			st.Failed++
+			res.Failed++
+			st.latencies = append(st.latencies, out.Latency)
+		default:
+			st.Succeeded++
+			res.Succeeded++
+			st.latencies = append(st.latencies, out.Latency)
+		}
+	}
 
 	var all []time.Duration
 	names := make([]string, 0, len(byType))

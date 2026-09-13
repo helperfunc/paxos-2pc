@@ -286,13 +286,13 @@ Running set 3 (5 transactions)
 
 === Set 3 ===
 live=[n1 n2 n3 n4 n5 n6] byzantine=[n2] attack=[crash]
-transactions: 5, replied: 5, no reply: 0, elapsed: 78ms
-  (A, B, 1)      A        SUCCESS                      balance(A)=9   view=1 replies=3 attempts=1 consensus (5ms)
-  (C, D, 2)      C        SUCCESS                      balance(C)=8   view=1 replies=3 attempts=1 consensus (4ms)
-  (E, F, 3)      E        SUCCESS                      balance(E)=7   view=1 replies=3 attempts=1 consensus (4ms)
-  (G, H, 4)      G        SUCCESS                      balance(G)=6   view=1 replies=3 attempts=1 consensus (5ms)
-  (H)            H        SUCCESS                      balance(H)=14  view=1 replies=5 attempts=1 read-only (1ms)
-throughput: 64.2 replies/s over 78ms, average latency 4.0 ms
+transactions: 5, replied: 5, no reply: 0, elapsed: 75.5ms
+  (A, B, 1)      A        SUCCESS                      balance(A)=9   view=1 replies=3 attempts=1 consensus (4.2ms)
+  (C, D, 2)      C        SUCCESS                      balance(C)=8   view=1 replies=3 attempts=1 consensus (4.3ms)
+  (E, F, 3)      E        SUCCESS                      balance(E)=7   view=1 replies=3 attempts=1 consensus (3.3ms)
+  (G, H, 4)      G        SUCCESS                      balance(G)=6   view=1 replies=3 attempts=1 consensus (3.7ms)
+  (H)            H        SUCCESS                      balance(H)=14  view=1 replies=5 attempts=1 read-only (1.1ms)
+throughput: 66.2 replies/s over 75.5ms, average latency 3.3 ms
 highest view installed on an honest live replica: 1; view changes completed: 0; view-change rounds started: 0
 money conserved on every live replica: true; honest live replicas agree: true (5 comparable replicas, reference n1)
 
@@ -316,7 +316,7 @@ PrintStatus(4): n1=E  n2=PP n3=E  n4=E  n5=E  n6=E  n7=X
 no NEW-VIEW message was exchanged during this set
 
 -- PrintLog(n1) --
-node=n1 alive=false view=1 leader=n1 byzantine=none
+node=n1 alive=true view=1 leader=n1 byzantine=none
 executed=4 pre-prepares-sent=4 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=1  status=E  digest=ce675856 req=(A, B, 1)      client=A ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
   seq=2   view=1  status=E  digest=5ca0aba8 req=(C, D, 2)      client=C ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
@@ -333,8 +333,8 @@ executed=4 pre-prepares-sent=4 view-changes-sent=0 new-views-sent=0 invalid-sign
     executed seq=4 (G, H, 4) -> SUCCESS balance(G)=6
 
 -- PrintLog(n2) --
-node=n2 alive=false view=1 leader=n1 byzantine=[crash]
-executed=0 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+node=n2 alive=true view=1 leader=n1 byzantine=[crash]
+executed=0 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=4 foreign-epoch-dropped=0
   seq=1   view=1  status=PP digest=ce675856 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   seq=2   view=1  status=PP digest=5ca0aba8 req=(C, D, 2)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   seq=3   view=1  status=PP digest=cfbb3e03 req=(E, F, 3)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
@@ -356,7 +356,7 @@ executed=0 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-sign
     crash attack: suppressed read-only reply to H
 
 -- PrintLog(n3) --
-node=n3 alive=false view=1 leader=n1 byzantine=none
+node=n3 alive=true view=1 leader=n1 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=1  status=E  digest=ce675856 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=1  status=E  digest=5ca0aba8 req=(C, D, 2)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
@@ -373,7 +373,7 @@ executed=4 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-sign
     executed seq=4 (G, H, 4) -> SUCCESS balance(G)=6
 
 -- PrintLog(n4) --
-node=n4 alive=false view=1 leader=n1 byzantine=none
+node=n4 alive=true view=1 leader=n1 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=1  status=E  digest=ce675856 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=1  status=E  digest=5ca0aba8 req=(C, D, 2)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
@@ -390,7 +390,7 @@ executed=4 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-sign
     executed seq=4 (G, H, 4) -> SUCCESS balance(G)=6
 
 -- PrintLog(n5) --
-node=n5 alive=false view=1 leader=n1 byzantine=none
+node=n5 alive=true view=1 leader=n1 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=1  status=E  digest=ce675856 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=1  status=E  digest=5ca0aba8 req=(C, D, 2)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
@@ -407,7 +407,7 @@ executed=4 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-sign
     executed seq=4 (G, H, 4) -> SUCCESS balance(G)=6
 
 -- PrintLog(n6) --
-node=n6 alive=false view=1 leader=n1 byzantine=none
+node=n6 alive=true view=1 leader=n1 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=1  status=E  digest=ce675856 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=1  status=E  digest=5ca0aba8 req=(C, D, 2)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
@@ -562,13 +562,13 @@ Running set 5 (5 transactions)
 
 === Set 5 ===
 live=[n1 n2 n3 n4 n5 n6 n7] byzantine=[n1] attack=[equivocation(n6, n7)]
-transactions: 5, replied: 5, no reply: 0, elapsed: 1.349s
-  (A, J, 1)      A        SUCCESS                      balance(A)=9   view=2 replies=3 attempts=1 consensus (1289ms)
-  (B, I, 1)      B        SUCCESS                      balance(B)=9   view=2 replies=3 attempts=1 consensus (1282ms)
-  (C, H, 1)      C        SUCCESS                      balance(C)=9   view=2 replies=3 attempts=1 consensus (1280ms)
-  (D, G, 1)      D        SUCCESS                      balance(D)=9   view=2 replies=3 attempts=1 consensus (1276ms)
-  (G)            G        SUCCESS                      balance(G)=11  view=2 replies=5 attempts=1 read-only (2ms)
-throughput: 3.7 replies/s over 1.349s, average latency 1025.7 ms
+transactions: 5, replied: 5, no reply: 0, elapsed: 1283.3ms
+  (A, J, 1)      A        SUCCESS                      balance(A)=9   view=2 replies=3 attempts=1 consensus (1237.3ms)
+  (B, I, 1)      B        SUCCESS                      balance(B)=9   view=2 replies=3 attempts=1 consensus (1229.1ms)
+  (C, H, 1)      C        SUCCESS                      balance(C)=9   view=2 replies=3 attempts=1 consensus (1220.8ms)
+  (D, G, 1)      D        SUCCESS                      balance(D)=9   view=2 replies=3 attempts=1 consensus (1211.0ms)
+  (G)            G        SUCCESS                      balance(G)=11  view=2 replies=5 attempts=1 read-only (1.0ms)
+throughput: 3.9 replies/s over 1283.3ms, average latency 979.9 ms
 highest view installed on an honest live replica: 2; view changes completed: 1; view-change rounds started: 1
 money conserved on every live replica: true; honest live replicas agree: true (6 comparable replicas, reference n2)
 
@@ -588,308 +588,252 @@ PrintStatus(2): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E
 PrintStatus(3): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
 PrintStatus(4): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
 PrintStatus(5): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
-PrintStatus(6): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
-PrintStatus(7): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
-PrintStatus(8): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
 
 -- PrintView --
 NEW-VIEW view=2 leader=n2 accepted by [n1, n2, n3, n4, n5, n6, n7]
   V (5 view-change messages):
-    VIEW-CHANGE from=n1 new-view=2 min-s=0 prepared=4
-      prepared seq=2 view=1 digest=fec1ea13 req=(A, J, 1) prepares=5
-      prepared seq=4 view=1 digest=477d44de req=(B, I, 1) prepares=5
-      prepared seq=6 view=1 digest=d496d920 req=(C, H, 1) prepares=5
-      prepared seq=8 view=1 digest=14c667a6 req=(D, G, 1) prepares=5
     VIEW-CHANGE from=n2 new-view=2 min-s=0 prepared=4
       prepared seq=2 view=1 digest=fec1ea13 req=(A, J, 1) prepares=5
-      prepared seq=4 view=1 digest=477d44de req=(B, I, 1) prepares=5
-      prepared seq=6 view=1 digest=d496d920 req=(C, H, 1) prepares=5
-      prepared seq=8 view=1 digest=14c667a6 req=(D, G, 1) prepares=5
+      prepared seq=3 view=1 digest=477d44de req=(B, I, 1) prepares=5
+      prepared seq=4 view=1 digest=d496d920 req=(C, H, 1) prepares=5
+      prepared seq=5 view=1 digest=14c667a6 req=(D, G, 1) prepares=5
     VIEW-CHANGE from=n3 new-view=2 min-s=0 prepared=4
       prepared seq=2 view=1 digest=fec1ea13 req=(A, J, 1) prepares=5
-      prepared seq=4 view=1 digest=477d44de req=(B, I, 1) prepares=5
-      prepared seq=6 view=1 digest=d496d920 req=(C, H, 1) prepares=5
-      prepared seq=8 view=1 digest=14c667a6 req=(D, G, 1) prepares=5
+      prepared seq=3 view=1 digest=477d44de req=(B, I, 1) prepares=5
+      prepared seq=4 view=1 digest=d496d920 req=(C, H, 1) prepares=5
+      prepared seq=5 view=1 digest=14c667a6 req=(D, G, 1) prepares=5
     VIEW-CHANGE from=n4 new-view=2 min-s=0 prepared=4
       prepared seq=2 view=1 digest=fec1ea13 req=(A, J, 1) prepares=5
-      prepared seq=4 view=1 digest=477d44de req=(B, I, 1) prepares=5
-      prepared seq=6 view=1 digest=d496d920 req=(C, H, 1) prepares=5
-      prepared seq=8 view=1 digest=14c667a6 req=(D, G, 1) prepares=5
-    VIEW-CHANGE from=n5 new-view=2 min-s=0 prepared=4
-      prepared seq=2 view=1 digest=fec1ea13 req=(A, J, 1) prepares=5
-      prepared seq=4 view=1 digest=477d44de req=(B, I, 1) prepares=5
-      prepared seq=6 view=1 digest=d496d920 req=(C, H, 1) prepares=5
-      prepared seq=8 view=1 digest=14c667a6 req=(D, G, 1) prepares=5
-  O (8 pre-prepares for the new view):
+      prepared seq=3 view=1 digest=477d44de req=(B, I, 1) prepares=5
+      prepared seq=4 view=1 digest=d496d920 req=(C, H, 1) prepares=5
+      prepared seq=5 view=1 digest=14c667a6 req=(D, G, 1) prepares=5
+    VIEW-CHANGE from=n6 new-view=2 min-s=0 prepared=0
+    VIEW-CHANGE from=n7 new-view=2 min-s=0 prepared=0
+  O (5 pre-prepares for the new view):
       PRE-PREPARE seq=1 digest=773a757d req=<no-op>
       PRE-PREPARE seq=2 digest=fec1ea13 req=(A, J, 1)
-      PRE-PREPARE seq=3 digest=773a757d req=<no-op>
-      PRE-PREPARE seq=4 digest=477d44de req=(B, I, 1)
-      PRE-PREPARE seq=5 digest=773a757d req=<no-op>
-      PRE-PREPARE seq=6 digest=d496d920 req=(C, H, 1)
-      PRE-PREPARE seq=7 digest=773a757d req=<no-op>
-      PRE-PREPARE seq=8 digest=14c667a6 req=(D, G, 1)
+      PRE-PREPARE seq=3 digest=477d44de req=(B, I, 1)
+      PRE-PREPARE seq=4 digest=d496d920 req=(C, H, 1)
+      PRE-PREPARE seq=5 digest=14c667a6 req=(D, G, 1)
 view-change rounds observed:
   n1: view-change round for view 2: leader=n2 view-change messages from [n1, n2, n3, n4, n5, n6, n7] new-view installed=true
-  n2: view-change round for view 2: leader=n2 view-change messages from [n1, n2, n3, n4, n5] new-view installed=true
+  n2: view-change round for view 2: leader=n2 view-change messages from [n2, n3, n4, n6, n7] new-view installed=true
+  n3: view-change round for view 2: leader=n2 view-change messages from [n2, n3, n4, n5, n6, n7] new-view installed=true
 
 -- PrintLog(n1) --
-node=n1 alive=false view=2 leader=n2 byzantine=[equivocation(n6, n7)]
-executed=4 pre-prepares-sent=8 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+node=n1 alive=true view=2 leader=n2 byzantine=[equivocation(n6, n7)]
+executed=4 pre-prepares-sent=8 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=8 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=fec1ea13 req=(A, J, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=3   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=4   view=2  status=E  digest=477d44de req=(B, I, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=5   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=6   view=2  status=E  digest=d496d920 req=(C, H, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=7   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=8   view=2  status=E  digest=14c667a6 req=(D, G, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=477d44de req=(B, I, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=d496d920 req=(C, H, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=14c667a6 req=(D, G, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   events:
     equivocation attack: (A, J, 1) assigned seq 1 to [n6 n7] and seq 2 to everyone else
-    equivocation attack: (B, I, 1) assigned seq 3 to [n6 n7] and seq 4 to everyone else
-    equivocation attack: (C, H, 1) assigned seq 5 to [n6 n7] and seq 6 to everyone else
-    equivocation attack: (D, G, 1) assigned seq 7 to [n6 n7] and seq 8 to everyone else
-    timer expired with 4 pending request(s); moving towards view 2
-    VIEW-CHANGE to view 2 with 4 prepared certificate(s)
+    equivocation attack: (B, I, 1) assigned seq 2 to [n6 n7] and seq 3 to everyone else
+    equivocation attack: (C, H, 1) assigned seq 3 to [n6 n7] and seq 4 to everyone else
+    equivocation attack: (D, G, 1) assigned seq 4 to [n6 n7] and seq 5 to everyone else
     received VIEW-CHANGE for view 2 from n2
     received VIEW-CHANGE for view 2 from n5
     received VIEW-CHANGE for view 2 from n3
-    received VIEW-CHANGE for view 2 from n4
+    f+1 view-change messages seen for view 2; joining
+    VIEW-CHANGE to view 2 with 4 prepared certificate(s)
     received VIEW-CHANGE for view 2 from n7
+    received VIEW-CHANGE for view 2 from n4
     received VIEW-CHANGE for view 2 from n6
-    entered view 2 (leader n2), replaying 8 pre-prepare(s)
+    entered view 2 (leader n2), replaying 5 pre-prepare(s)
     executed seq=1 no-op
     executed seq=2 (A, J, 1) -> SUCCESS balance(A)=9
-    executed seq=3 no-op
-    executed seq=4 (B, I, 1) -> SUCCESS balance(B)=9
-    executed seq=5 no-op
-    executed seq=6 (C, H, 1) -> SUCCESS balance(C)=9
-    executed seq=7 no-op
-    executed seq=8 (D, G, 1) -> SUCCESS balance(D)=9
+    executed seq=3 (B, I, 1) -> SUCCESS balance(B)=9
+    executed seq=4 (C, H, 1) -> SUCCESS balance(C)=9
+    executed seq=5 (D, G, 1) -> SUCCESS balance(D)=9
 
 -- PrintLog(n2) --
-node=n2 alive=false view=2 leader=n2 byzantine=none
+node=n2 alive=true view=2 leader=n2 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=1 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=7 commits-collected=7 prepare-certificate=5
   seq=2   view=2  status=E  digest=fec1ea13 req=(A, J, 1)      client=A ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
-  seq=3   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=7 commits-collected=7 prepare-certificate=5
-  seq=4   view=2  status=E  digest=477d44de req=(B, I, 1)      client=B ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
-  seq=5   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=7 commits-collected=7 prepare-certificate=5
-  seq=6   view=2  status=E  digest=d496d920 req=(C, H, 1)      client=C ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
-  seq=7   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=7 commits-collected=7 prepare-certificate=5
-  seq=8   view=2  status=E  digest=14c667a6 req=(D, G, 1)      client=D ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
+  seq=3   view=2  status=E  digest=477d44de req=(B, I, 1)      client=B ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
+  seq=4   view=2  status=E  digest=d496d920 req=(C, H, 1)      client=C ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
+  seq=5   view=2  status=E  digest=14c667a6 req=(D, G, 1)      client=D ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
   events:
     PP seq=2 digest=fec1ea13 req=(A, J, 1)
-    PP seq=4 digest=477d44de req=(B, I, 1)
-    PP seq=6 digest=d496d920 req=(C, H, 1)
-    PP seq=8 digest=14c667a6 req=(D, G, 1)
+    PP seq=3 digest=477d44de req=(B, I, 1)
+    PP seq=4 digest=d496d920 req=(C, H, 1)
+    PP seq=5 digest=14c667a6 req=(D, G, 1)
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 4 prepared certificate(s)
-    received VIEW-CHANGE for view 2 from n1
-    received VIEW-CHANGE for view 2 from n3
+    received VIEW-CHANGE for view 2 from n6
     received VIEW-CHANGE for view 2 from n4
-    received VIEW-CHANGE for view 2 from n5
-    NEW-VIEW 2 with 5 view-change message(s) and 8 pre-prepare(s)
-    entered view 2 (leader n2), replaying 8 pre-prepare(s)
+    received VIEW-CHANGE for view 2 from n7
+    received VIEW-CHANGE for view 2 from n3
+    NEW-VIEW 2 with 5 view-change message(s) and 5 pre-prepare(s)
+    entered view 2 (leader n2), replaying 5 pre-prepare(s)
     executed seq=1 no-op
     executed seq=2 (A, J, 1) -> SUCCESS balance(A)=9
-    executed seq=3 no-op
-    executed seq=4 (B, I, 1) -> SUCCESS balance(B)=9
-    executed seq=5 no-op
-    executed seq=6 (C, H, 1) -> SUCCESS balance(C)=9
-    executed seq=7 no-op
-    executed seq=8 (D, G, 1) -> SUCCESS balance(D)=9
+    executed seq=3 (B, I, 1) -> SUCCESS balance(B)=9
+    executed seq=4 (C, H, 1) -> SUCCESS balance(C)=9
+    executed seq=5 (D, G, 1) -> SUCCESS balance(D)=9
 
 -- PrintLog(n3) --
-node=n3 alive=false view=2 leader=n2 byzantine=none
+node=n3 alive=true view=2 leader=n2 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=fec1ea13 req=(A, J, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=3   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=4   view=2  status=E  digest=477d44de req=(B, I, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=5   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=6   view=2  status=E  digest=d496d920 req=(C, H, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=7   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=8   view=2  status=E  digest=14c667a6 req=(D, G, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=477d44de req=(B, I, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=d496d920 req=(C, H, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=14c667a6 req=(D, G, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   events:
     PP seq=2 digest=fec1ea13 req=(A, J, 1)
-    PP seq=4 digest=477d44de req=(B, I, 1)
-    PP seq=6 digest=d496d920 req=(C, H, 1)
-    PP seq=8 digest=14c667a6 req=(D, G, 1)
+    PP seq=3 digest=477d44de req=(B, I, 1)
+    PP seq=4 digest=d496d920 req=(C, H, 1)
+    PP seq=5 digest=14c667a6 req=(D, G, 1)
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 4 prepared certificate(s)
-    received VIEW-CHANGE for view 2 from n1
-    received VIEW-CHANGE for view 2 from n4
-    received VIEW-CHANGE for view 2 from n5
     received VIEW-CHANGE for view 2 from n2
     received VIEW-CHANGE for view 2 from n6
     received VIEW-CHANGE for view 2 from n7
-    entered view 2 (leader n2), replaying 8 pre-prepare(s)
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n5
+    entered view 2 (leader n2), replaying 5 pre-prepare(s)
     executed seq=1 no-op
     executed seq=2 (A, J, 1) -> SUCCESS balance(A)=9
-    executed seq=3 no-op
-    executed seq=4 (B, I, 1) -> SUCCESS balance(B)=9
-    executed seq=5 no-op
-    executed seq=6 (C, H, 1) -> SUCCESS balance(C)=9
-    executed seq=7 no-op
-    executed seq=8 (D, G, 1) -> SUCCESS balance(D)=9
+    executed seq=3 (B, I, 1) -> SUCCESS balance(B)=9
+    executed seq=4 (C, H, 1) -> SUCCESS balance(C)=9
+    executed seq=5 (D, G, 1) -> SUCCESS balance(D)=9
 
 -- PrintLog(n4) --
-node=n4 alive=false view=2 leader=n2 byzantine=none
+node=n4 alive=true view=2 leader=n2 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=fec1ea13 req=(A, J, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=3   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=4   view=2  status=E  digest=477d44de req=(B, I, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=5   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=6   view=2  status=E  digest=d496d920 req=(C, H, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=7   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=8   view=2  status=E  digest=14c667a6 req=(D, G, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=477d44de req=(B, I, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=d496d920 req=(C, H, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=14c667a6 req=(D, G, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   events:
     PP seq=2 digest=fec1ea13 req=(A, J, 1)
-    PP seq=4 digest=477d44de req=(B, I, 1)
-    PP seq=6 digest=d496d920 req=(C, H, 1)
-    PP seq=8 digest=14c667a6 req=(D, G, 1)
+    PP seq=3 digest=477d44de req=(B, I, 1)
+    PP seq=4 digest=d496d920 req=(C, H, 1)
+    PP seq=5 digest=14c667a6 req=(D, G, 1)
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 4 prepared certificate(s)
-    received VIEW-CHANGE for view 2 from n1
     received VIEW-CHANGE for view 2 from n2
-    received VIEW-CHANGE for view 2 from n5
-    received VIEW-CHANGE for view 2 from n3
     received VIEW-CHANGE for view 2 from n6
+    received VIEW-CHANGE for view 2 from n3
     received VIEW-CHANGE for view 2 from n7
-    entered view 2 (leader n2), replaying 8 pre-prepare(s)
+    received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n1
+    entered view 2 (leader n2), replaying 5 pre-prepare(s)
     executed seq=1 no-op
     executed seq=2 (A, J, 1) -> SUCCESS balance(A)=9
-    executed seq=3 no-op
-    executed seq=4 (B, I, 1) -> SUCCESS balance(B)=9
-    executed seq=5 no-op
-    executed seq=6 (C, H, 1) -> SUCCESS balance(C)=9
-    executed seq=7 no-op
-    executed seq=8 (D, G, 1) -> SUCCESS balance(D)=9
+    executed seq=3 (B, I, 1) -> SUCCESS balance(B)=9
+    executed seq=4 (C, H, 1) -> SUCCESS balance(C)=9
+    executed seq=5 (D, G, 1) -> SUCCESS balance(D)=9
 
 -- PrintLog(n5) --
-node=n5 alive=false view=2 leader=n2 byzantine=none
+node=n5 alive=true view=2 leader=n2 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=fec1ea13 req=(A, J, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=3   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=4   view=2  status=E  digest=477d44de req=(B, I, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=5   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=6   view=2  status=E  digest=d496d920 req=(C, H, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=7   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=8   view=2  status=E  digest=14c667a6 req=(D, G, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=477d44de req=(B, I, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=d496d920 req=(C, H, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=14c667a6 req=(D, G, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   events:
     PP seq=2 digest=fec1ea13 req=(A, J, 1)
-    PP seq=4 digest=477d44de req=(B, I, 1)
-    PP seq=6 digest=d496d920 req=(C, H, 1)
-    PP seq=8 digest=14c667a6 req=(D, G, 1)
+    PP seq=3 digest=477d44de req=(B, I, 1)
+    PP seq=4 digest=d496d920 req=(C, H, 1)
+    PP seq=5 digest=14c667a6 req=(D, G, 1)
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 4 prepared certificate(s)
-    received VIEW-CHANGE for view 2 from n1
     received VIEW-CHANGE for view 2 from n2
     received VIEW-CHANGE for view 2 from n4
-    received VIEW-CHANGE for view 2 from n3
-    received VIEW-CHANGE for view 2 from n7
     received VIEW-CHANGE for view 2 from n6
-    entered view 2 (leader n2), replaying 8 pre-prepare(s)
+    received VIEW-CHANGE for view 2 from n7
+    received VIEW-CHANGE for view 2 from n3
+    received VIEW-CHANGE for view 2 from n1
+    entered view 2 (leader n2), replaying 5 pre-prepare(s)
     executed seq=1 no-op
     executed seq=2 (A, J, 1) -> SUCCESS balance(A)=9
-    executed seq=3 no-op
-    executed seq=4 (B, I, 1) -> SUCCESS balance(B)=9
-    executed seq=5 no-op
-    executed seq=6 (C, H, 1) -> SUCCESS balance(C)=9
-    executed seq=7 no-op
-    executed seq=8 (D, G, 1) -> SUCCESS balance(D)=9
+    executed seq=3 (B, I, 1) -> SUCCESS balance(B)=9
+    executed seq=4 (C, H, 1) -> SUCCESS balance(C)=9
+    executed seq=5 (D, G, 1) -> SUCCESS balance(D)=9
 
 -- PrintLog(n6) --
-node=n6 alive=false view=2 leader=n2 byzantine=none
-executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+node=n6 alive=true view=2 leader=n2 byzantine=none
+executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=8 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=fec1ea13 req=(A, J, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=3   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=4   view=2  status=E  digest=477d44de req=(B, I, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=5   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=6   view=2  status=E  digest=d496d920 req=(C, H, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=7   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=8   view=2  status=E  digest=14c667a6 req=(D, G, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=477d44de req=(B, I, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=d496d920 req=(C, H, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=14c667a6 req=(D, G, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   events:
     PP seq=1 digest=fec1ea13 req=(A, J, 1)
-    adopted PRE-PREPARE seq=2 from certificate
-    PP seq=3 digest=477d44de req=(B, I, 1)
-    adopted PRE-PREPARE seq=4 from certificate
-    PP seq=5 digest=d496d920 req=(C, H, 1)
-    adopted PRE-PREPARE seq=6 from certificate
-    PP seq=7 digest=14c667a6 req=(D, G, 1)
-    adopted PRE-PREPARE seq=8 from certificate
+    rejected PREPARE-CERT seq=2: no matching local PRE-PREPARE
+    PP seq=2 digest=477d44de req=(B, I, 1)
+    rejected PREPARE-CERT seq=3: no matching local PRE-PREPARE
+    PP seq=3 digest=d496d920 req=(C, H, 1)
+    rejected PREPARE-CERT seq=4: no matching local PRE-PREPARE
+    PP seq=4 digest=14c667a6 req=(D, G, 1)
+    rejected PREPARE-CERT seq=5: no matching local PRE-PREPARE
     timer expired with 4 pending request(s); moving towards view 2
-    VIEW-CHANGE to view 2 with 4 prepared certificate(s)
+    VIEW-CHANGE to view 2 with 0 prepared certificate(s)
     received VIEW-CHANGE for view 2 from n2
-    received VIEW-CHANGE for view 2 from n1
     received VIEW-CHANGE for view 2 from n4
     received VIEW-CHANGE for view 2 from n5
     received VIEW-CHANGE for view 2 from n3
     received VIEW-CHANGE for view 2 from n7
-    entered view 2 (leader n2), replaying 8 pre-prepare(s)
+    received VIEW-CHANGE for view 2 from n1
+    entered view 2 (leader n2), replaying 5 pre-prepare(s)
     executed seq=1 no-op
     executed seq=2 (A, J, 1) -> SUCCESS balance(A)=9
-    executed seq=3 no-op
-    executed seq=4 (B, I, 1) -> SUCCESS balance(B)=9
-    executed seq=5 no-op
-    executed seq=6 (C, H, 1) -> SUCCESS balance(C)=9
-    executed seq=7 no-op
-    executed seq=8 (D, G, 1) -> SUCCESS balance(D)=9
+    executed seq=3 (B, I, 1) -> SUCCESS balance(B)=9
+    executed seq=4 (C, H, 1) -> SUCCESS balance(C)=9
+    executed seq=5 (D, G, 1) -> SUCCESS balance(D)=9
 
 -- PrintLog(n7) --
-node=n7 alive=false view=2 leader=n2 byzantine=none
-executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+node=n7 alive=true view=2 leader=n2 byzantine=none
+executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=8 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=fec1ea13 req=(A, J, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=3   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=4   view=2  status=E  digest=477d44de req=(B, I, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=5   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=6   view=2  status=E  digest=d496d920 req=(C, H, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=7   view=2  status=E  digest=773a757d req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=8   view=2  status=E  digest=14c667a6 req=(D, G, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=477d44de req=(B, I, 1)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=d496d920 req=(C, H, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=14c667a6 req=(D, G, 1)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   events:
     PP seq=1 digest=fec1ea13 req=(A, J, 1)
-    adopted PRE-PREPARE seq=2 from certificate
-    PP seq=3 digest=477d44de req=(B, I, 1)
-    adopted PRE-PREPARE seq=4 from certificate
-    PP seq=5 digest=d496d920 req=(C, H, 1)
-    adopted PRE-PREPARE seq=6 from certificate
-    PP seq=7 digest=14c667a6 req=(D, G, 1)
-    adopted PRE-PREPARE seq=8 from certificate
-    received VIEW-CHANGE for view 2 from n1
+    rejected PREPARE-CERT seq=2: no matching local PRE-PREPARE
+    PP seq=2 digest=477d44de req=(B, I, 1)
+    rejected PREPARE-CERT seq=3: no matching local PRE-PREPARE
+    PP seq=3 digest=d496d920 req=(C, H, 1)
+    rejected PREPARE-CERT seq=4: no matching local PRE-PREPARE
+    PP seq=4 digest=14c667a6 req=(D, G, 1)
+    rejected PREPARE-CERT seq=5: no matching local PRE-PREPARE
     timer expired with 4 pending request(s); moving towards view 2
-    VIEW-CHANGE to view 2 with 4 prepared certificate(s)
+    VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n6
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n3
     received VIEW-CHANGE for view 2 from n2
     received VIEW-CHANGE for view 2 from n5
-    received VIEW-CHANGE for view 2 from n4
-    received VIEW-CHANGE for view 2 from n6
-    received VIEW-CHANGE for view 2 from n3
-    entered view 2 (leader n2), replaying 8 pre-prepare(s)
+    received VIEW-CHANGE for view 2 from n1
+    entered view 2 (leader n2), replaying 5 pre-prepare(s)
     executed seq=1 no-op
     executed seq=2 (A, J, 1) -> SUCCESS balance(A)=9
-    executed seq=3 no-op
-    executed seq=4 (B, I, 1) -> SUCCESS balance(B)=9
-    executed seq=5 no-op
-    executed seq=6 (C, H, 1) -> SUCCESS balance(C)=9
-    executed seq=7 no-op
-    executed seq=8 (D, G, 1) -> SUCCESS balance(D)=9
+    executed seq=3 (B, I, 1) -> SUCCESS balance(B)=9
+    executed seq=4 (C, H, 1) -> SUCCESS balance(C)=9
+    executed seq=5 (D, G, 1) -> SUCCESS balance(D)=9
 
 #############################################################
 Running set 6 (5 transactions)
 
 === Set 6 ===
 live=[n1 n2 n3 n4 n5 n6 n7] byzantine=[n1] attack=[time; dark(n6); equivocation(n7)]
-transactions: 5, replied: 5, no reply: 0, elapsed: 1.477s
-  (A, B, 1)      A        SUCCESS                      balance(A)=9   view=2 replies=3 attempts=1 consensus (1428ms)
-  (B, C, 2)      B        SUCCESS                      balance(B)=9   view=2 replies=3 attempts=1 consensus (1420ms)
-  (C, D, 3)      C        SUCCESS                      balance(C)=9   view=2 replies=3 attempts=1 consensus (1413ms)
-  (D, E, 4)      D        SUCCESS                      balance(D)=9   view=2 replies=3 attempts=1 consensus (1405ms)
-  (E)            E        SUCCESS                      balance(E)=14  view=2 replies=5 attempts=1 read-only (1ms)
-throughput: 3.4 replies/s over 1.477s, average latency 1133.5 ms
+transactions: 5, replied: 5, no reply: 0, elapsed: 1437.7ms
+  (A, B, 1)      A        SUCCESS                      balance(A)=9   view=2 replies=3 attempts=1 consensus (1391.7ms)
+  (B, C, 2)      B        SUCCESS                      balance(B)=9   view=2 replies=3 attempts=1 consensus (1382.8ms)
+  (C, D, 3)      C        SUCCESS                      balance(C)=9   view=2 replies=3 attempts=1 consensus (1374.2ms)
+  (D, E, 4)      D        SUCCESS                      balance(D)=9   view=2 replies=3 attempts=1 consensus (1365.1ms)
+  (E)            E        SUCCESS                      balance(E)=14  view=2 replies=5 attempts=1 read-only (1.5ms)
+throughput: 3.5 replies/s over 1437.7ms, average latency 1103.1 ms
 highest view installed on an honest live replica: 2; view changes completed: 1; view-change rounds started: 1
 money conserved on every live replica: true; honest live replicas agree: true (5 comparable replicas, reference n2)
 
@@ -909,307 +853,251 @@ PrintStatus(2): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E
 PrintStatus(3): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
 PrintStatus(4): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
 PrintStatus(5): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
-PrintStatus(6): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
-PrintStatus(7): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
-PrintStatus(8): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=E 
 
 -- PrintView --
 NEW-VIEW view=2 leader=n2 accepted by [n1, n2, n3, n4, n5, n6, n7]
   V (5 view-change messages):
-    VIEW-CHANGE from=n1 new-view=2 min-s=0 prepared=4
-      prepared seq=2 view=1 digest=7afe0977 req=(A, B, 1) prepares=5
-      prepared seq=4 view=1 digest=06808cdf req=(B, C, 2) prepares=5
-      prepared seq=6 view=1 digest=04baa903 req=(C, D, 3) prepares=5
-      prepared seq=8 view=1 digest=8b8e5c63 req=(D, E, 4) prepares=5
     VIEW-CHANGE from=n2 new-view=2 min-s=0 prepared=4
       prepared seq=2 view=1 digest=7afe0977 req=(A, B, 1) prepares=5
-      prepared seq=4 view=1 digest=06808cdf req=(B, C, 2) prepares=5
-      prepared seq=6 view=1 digest=04baa903 req=(C, D, 3) prepares=5
-      prepared seq=8 view=1 digest=8b8e5c63 req=(D, E, 4) prepares=5
+      prepared seq=3 view=1 digest=06808cdf req=(B, C, 2) prepares=5
+      prepared seq=4 view=1 digest=04baa903 req=(C, D, 3) prepares=5
+      prepared seq=5 view=1 digest=8b8e5c63 req=(D, E, 4) prepares=5
     VIEW-CHANGE from=n3 new-view=2 min-s=0 prepared=4
       prepared seq=2 view=1 digest=7afe0977 req=(A, B, 1) prepares=5
-      prepared seq=4 view=1 digest=06808cdf req=(B, C, 2) prepares=5
-      prepared seq=6 view=1 digest=04baa903 req=(C, D, 3) prepares=5
-      prepared seq=8 view=1 digest=8b8e5c63 req=(D, E, 4) prepares=5
+      prepared seq=3 view=1 digest=06808cdf req=(B, C, 2) prepares=5
+      prepared seq=4 view=1 digest=04baa903 req=(C, D, 3) prepares=5
+      prepared seq=5 view=1 digest=8b8e5c63 req=(D, E, 4) prepares=5
     VIEW-CHANGE from=n4 new-view=2 min-s=0 prepared=4
       prepared seq=2 view=1 digest=7afe0977 req=(A, B, 1) prepares=5
-      prepared seq=4 view=1 digest=06808cdf req=(B, C, 2) prepares=5
-      prepared seq=6 view=1 digest=04baa903 req=(C, D, 3) prepares=5
-      prepared seq=8 view=1 digest=8b8e5c63 req=(D, E, 4) prepares=5
-    VIEW-CHANGE from=n7 new-view=2 min-s=0 prepared=4
+      prepared seq=3 view=1 digest=06808cdf req=(B, C, 2) prepares=5
+      prepared seq=4 view=1 digest=04baa903 req=(C, D, 3) prepares=5
+      prepared seq=5 view=1 digest=8b8e5c63 req=(D, E, 4) prepares=5
+    VIEW-CHANGE from=n5 new-view=2 min-s=0 prepared=4
       prepared seq=2 view=1 digest=7afe0977 req=(A, B, 1) prepares=5
-      prepared seq=4 view=1 digest=06808cdf req=(B, C, 2) prepares=5
-      prepared seq=6 view=1 digest=04baa903 req=(C, D, 3) prepares=5
-      prepared seq=8 view=1 digest=8b8e5c63 req=(D, E, 4) prepares=5
-  O (8 pre-prepares for the new view):
+      prepared seq=3 view=1 digest=06808cdf req=(B, C, 2) prepares=5
+      prepared seq=4 view=1 digest=04baa903 req=(C, D, 3) prepares=5
+      prepared seq=5 view=1 digest=8b8e5c63 req=(D, E, 4) prepares=5
+    VIEW-CHANGE from=n7 new-view=2 min-s=0 prepared=0
+  O (5 pre-prepares for the new view):
       PRE-PREPARE seq=1 digest=033b5321 req=<no-op>
       PRE-PREPARE seq=2 digest=7afe0977 req=(A, B, 1)
-      PRE-PREPARE seq=3 digest=033b5321 req=<no-op>
-      PRE-PREPARE seq=4 digest=06808cdf req=(B, C, 2)
-      PRE-PREPARE seq=5 digest=033b5321 req=<no-op>
-      PRE-PREPARE seq=6 digest=04baa903 req=(C, D, 3)
-      PRE-PREPARE seq=7 digest=033b5321 req=<no-op>
-      PRE-PREPARE seq=8 digest=8b8e5c63 req=(D, E, 4)
+      PRE-PREPARE seq=3 digest=06808cdf req=(B, C, 2)
+      PRE-PREPARE seq=4 digest=04baa903 req=(C, D, 3)
+      PRE-PREPARE seq=5 digest=8b8e5c63 req=(D, E, 4)
 view-change rounds observed:
   n1: view-change round for view 2: leader=n2 view-change messages from [n1, n2, n3, n4, n5, n6, n7] new-view installed=true
-  n2: view-change round for view 2: leader=n2 view-change messages from [n1, n2, n3, n4, n7] new-view installed=true
-  n6: view-change round for view 2: leader=n2 view-change messages from [n2, n3, n4, n5, n6, n7] new-view installed=true
+  n2: view-change round for view 2: leader=n2 view-change messages from [n2, n3, n4, n5, n7] new-view installed=true
+  n3: view-change round for view 2: leader=n2 view-change messages from [n2, n3, n4, n5, n6, n7] new-view installed=true
 
 -- PrintLog(n1) --
-node=n1 alive=false view=2 leader=n2 byzantine=[time, dark(n6), equivocation(n7)]
-executed=4 pre-prepares-sent=8 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=13 other-rejects=0 foreign-epoch-dropped=0
+node=n1 alive=true view=2 leader=n2 byzantine=[time, dark(n6), equivocation(n7)]
+executed=4 pre-prepares-sent=8 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=13 other-rejects=4 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=7afe0977 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=3   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=4   view=2  status=E  digest=06808cdf req=(B, C, 2)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=5   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=6   view=2  status=E  digest=04baa903 req=(C, D, 3)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=7   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=8   view=2  status=E  digest=8b8e5c63 req=(D, E, 4)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=06808cdf req=(B, C, 2)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=04baa903 req=(C, D, 3)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=8b8e5c63 req=(D, E, 4)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   events:
     equivocation attack: (A, B, 1) assigned seq 1 to [n7] and seq 2 to everyone else
-    equivocation attack: (B, C, 2) assigned seq 3 to [n7] and seq 4 to everyone else
-    equivocation attack: (C, D, 3) assigned seq 5 to [n7] and seq 6 to everyone else
-    equivocation attack: (D, E, 4) assigned seq 7 to [n7] and seq 8 to everyone else
-    timer expired with 4 pending request(s); moving towards view 2
-    VIEW-CHANGE to view 2 with 4 prepared certificate(s)
-    received VIEW-CHANGE for view 2 from n3
-    received VIEW-CHANGE for view 2 from n7
-    received VIEW-CHANGE for view 2 from n4
+    equivocation attack: (B, C, 2) assigned seq 2 to [n7] and seq 3 to everyone else
+    equivocation attack: (C, D, 3) assigned seq 3 to [n7] and seq 4 to everyone else
+    equivocation attack: (D, E, 4) assigned seq 4 to [n7] and seq 5 to everyone else
     received VIEW-CHANGE for view 2 from n2
     received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n4
+    f+1 view-change messages seen for view 2; joining
+    VIEW-CHANGE to view 2 with 4 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n7
+    received VIEW-CHANGE for view 2 from n3
     received VIEW-CHANGE for view 2 from n6
-    entered view 2 (leader n2), replaying 8 pre-prepare(s)
+    entered view 2 (leader n2), replaying 5 pre-prepare(s)
     executed seq=1 no-op
     executed seq=2 (A, B, 1) -> SUCCESS balance(A)=9
-    executed seq=3 no-op
-    executed seq=4 (B, C, 2) -> SUCCESS balance(B)=9
-    executed seq=5 no-op
-    executed seq=6 (C, D, 3) -> SUCCESS balance(C)=9
-    executed seq=7 no-op
-    executed seq=8 (D, E, 4) -> SUCCESS balance(D)=9
+    executed seq=3 (B, C, 2) -> SUCCESS balance(B)=9
+    executed seq=4 (C, D, 3) -> SUCCESS balance(C)=9
+    executed seq=5 (D, E, 4) -> SUCCESS balance(D)=9
 
 -- PrintLog(n2) --
-node=n2 alive=false view=2 leader=n2 byzantine=none
+node=n2 alive=true view=2 leader=n2 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=1 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=7 commits-collected=7 prepare-certificate=5
   seq=2   view=2  status=E  digest=7afe0977 req=(A, B, 1)      client=A ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
-  seq=3   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=7 commits-collected=7 prepare-certificate=5
-  seq=4   view=2  status=E  digest=06808cdf req=(B, C, 2)      client=B ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
-  seq=5   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=7 commits-collected=7 prepare-certificate=5
-  seq=6   view=2  status=E  digest=04baa903 req=(C, D, 3)      client=C ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
-  seq=7   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=7 commits-collected=7 prepare-certificate=5
-  seq=8   view=2  status=E  digest=8b8e5c63 req=(D, E, 4)      client=D ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
+  seq=3   view=2  status=E  digest=06808cdf req=(B, C, 2)      client=B ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
+  seq=4   view=2  status=E  digest=04baa903 req=(C, D, 3)      client=C ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
+  seq=5   view=2  status=E  digest=8b8e5c63 req=(D, E, 4)      client=D ts=1 prepares-collected=7 commits-collected=7 prepare-certificate=5
   events:
     PP seq=2 digest=7afe0977 req=(A, B, 1)
-    PP seq=4 digest=06808cdf req=(B, C, 2)
-    PP seq=6 digest=04baa903 req=(C, D, 3)
-    PP seq=8 digest=8b8e5c63 req=(D, E, 4)
-    received VIEW-CHANGE for view 2 from n1
+    PP seq=3 digest=06808cdf req=(B, C, 2)
+    PP seq=4 digest=04baa903 req=(C, D, 3)
+    PP seq=5 digest=8b8e5c63 req=(D, E, 4)
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 4 prepared certificate(s)
     received VIEW-CHANGE for view 2 from n3
+    received VIEW-CHANGE for view 2 from n5
     received VIEW-CHANGE for view 2 from n7
     received VIEW-CHANGE for view 2 from n4
-    NEW-VIEW 2 with 5 view-change message(s) and 8 pre-prepare(s)
-    entered view 2 (leader n2), replaying 8 pre-prepare(s)
+    NEW-VIEW 2 with 5 view-change message(s) and 5 pre-prepare(s)
+    entered view 2 (leader n2), replaying 5 pre-prepare(s)
     executed seq=1 no-op
     executed seq=2 (A, B, 1) -> SUCCESS balance(A)=9
-    executed seq=3 no-op
-    executed seq=4 (B, C, 2) -> SUCCESS balance(B)=9
-    executed seq=5 no-op
-    executed seq=6 (C, D, 3) -> SUCCESS balance(C)=9
-    executed seq=7 no-op
-    executed seq=8 (D, E, 4) -> SUCCESS balance(D)=9
+    executed seq=3 (B, C, 2) -> SUCCESS balance(B)=9
+    executed seq=4 (C, D, 3) -> SUCCESS balance(C)=9
+    executed seq=5 (D, E, 4) -> SUCCESS balance(D)=9
 
 -- PrintLog(n3) --
-node=n3 alive=false view=2 leader=n2 byzantine=none
+node=n3 alive=true view=2 leader=n2 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=7afe0977 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=3   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=4   view=2  status=E  digest=06808cdf req=(B, C, 2)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=5   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=6   view=2  status=E  digest=04baa903 req=(C, D, 3)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=7   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=8   view=2  status=E  digest=8b8e5c63 req=(D, E, 4)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=06808cdf req=(B, C, 2)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=04baa903 req=(C, D, 3)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=8b8e5c63 req=(D, E, 4)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   events:
     PP seq=2 digest=7afe0977 req=(A, B, 1)
-    PP seq=4 digest=06808cdf req=(B, C, 2)
-    PP seq=6 digest=04baa903 req=(C, D, 3)
-    PP seq=8 digest=8b8e5c63 req=(D, E, 4)
-    received VIEW-CHANGE for view 2 from n1
+    PP seq=3 digest=06808cdf req=(B, C, 2)
+    PP seq=4 digest=04baa903 req=(C, D, 3)
+    PP seq=5 digest=8b8e5c63 req=(D, E, 4)
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 4 prepared certificate(s)
-    received VIEW-CHANGE for view 2 from n7
     received VIEW-CHANGE for view 2 from n2
-    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n7
     received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n4
     received VIEW-CHANGE for view 2 from n6
-    entered view 2 (leader n2), replaying 8 pre-prepare(s)
+    entered view 2 (leader n2), replaying 5 pre-prepare(s)
     executed seq=1 no-op
     executed seq=2 (A, B, 1) -> SUCCESS balance(A)=9
-    executed seq=3 no-op
-    executed seq=4 (B, C, 2) -> SUCCESS balance(B)=9
-    executed seq=5 no-op
-    executed seq=6 (C, D, 3) -> SUCCESS balance(C)=9
-    executed seq=7 no-op
-    executed seq=8 (D, E, 4) -> SUCCESS balance(D)=9
+    executed seq=3 (B, C, 2) -> SUCCESS balance(B)=9
+    executed seq=4 (C, D, 3) -> SUCCESS balance(C)=9
+    executed seq=5 (D, E, 4) -> SUCCESS balance(D)=9
 
 -- PrintLog(n4) --
-node=n4 alive=false view=2 leader=n2 byzantine=none
+node=n4 alive=true view=2 leader=n2 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=7afe0977 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=3   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=4   view=2  status=E  digest=06808cdf req=(B, C, 2)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=5   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=6   view=2  status=E  digest=04baa903 req=(C, D, 3)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=7   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=8   view=2  status=E  digest=8b8e5c63 req=(D, E, 4)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=06808cdf req=(B, C, 2)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=04baa903 req=(C, D, 3)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=8b8e5c63 req=(D, E, 4)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   events:
     PP seq=2 digest=7afe0977 req=(A, B, 1)
-    PP seq=4 digest=06808cdf req=(B, C, 2)
-    PP seq=6 digest=04baa903 req=(C, D, 3)
-    PP seq=8 digest=8b8e5c63 req=(D, E, 4)
-    received VIEW-CHANGE for view 2 from n1
+    PP seq=3 digest=06808cdf req=(B, C, 2)
+    PP seq=4 digest=04baa903 req=(C, D, 3)
+    PP seq=5 digest=8b8e5c63 req=(D, E, 4)
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 4 prepared certificate(s)
-    received VIEW-CHANGE for view 2 from n3
-    received VIEW-CHANGE for view 2 from n7
     received VIEW-CHANGE for view 2 from n2
+    received VIEW-CHANGE for view 2 from n7
     received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n3
     received VIEW-CHANGE for view 2 from n6
-    entered view 2 (leader n2), replaying 8 pre-prepare(s)
+    entered view 2 (leader n2), replaying 5 pre-prepare(s)
     executed seq=1 no-op
     executed seq=2 (A, B, 1) -> SUCCESS balance(A)=9
-    executed seq=3 no-op
-    executed seq=4 (B, C, 2) -> SUCCESS balance(B)=9
-    executed seq=5 no-op
-    executed seq=6 (C, D, 3) -> SUCCESS balance(C)=9
-    executed seq=7 no-op
-    executed seq=8 (D, E, 4) -> SUCCESS balance(D)=9
+    executed seq=3 (B, C, 2) -> SUCCESS balance(B)=9
+    executed seq=4 (C, D, 3) -> SUCCESS balance(C)=9
+    executed seq=5 (D, E, 4) -> SUCCESS balance(D)=9
 
 -- PrintLog(n5) --
-node=n5 alive=false view=2 leader=n2 byzantine=none
+node=n5 alive=true view=2 leader=n2 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=7afe0977 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=3   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=4   view=2  status=E  digest=06808cdf req=(B, C, 2)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=5   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=6   view=2  status=E  digest=04baa903 req=(C, D, 3)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=7   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=8   view=2  status=E  digest=8b8e5c63 req=(D, E, 4)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=06808cdf req=(B, C, 2)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=04baa903 req=(C, D, 3)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=8b8e5c63 req=(D, E, 4)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   events:
     PP seq=2 digest=7afe0977 req=(A, B, 1)
-    PP seq=4 digest=06808cdf req=(B, C, 2)
-    PP seq=6 digest=04baa903 req=(C, D, 3)
-    PP seq=8 digest=8b8e5c63 req=(D, E, 4)
-    received VIEW-CHANGE for view 2 from n1
+    PP seq=3 digest=06808cdf req=(B, C, 2)
+    PP seq=4 digest=04baa903 req=(C, D, 3)
+    PP seq=5 digest=8b8e5c63 req=(D, E, 4)
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 4 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n2
     received VIEW-CHANGE for view 2 from n3
     received VIEW-CHANGE for view 2 from n7
     received VIEW-CHANGE for view 2 from n4
-    received VIEW-CHANGE for view 2 from n2
     received VIEW-CHANGE for view 2 from n6
-    entered view 2 (leader n2), replaying 8 pre-prepare(s)
+    entered view 2 (leader n2), replaying 5 pre-prepare(s)
     executed seq=1 no-op
     executed seq=2 (A, B, 1) -> SUCCESS balance(A)=9
-    executed seq=3 no-op
-    executed seq=4 (B, C, 2) -> SUCCESS balance(B)=9
-    executed seq=5 no-op
-    executed seq=6 (C, D, 3) -> SUCCESS balance(C)=9
-    executed seq=7 no-op
-    executed seq=8 (D, E, 4) -> SUCCESS balance(D)=9
+    executed seq=3 (B, C, 2) -> SUCCESS balance(B)=9
+    executed seq=4 (C, D, 3) -> SUCCESS balance(C)=9
+    executed seq=5 (D, E, 4) -> SUCCESS balance(D)=9
 
 -- PrintLog(n6) --
-node=n6 alive=false view=2 leader=n2 byzantine=none
+node=n6 alive=true view=2 leader=n2 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=7afe0977 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=3   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=4   view=2  status=E  digest=06808cdf req=(B, C, 2)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=5   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=6   view=2  status=E  digest=04baa903 req=(C, D, 3)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=7   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=8   view=2  status=E  digest=8b8e5c63 req=(D, E, 4)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=06808cdf req=(B, C, 2)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=04baa903 req=(C, D, 3)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=8b8e5c63 req=(D, E, 4)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   events:
-    received VIEW-CHANGE for view 2 from n3
-    received VIEW-CHANGE for view 2 from n7
     received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n7
     f+1 view-change messages seen for view 2; joining
     VIEW-CHANGE to view 2 with 0 prepared certificate(s)
     received VIEW-CHANGE for view 2 from n2
-    received VIEW-CHANGE for view 2 from n5
-    entered view 2 (leader n2), replaying 8 pre-prepare(s)
+    received VIEW-CHANGE for view 2 from n3
+    entered view 2 (leader n2), replaying 5 pre-prepare(s)
     executed seq=1 no-op
     executed seq=2 (A, B, 1) -> SUCCESS balance(A)=9
-    executed seq=3 no-op
-    executed seq=4 (B, C, 2) -> SUCCESS balance(B)=9
-    executed seq=5 no-op
-    executed seq=6 (C, D, 3) -> SUCCESS balance(C)=9
-    executed seq=7 no-op
-    executed seq=8 (D, E, 4) -> SUCCESS balance(D)=9
+    executed seq=3 (B, C, 2) -> SUCCESS balance(B)=9
+    executed seq=4 (C, D, 3) -> SUCCESS balance(C)=9
+    executed seq=5 (D, E, 4) -> SUCCESS balance(D)=9
 
 -- PrintLog(n7) --
-node=n7 alive=false view=2 leader=n2 byzantine=none
-executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+node=n7 alive=true view=2 leader=n2 byzantine=none
+executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=8 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=7afe0977 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=3   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=4   view=2  status=E  digest=06808cdf req=(B, C, 2)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=5   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=6   view=2  status=E  digest=04baa903 req=(C, D, 3)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=7   view=2  status=E  digest=033b5321 req=<no-op>        client=- ts=0 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=8   view=2  status=E  digest=8b8e5c63 req=(D, E, 4)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=3   view=2  status=E  digest=06808cdf req=(B, C, 2)      client=B ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=4   view=2  status=E  digest=04baa903 req=(C, D, 3)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
+  seq=5   view=2  status=E  digest=8b8e5c63 req=(D, E, 4)      client=D ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   events:
     PP seq=1 digest=7afe0977 req=(A, B, 1)
-    PP seq=3 digest=06808cdf req=(B, C, 2)
-    PP seq=5 digest=04baa903 req=(C, D, 3)
-    PP seq=7 digest=8b8e5c63 req=(D, E, 4)
-    adopted PRE-PREPARE seq=2 from certificate
-    adopted PRE-PREPARE seq=4 from certificate
-    adopted PRE-PREPARE seq=6 from certificate
-    adopted PRE-PREPARE seq=8 from certificate
-    received VIEW-CHANGE for view 2 from n1
+    PP seq=2 digest=06808cdf req=(B, C, 2)
+    PP seq=3 digest=04baa903 req=(C, D, 3)
+    PP seq=4 digest=8b8e5c63 req=(D, E, 4)
+    rejected PREPARE-CERT seq=2: no matching local PRE-PREPARE
+    rejected PREPARE-CERT seq=3: no matching local PRE-PREPARE
+    rejected PREPARE-CERT seq=4: no matching local PRE-PREPARE
+    rejected PREPARE-CERT seq=5: no matching local PRE-PREPARE
     timer expired with 4 pending request(s); moving towards view 2
-    VIEW-CHANGE to view 2 with 4 prepared certificate(s)
+    VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n2
     received VIEW-CHANGE for view 2 from n3
     received VIEW-CHANGE for view 2 from n4
-    received VIEW-CHANGE for view 2 from n2
     received VIEW-CHANGE for view 2 from n5
     received VIEW-CHANGE for view 2 from n6
-    entered view 2 (leader n2), replaying 8 pre-prepare(s)
+    entered view 2 (leader n2), replaying 5 pre-prepare(s)
     executed seq=1 no-op
     executed seq=2 (A, B, 1) -> SUCCESS balance(A)=9
-    executed seq=3 no-op
-    executed seq=4 (B, C, 2) -> SUCCESS balance(B)=9
-    executed seq=5 no-op
-    executed seq=6 (C, D, 3) -> SUCCESS balance(C)=9
-    executed seq=7 no-op
-    executed seq=8 (D, E, 4) -> SUCCESS balance(D)=9
+    executed seq=3 (B, C, 2) -> SUCCESS balance(B)=9
+    executed seq=4 (C, D, 3) -> SUCCESS balance(C)=9
+    executed seq=5 (D, E, 4) -> SUCCESS balance(D)=9
 
 #############################################################
 Running set 7 (5 transactions)
 
 === Set 7 ===
 live=[n1 n2 n3 n4 n5] byzantine=[n3] attack=[sign]
-transactions: 5, replied: 0, no reply: 5, elapsed: 27.075s
-  (A, B, 1)      A        NO REPLY after 4 attempt(s)
-  (C, D, 1)      C        NO REPLY after 4 attempt(s)
-  (E, F, 1)      E        NO REPLY after 4 attempt(s)
-  (G, H, 1)      G        NO REPLY after 4 attempt(s)
-  (H)            H        NO REPLY after 4 attempt(s)
-highest view installed on an honest live replica: 1; view changes completed: 0; view-change rounds started: 5
+transactions: 5, replied: 0, no reply: 5, elapsed: 27076.1ms
+  (A, B, 1)      A        NO REPLY after 4 attempt(s) (no replica has answered any client for 12.002s)
+  (C, D, 1)      C        NO REPLY after 4 attempt(s) (no replica has answered any client for 12.012s)
+  (E, F, 1)      E        NO REPLY after 4 attempt(s) (no replica has answered any client for 12.023s)
+  (G, H, 1)      G        NO REPLY after 4 attempt(s) (no replica has answered any client for 12.033s)
+  (H)            H        NO REPLY after 5 attempt(s) (no replica has answered any client for 15s)
+highest view installed on an honest live replica: 1; view changes completed: 0; view-change rounds started: 2
 money conserved on every live replica: true; honest live replicas agree: true (4 comparable replicas, reference n1)
 
 -- PrintDB --
 node   view      A    B    C    D    E    F    G    H    I    J   total
 n1     1        10   10   10   10   10   10   10   10   10   10     100
 n2     1        10   10   10   10   10   10   10   10   10   10     100
-n3     3        10   10   10   10   10   10   10   10   10   10     100
+n3     1        10   10   10   10   10   10   10   10   10   10     100
 n4     1        10   10   10   10   10   10   10   10   10   10     100
 n5     1        10   10   10   10   10   10   10   10   10   10     100
 n6     1        10   10   10   10   10   10   10   10   10   10     100
@@ -1222,29 +1110,15 @@ PrintStatus(3): n1=PP n2=PP n3=PP n4=PP n5=PP n6=X  n7=X
 PrintStatus(4): n1=PP n2=PP n3=PP n4=PP n5=PP n6=X  n7=X 
 
 -- PrintView --
-NEW-VIEW view=3 leader=n3 accepted by [n3]
-  V (5 view-change messages):
-    VIEW-CHANGE from=n1 new-view=3 min-s=0 prepared=0
-    VIEW-CHANGE from=n2 new-view=3 min-s=0 prepared=0
-    VIEW-CHANGE from=n3 new-view=3 min-s=0 prepared=0
-    VIEW-CHANGE from=n4 new-view=3 min-s=0 prepared=0
-    VIEW-CHANGE from=n5 new-view=3 min-s=0 prepared=0
-  O (0 pre-prepares for the new view):
+no NEW-VIEW message was exchanged during this set
 view-change rounds observed:
   n1: view-change round for view 2: leader=n2 view-change messages from [n1, n2, n4, n5] new-view installed=false
-  n1: view-change round for view 3: leader=n3 view-change messages from [n1, n2, n4, n5] new-view installed=false
-  n1: view-change round for view 4: leader=n4 view-change messages from [n1, n2, n4, n5] new-view installed=false
-  n1: view-change round for view 5: leader=n5 view-change messages from [n1, n2, n4, n5] new-view installed=false
-  n1: view-change round for view 6: leader=n6 view-change messages from [n1, n2, n4, n5] new-view installed=false
   n3: view-change round for view 2: leader=n2 view-change messages from [n1, n2, n3, n4, n5] new-view installed=false
-  n3: view-change round for view 3: leader=n3 view-change messages from [n1, n2, n3, n4, n5] new-view installed=true
-  n3: view-change round for view 4: leader=n4 view-change messages from [n1, n2, n3, n4, n5] new-view installed=false
-  n3: view-change round for view 5: leader=n5 view-change messages from [n1, n2, n3, n4, n5] new-view installed=false
-  n3: view-change round for view 6: leader=n6 view-change messages from [n1, n2, n3, n4, n5] new-view installed=false
+  n3: view-change round for view 3: leader=n3 view-change messages from [n3] new-view installed=false
 
 -- PrintLog(n1) --
-node=n1 alive=false view=1 leader=n1 byzantine=none
-executed=0 pre-prepares-sent=4 view-changes-sent=5 new-views-sent=0 invalid-signatures-dropped=14 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+node=n1 alive=true view=1 leader=n1 byzantine=none
+executed=0 pre-prepares-sent=4 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=6 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=1  status=PP digest=85f1a5b9 req=(A, B, 1)      client=A ts=1 prepares-collected=4 commits-collected=0 prepare-certificate=0
   seq=2   view=1  status=PP digest=efd296aa req=(C, D, 1)      client=C ts=1 prepares-collected=4 commits-collected=0 prepare-certificate=0
   seq=3   view=1  status=PP digest=f4a6ab19 req=(E, F, 1)      client=E ts=1 prepares-collected=4 commits-collected=0 prepare-certificate=0
@@ -1259,45 +1133,17 @@ executed=0 pre-prepares-sent=4 view-changes-sent=5 new-views-sent=0 invalid-sign
     dropped PREPARE: invalid signature
     PRE-PREPARE seq=4 digest=539036d1 req=(G, H, 1)
     dropped PREPARE: invalid signature
-    timer expired with 4 pending request(s); moving towards view 2
-    VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n5
     received VIEW-CHANGE for view 2 from n4
     dropped VIEW-CHANGE: invalid signature
-    received VIEW-CHANGE for view 2 from n5
     received VIEW-CHANGE for view 2 from n2
-    timer expired with 4 pending request(s); moving towards view 3
-    VIEW-CHANGE to view 3 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 3 from n4
+    f+1 view-change messages seen for view 2; joining
+    VIEW-CHANGE to view 2 with 0 prepared certificate(s)
     dropped VIEW-CHANGE: invalid signature
-    dropped NEW-VIEW: invalid signature
-    received VIEW-CHANGE for view 3 from n2
-    dropped PRE-PREPARE: invalid signature
-    received VIEW-CHANGE for view 3 from n5
-    dropped PRE-PREPARE: invalid signature
-    dropped PRE-PREPARE: invalid signature
-    dropped PRE-PREPARE: invalid signature
-    timer expired with 4 pending request(s); moving towards view 4
-    VIEW-CHANGE to view 4 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 4 from n4
-    received VIEW-CHANGE for view 4 from n5
-    received VIEW-CHANGE for view 4 from n2
-    dropped VIEW-CHANGE: invalid signature
-    timer expired with 5 pending request(s); moving towards view 5
-    VIEW-CHANGE to view 5 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 5 from n4
-    received VIEW-CHANGE for view 5 from n2
-    received VIEW-CHANGE for view 5 from n5
-    dropped VIEW-CHANGE: invalid signature
-    timer expired with 5 pending request(s); moving towards view 6
-    VIEW-CHANGE to view 6 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 6 from n4
-    received VIEW-CHANGE for view 6 from n2
-    dropped VIEW-CHANGE: invalid signature
-    received VIEW-CHANGE for view 6 from n5
 
 -- PrintLog(n2) --
-node=n2 alive=false view=1 leader=n1 byzantine=none
-executed=0 pre-prepares-sent=0 view-changes-sent=5 new-views-sent=0 invalid-signatures-dropped=10 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+node=n2 alive=true view=1 leader=n1 byzantine=none
+executed=0 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=2 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=1  status=PP digest=85f1a5b9 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   seq=2   view=1  status=PP digest=efd296aa req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   seq=3   view=1  status=PP digest=f4a6ab19 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
@@ -1308,95 +1154,39 @@ executed=0 pre-prepares-sent=0 view-changes-sent=5 new-views-sent=0 invalid-sign
     PP seq=2 digest=efd296aa req=(C, D, 1)
     PP seq=3 digest=f4a6ab19 req=(E, F, 1)
     PP seq=4 digest=539036d1 req=(G, H, 1)
-    received VIEW-CHANGE for view 2 from n1
-    received VIEW-CHANGE for view 2 from n4
-    dropped VIEW-CHANGE: invalid signature
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    dropped VIEW-CHANGE: invalid signature
     received VIEW-CHANGE for view 2 from n5
-    received VIEW-CHANGE for view 3 from n1
-    received VIEW-CHANGE for view 3 from n4
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n1
     dropped VIEW-CHANGE: invalid signature
-    timer expired with 4 pending request(s); moving towards view 3
-    VIEW-CHANGE to view 3 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 3 from n5
-    dropped NEW-VIEW: invalid signature
-    dropped PRE-PREPARE: invalid signature
-    dropped PRE-PREPARE: invalid signature
-    dropped PRE-PREPARE: invalid signature
-    dropped PRE-PREPARE: invalid signature
-    received VIEW-CHANGE for view 4 from n1
-    received VIEW-CHANGE for view 4 from n4
-    timer expired with 4 pending request(s); moving towards view 4
-    VIEW-CHANGE to view 4 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 4 from n5
-    dropped VIEW-CHANGE: invalid signature
-    received VIEW-CHANGE for view 5 from n1
-    received VIEW-CHANGE for view 5 from n4
-    timer expired with 4 pending request(s); moving towards view 5
-    VIEW-CHANGE to view 5 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 5 from n5
-    dropped VIEW-CHANGE: invalid signature
-    received VIEW-CHANGE for view 6 from n1
-    received VIEW-CHANGE for view 6 from n4
-    timer expired with 5 pending request(s); moving towards view 6
-    VIEW-CHANGE to view 6 with 0 prepared certificate(s)
-    dropped VIEW-CHANGE: invalid signature
-    received VIEW-CHANGE for view 6 from n5
 
 -- PrintLog(n3) --
-node=n3 alive=false view=3 leader=n3 byzantine=[sign]
-executed=0 pre-prepares-sent=4 view-changes-sent=5 new-views-sent=1 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
-  seq=1   view=3  status=PP digest=85f1a5b9 req=(A, B, 1)      client=A ts=1 prepares-collected=1 commits-collected=0 prepare-certificate=0
-  seq=2   view=3  status=PP digest=efd296aa req=(C, D, 1)      client=C ts=1 prepares-collected=1 commits-collected=0 prepare-certificate=0
-  seq=3   view=3  status=PP digest=f4a6ab19 req=(E, F, 1)      client=E ts=1 prepares-collected=1 commits-collected=0 prepare-certificate=0
-  seq=4   view=3  status=PP digest=539036d1 req=(G, H, 1)      client=G ts=1 prepares-collected=1 commits-collected=0 prepare-certificate=0
+node=n3 alive=true view=1 leader=n1 byzantine=[sign]
+executed=0 pre-prepares-sent=0 view-changes-sent=2 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+  seq=1   view=1  status=PP digest=85f1a5b9 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
+  seq=2   view=1  status=PP digest=efd296aa req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
+  seq=3   view=1  status=PP digest=f4a6ab19 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
+  seq=4   view=1  status=PP digest=539036d1 req=(G, H, 1)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   pending (not yet executed): (A, B, 1)@85f1a5b9, (C, D, 1)@efd296aa, (E, F, 1)@f4a6ab19, (G, H, 1)@539036d1, (H)@b777421e
   events:
     PP seq=1 digest=85f1a5b9 req=(A, B, 1)
     PP seq=2 digest=efd296aa req=(C, D, 1)
     PP seq=3 digest=f4a6ab19 req=(E, F, 1)
     PP seq=4 digest=539036d1 req=(G, H, 1)
-    received VIEW-CHANGE for view 2 from n1
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n5
     received VIEW-CHANGE for view 2 from n4
     received VIEW-CHANGE for view 2 from n2
-    received VIEW-CHANGE for view 2 from n5
-    received VIEW-CHANGE for view 3 from n1
+    received VIEW-CHANGE for view 2 from n1
     timer expired with 4 pending request(s); moving towards view 3
     VIEW-CHANGE to view 3 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 3 from n4
-    received VIEW-CHANGE for view 3 from n2
-    received VIEW-CHANGE for view 3 from n5
-    NEW-VIEW 3 with 5 view-change message(s) and 0 pre-prepare(s)
-    entered view 3 (leader n3), replaying 0 pre-prepare(s)
-    PRE-PREPARE seq=1 digest=85f1a5b9 req=(A, B, 1)
-    PRE-PREPARE seq=2 digest=efd296aa req=(C, D, 1)
-    PRE-PREPARE seq=3 digest=f4a6ab19 req=(E, F, 1)
-    PRE-PREPARE seq=4 digest=539036d1 req=(G, H, 1)
-    received VIEW-CHANGE for view 4 from n1
-    received VIEW-CHANGE for view 4 from n4
-    received VIEW-CHANGE for view 4 from n5
-    f+1 view-change messages seen for view 4; joining
-    VIEW-CHANGE to view 4 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 4 from n2
-    received VIEW-CHANGE for view 5 from n1
-    received VIEW-CHANGE for view 5 from n4
-    timer expired with 4 pending request(s); moving towards view 5
-    VIEW-CHANGE to view 5 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 5 from n5
-    received VIEW-CHANGE for view 5 from n2
-    received VIEW-CHANGE for view 6 from n1
-    received VIEW-CHANGE for view 6 from n4
-    timer expired with 5 pending request(s); moving towards view 6
-    VIEW-CHANGE to view 6 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 6 from n2
-    received VIEW-CHANGE for view 6 from n5
 
 -- PrintLog(n4) --
-node=n4 alive=false view=1 leader=n1 byzantine=none
-executed=0 pre-prepares-sent=0 view-changes-sent=5 new-views-sent=0 invalid-signatures-dropped=10 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+node=n4 alive=true view=1 leader=n1 byzantine=none
+executed=0 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=2 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=1  status=PP digest=85f1a5b9 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   seq=2   view=1  status=PP digest=efd296aa req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   seq=3   view=1  status=PP digest=f4a6ab19 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
@@ -1407,45 +1197,17 @@ executed=0 pre-prepares-sent=0 view-changes-sent=5 new-views-sent=0 invalid-sign
     PP seq=2 digest=efd296aa req=(C, D, 1)
     PP seq=3 digest=f4a6ab19 req=(E, F, 1)
     PP seq=4 digest=539036d1 req=(G, H, 1)
-    received VIEW-CHANGE for view 2 from n1
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n5
     dropped VIEW-CHANGE: invalid signature
     received VIEW-CHANGE for view 2 from n2
-    received VIEW-CHANGE for view 2 from n5
-    received VIEW-CHANGE for view 3 from n1
-    timer expired with 4 pending request(s); moving towards view 3
-    VIEW-CHANGE to view 3 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n1
     dropped VIEW-CHANGE: invalid signature
-    received VIEW-CHANGE for view 3 from n2
-    received VIEW-CHANGE for view 3 from n5
-    dropped NEW-VIEW: invalid signature
-    dropped PRE-PREPARE: invalid signature
-    dropped PRE-PREPARE: invalid signature
-    dropped PRE-PREPARE: invalid signature
-    dropped PRE-PREPARE: invalid signature
-    received VIEW-CHANGE for view 4 from n1
-    timer expired with 4 pending request(s); moving towards view 4
-    VIEW-CHANGE to view 4 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 4 from n5
-    received VIEW-CHANGE for view 4 from n2
-    dropped VIEW-CHANGE: invalid signature
-    received VIEW-CHANGE for view 5 from n1
-    timer expired with 4 pending request(s); moving towards view 5
-    VIEW-CHANGE to view 5 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 5 from n2
-    dropped VIEW-CHANGE: invalid signature
-    received VIEW-CHANGE for view 5 from n5
-    timer expired with 5 pending request(s); moving towards view 6
-    VIEW-CHANGE to view 6 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 6 from n1
-    received VIEW-CHANGE for view 6 from n5
-    dropped VIEW-CHANGE: invalid signature
-    received VIEW-CHANGE for view 6 from n2
 
 -- PrintLog(n5) --
-node=n5 alive=false view=1 leader=n1 byzantine=none
-executed=0 pre-prepares-sent=0 view-changes-sent=5 new-views-sent=0 invalid-signatures-dropped=10 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+node=n5 alive=true view=1 leader=n1 byzantine=none
+executed=0 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=2 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=1  status=PP digest=85f1a5b9 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   seq=2   view=1  status=PP digest=efd296aa req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   seq=3   view=1  status=PP digest=f4a6ab19 req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
@@ -1456,41 +1218,13 @@ executed=0 pre-prepares-sent=0 view-changes-sent=5 new-views-sent=0 invalid-sign
     PP seq=2 digest=efd296aa req=(C, D, 1)
     PP seq=3 digest=f4a6ab19 req=(E, F, 1)
     PP seq=4 digest=539036d1 req=(G, H, 1)
-    received VIEW-CHANGE for view 2 from n1
-    received VIEW-CHANGE for view 2 from n4
-    dropped VIEW-CHANGE: invalid signature
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    dropped VIEW-CHANGE: invalid signature
+    received VIEW-CHANGE for view 2 from n4
     received VIEW-CHANGE for view 2 from n2
-    received VIEW-CHANGE for view 3 from n1
-    received VIEW-CHANGE for view 3 from n4
+    received VIEW-CHANGE for view 2 from n1
     dropped VIEW-CHANGE: invalid signature
-    timer expired with 4 pending request(s); moving towards view 3
-    VIEW-CHANGE to view 3 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 3 from n2
-    dropped NEW-VIEW: invalid signature
-    dropped PRE-PREPARE: invalid signature
-    dropped PRE-PREPARE: invalid signature
-    dropped PRE-PREPARE: invalid signature
-    dropped PRE-PREPARE: invalid signature
-    received VIEW-CHANGE for view 4 from n1
-    received VIEW-CHANGE for view 4 from n4
-    timer expired with 4 pending request(s); moving towards view 4
-    VIEW-CHANGE to view 4 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 4 from n2
-    dropped VIEW-CHANGE: invalid signature
-    received VIEW-CHANGE for view 5 from n1
-    received VIEW-CHANGE for view 5 from n4
-    timer expired with 4 pending request(s); moving towards view 5
-    VIEW-CHANGE to view 5 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 5 from n2
-    dropped VIEW-CHANGE: invalid signature
-    received VIEW-CHANGE for view 6 from n1
-    received VIEW-CHANGE for view 6 from n4
-    timer expired with 5 pending request(s); moving towards view 6
-    VIEW-CHANGE to view 6 with 0 prepared certificate(s)
-    dropped VIEW-CHANGE: invalid signature
-    received VIEW-CHANGE for view 6 from n2
 
 -- PrintLog(n6) --
 node=n6 alive=false view=1 leader=n1 byzantine=none
@@ -1507,13 +1241,13 @@ Running set 8 (5 transactions)
 
 === Set 8 ===
 live=[n1 n2 n3 n4 n5 n6] byzantine=[n1] attack=[equivocation(n5, n6)]
-transactions: 5, replied: 5, no reply: 0, elapsed: 1.292s
-  (A, B, 1)      A        SUCCESS                      balance(A)=9   view=2 replies=3 attempts=1 consensus (1240ms)
-  (C, D, 2)      C        SUCCESS                      balance(C)=8   view=2 replies=3 attempts=1 consensus (1231ms)
-  (E, F, 3)      E        SUCCESS                      balance(E)=7   view=2 replies=3 attempts=1 consensus (1224ms)
-  (G, H, 4)      G        SUCCESS                      balance(G)=6   view=2 replies=3 attempts=1 consensus (1219ms)
-  (B)            B        SUCCESS                      balance(B)=11  view=2 replies=5 attempts=1 read-only (2ms)
-throughput: 3.9 replies/s over 1.292s, average latency 983.3 ms
+transactions: 5, replied: 5, no reply: 0, elapsed: 1282.9ms
+  (A, B, 1)      A        SUCCESS                      balance(A)=9   view=2 replies=3 attempts=1 consensus (1232.4ms)
+  (C, D, 2)      C        SUCCESS                      balance(C)=8   view=2 replies=3 attempts=1 consensus (1224.8ms)
+  (E, F, 3)      E        SUCCESS                      balance(E)=7   view=2 replies=3 attempts=1 consensus (1215.2ms)
+  (G, H, 4)      G        SUCCESS                      balance(G)=6   view=2 replies=3 attempts=1 consensus (1207.7ms)
+  (B)            B        SUCCESS                      balance(B)=11  view=2 replies=5 attempts=1 read-only (3.2ms)
+throughput: 3.9 replies/s over 1282.9ms, average latency 976.7 ms
 highest view installed on an honest live replica: 2; view changes completed: 1; view-change rounds started: 1
 money conserved on every live replica: true; honest live replicas agree: true (5 comparable replicas, reference n2)
 
@@ -1532,46 +1266,41 @@ PrintStatus(1): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=X
 PrintStatus(2): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=X 
 PrintStatus(3): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=X 
 PrintStatus(4): n1=E  n2=E  n3=E  n4=E  n5=E  n6=E  n7=X 
-PrintStatus(5): n1=PP n2=X  n3=X  n4=X  n5=PP n6=PP n7=X 
-PrintStatus(6): n1=PP n2=PP n3=PP n4=PP n5=X  n6=X  n7=X 
-PrintStatus(7): n1=PP n2=X  n3=X  n4=X  n5=PP n6=PP n7=X 
-PrintStatus(8): n1=PP n2=PP n3=PP n4=PP n5=X  n6=X  n7=X 
+PrintStatus(5): n1=PP n2=PP n3=PP n4=PP n5=X  n6=X  n7=X 
 
 -- PrintView --
 NEW-VIEW view=2 leader=n2 accepted by [n1, n2, n3, n4, n5, n6]
   V (5 view-change messages):
-    VIEW-CHANGE from=n1 new-view=2 min-s=0 prepared=0
     VIEW-CHANGE from=n2 new-view=2 min-s=0 prepared=0
     VIEW-CHANGE from=n3 new-view=2 min-s=0 prepared=0
     VIEW-CHANGE from=n4 new-view=2 min-s=0 prepared=0
     VIEW-CHANGE from=n5 new-view=2 min-s=0 prepared=0
+    VIEW-CHANGE from=n6 new-view=2 min-s=0 prepared=0
   O (0 pre-prepares for the new view):
 view-change rounds observed:
-  n1: view-change round for view 2: leader=n2 view-change messages from [n1, n2, n3, n4, n5] new-view installed=true
-  n3: view-change round for view 2: leader=n2 view-change messages from [n1, n2, n3, n4, n5, n6] new-view installed=true
+  n1: view-change round for view 2: leader=n2 view-change messages from [n1, n2, n3, n4, n5, n6] new-view installed=true
+  n2: view-change round for view 2: leader=n2 view-change messages from [n2, n3, n4, n5, n6] new-view installed=true
 
 -- PrintLog(n1) --
-node=n1 alive=false view=2 leader=n2 byzantine=[equivocation(n5, n6)]
-executed=4 pre-prepares-sent=8 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+node=n1 alive=true view=2 leader=n2 byzantine=[equivocation(n5, n6)]
+executed=4 pre-prepares-sent=8 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=8 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=16ee6638 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=e42304a9 req=(C, D, 2)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=3   view=2  status=E  digest=2c5ba372 req=(E, F, 3)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=4   view=2  status=E  digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=5   view=1  status=PP digest=2c5ba372 req=(E, F, 3)      client=E ts=1 prepares-collected=3 commits-collected=0 prepare-certificate=0
-  seq=6   view=1  status=PP digest=2c5ba372 req=(E, F, 3)      client=E ts=1 prepares-collected=4 commits-collected=0 prepare-certificate=0
-  seq=7   view=1  status=PP digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=3 commits-collected=0 prepare-certificate=0
-  seq=8   view=1  status=PP digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=4 commits-collected=0 prepare-certificate=0
+  seq=5   view=1  status=PP digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=4 commits-collected=0 prepare-certificate=0
   events:
     equivocation attack: (A, B, 1) assigned seq 1 to [n5 n6] and seq 2 to everyone else
-    equivocation attack: (C, D, 2) assigned seq 3 to [n5 n6] and seq 4 to everyone else
-    equivocation attack: (E, F, 3) assigned seq 5 to [n5 n6] and seq 6 to everyone else
-    equivocation attack: (G, H, 4) assigned seq 7 to [n5 n6] and seq 8 to everyone else
-    timer expired with 4 pending request(s); moving towards view 2
-    VIEW-CHANGE to view 2 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 2 from n5
-    received VIEW-CHANGE for view 2 from n3
-    received VIEW-CHANGE for view 2 from n4
+    equivocation attack: (C, D, 2) assigned seq 2 to [n5 n6] and seq 3 to everyone else
+    equivocation attack: (E, F, 3) assigned seq 3 to [n5 n6] and seq 4 to everyone else
+    equivocation attack: (G, H, 4) assigned seq 4 to [n5 n6] and seq 5 to everyone else
     received VIEW-CHANGE for view 2 from n2
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n6
+    f+1 view-change messages seen for view 2; joining
+    VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n3
+    received VIEW-CHANGE for view 2 from n5
     entered view 2 (leader n2), replaying 0 pre-prepare(s)
     PP seq=1 digest=16ee6638 req=(A, B, 1)
     PP seq=2 digest=e42304a9 req=(C, D, 2)
@@ -1583,24 +1312,23 @@ executed=4 pre-prepares-sent=8 view-changes-sent=1 new-views-sent=0 invalid-sign
     executed seq=4 (G, H, 4) -> SUCCESS balance(G)=6
 
 -- PrintLog(n2) --
-node=n2 alive=false view=2 leader=n2 byzantine=none
+node=n2 alive=true view=2 leader=n2 byzantine=none
 executed=4 pre-prepares-sent=4 view-changes-sent=1 new-views-sent=1 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=16ee6638 req=(A, B, 1)      client=A ts=1 prepares-collected=6 commits-collected=6 prepare-certificate=5
   seq=2   view=2  status=E  digest=e42304a9 req=(C, D, 2)      client=C ts=1 prepares-collected=6 commits-collected=6 prepare-certificate=5
   seq=3   view=2  status=E  digest=2c5ba372 req=(E, F, 3)      client=E ts=1 prepares-collected=6 commits-collected=6 prepare-certificate=5
   seq=4   view=2  status=E  digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=6 commits-collected=6 prepare-certificate=5
-  seq=6   view=1  status=PP digest=2c5ba372 req=(E, F, 3)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
-  seq=8   view=1  status=PP digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
+  seq=5   view=1  status=PP digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   events:
     PP seq=2 digest=16ee6638 req=(A, B, 1)
-    PP seq=4 digest=e42304a9 req=(C, D, 2)
-    PP seq=6 digest=2c5ba372 req=(E, F, 3)
-    PP seq=8 digest=c8cd2587 req=(G, H, 4)
-    received VIEW-CHANGE for view 2 from n4
-    received VIEW-CHANGE for view 2 from n1
-    received VIEW-CHANGE for view 2 from n3
-    f+1 view-change messages seen for view 2; joining
+    PP seq=3 digest=e42304a9 req=(C, D, 2)
+    PP seq=4 digest=2c5ba372 req=(E, F, 3)
+    PP seq=5 digest=c8cd2587 req=(G, H, 4)
+    timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n6
+    received VIEW-CHANGE for view 2 from n3
     received VIEW-CHANGE for view 2 from n5
     NEW-VIEW 2 with 5 view-change message(s) and 0 pre-prepare(s)
     entered view 2 (leader n2), replaying 0 pre-prepare(s)
@@ -1614,26 +1342,25 @@ executed=4 pre-prepares-sent=4 view-changes-sent=1 new-views-sent=1 invalid-sign
     executed seq=4 (G, H, 4) -> SUCCESS balance(G)=6
 
 -- PrintLog(n3) --
-node=n3 alive=false view=2 leader=n2 byzantine=none
+node=n3 alive=true view=2 leader=n2 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=16ee6638 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=e42304a9 req=(C, D, 2)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=3   view=2  status=E  digest=2c5ba372 req=(E, F, 3)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=4   view=2  status=E  digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=6   view=1  status=PP digest=2c5ba372 req=(E, F, 3)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
-  seq=8   view=1  status=PP digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
+  seq=5   view=1  status=PP digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   events:
     PP seq=2 digest=16ee6638 req=(A, B, 1)
-    PP seq=4 digest=e42304a9 req=(C, D, 2)
-    PP seq=6 digest=2c5ba372 req=(E, F, 3)
-    PP seq=8 digest=c8cd2587 req=(G, H, 4)
-    timer expired with 4 pending request(s); moving towards view 2
-    VIEW-CHANGE to view 2 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 2 from n4
-    received VIEW-CHANGE for view 2 from n1
-    received VIEW-CHANGE for view 2 from n2
-    received VIEW-CHANGE for view 2 from n5
+    PP seq=3 digest=e42304a9 req=(C, D, 2)
+    PP seq=4 digest=2c5ba372 req=(E, F, 3)
+    PP seq=5 digest=c8cd2587 req=(G, H, 4)
     received VIEW-CHANGE for view 2 from n6
+    received VIEW-CHANGE for view 2 from n2
+    received VIEW-CHANGE for view 2 from n4
+    f+1 view-change messages seen for view 2; joining
+    VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n1
     entered view 2 (leader n2), replaying 0 pre-prepare(s)
     PP seq=1 digest=16ee6638 req=(A, B, 1)
     PP seq=2 digest=e42304a9 req=(C, D, 2)
@@ -1645,26 +1372,25 @@ executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-sign
     executed seq=4 (G, H, 4) -> SUCCESS balance(G)=6
 
 -- PrintLog(n4) --
-node=n4 alive=false view=2 leader=n2 byzantine=none
+node=n4 alive=true view=2 leader=n2 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=16ee6638 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=e42304a9 req=(C, D, 2)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=3   view=2  status=E  digest=2c5ba372 req=(E, F, 3)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=4   view=2  status=E  digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=6   view=1  status=PP digest=2c5ba372 req=(E, F, 3)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
-  seq=8   view=1  status=PP digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
+  seq=5   view=1  status=PP digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   events:
     PP seq=2 digest=16ee6638 req=(A, B, 1)
-    PP seq=4 digest=e42304a9 req=(C, D, 2)
-    PP seq=6 digest=2c5ba372 req=(E, F, 3)
-    PP seq=8 digest=c8cd2587 req=(G, H, 4)
+    PP seq=3 digest=e42304a9 req=(C, D, 2)
+    PP seq=4 digest=2c5ba372 req=(E, F, 3)
+    PP seq=5 digest=c8cd2587 req=(G, H, 4)
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 2 from n1
     received VIEW-CHANGE for view 2 from n2
+    received VIEW-CHANGE for view 2 from n6
     received VIEW-CHANGE for view 2 from n5
     received VIEW-CHANGE for view 2 from n3
-    received VIEW-CHANGE for view 2 from n6
+    received VIEW-CHANGE for view 2 from n1
     entered view 2 (leader n2), replaying 0 pre-prepare(s)
     PP seq=1 digest=16ee6638 req=(A, B, 1)
     PP seq=2 digest=e42304a9 req=(C, D, 2)
@@ -1676,25 +1402,24 @@ executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-sign
     executed seq=4 (G, H, 4) -> SUCCESS balance(G)=6
 
 -- PrintLog(n5) --
-node=n5 alive=false view=2 leader=n2 byzantine=none
+node=n5 alive=true view=2 leader=n2 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=16ee6638 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=e42304a9 req=(C, D, 2)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=3   view=2  status=E  digest=2c5ba372 req=(E, F, 3)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=4   view=2  status=E  digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=5   view=1  status=PP digest=2c5ba372 req=(E, F, 3)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
-  seq=7   view=1  status=PP digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   events:
     PP seq=1 digest=16ee6638 req=(A, B, 1)
-    PP seq=3 digest=e42304a9 req=(C, D, 2)
-    PP seq=5 digest=2c5ba372 req=(E, F, 3)
-    PP seq=7 digest=c8cd2587 req=(G, H, 4)
-    received VIEW-CHANGE for view 2 from n1
-    timer expired with 4 pending request(s); moving towards view 2
-    VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    PP seq=2 digest=e42304a9 req=(C, D, 2)
+    PP seq=3 digest=2c5ba372 req=(E, F, 3)
+    PP seq=4 digest=c8cd2587 req=(G, H, 4)
+    received VIEW-CHANGE for view 2 from n6
     received VIEW-CHANGE for view 2 from n2
-    received VIEW-CHANGE for view 2 from n3
     received VIEW-CHANGE for view 2 from n4
+    f+1 view-change messages seen for view 2; joining
+    VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n3
+    received VIEW-CHANGE for view 2 from n1
     entered view 2 (leader n2), replaying 0 pre-prepare(s)
     PP seq=1 digest=16ee6638 req=(A, B, 1)
     PP seq=2 digest=e42304a9 req=(C, D, 2)
@@ -1706,26 +1431,24 @@ executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-sign
     executed seq=4 (G, H, 4) -> SUCCESS balance(G)=6
 
 -- PrintLog(n6) --
-node=n6 alive=false view=2 leader=n2 byzantine=none
+node=n6 alive=true view=2 leader=n2 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=1 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=2  status=E  digest=16ee6638 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=2  status=E  digest=e42304a9 req=(C, D, 2)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=3   view=2  status=E  digest=2c5ba372 req=(E, F, 3)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=4   view=2  status=E  digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
-  seq=5   view=1  status=PP digest=2c5ba372 req=(E, F, 3)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
-  seq=7   view=1  status=PP digest=c8cd2587 req=(G, H, 4)      client=G ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   events:
     PP seq=1 digest=16ee6638 req=(A, B, 1)
-    PP seq=3 digest=e42304a9 req=(C, D, 2)
-    PP seq=5 digest=2c5ba372 req=(E, F, 3)
-    PP seq=7 digest=c8cd2587 req=(G, H, 4)
-    received VIEW-CHANGE for view 2 from n5
-    received VIEW-CHANGE for view 2 from n3
-    received VIEW-CHANGE for view 2 from n4
-    f+1 view-change messages seen for view 2; joining
+    PP seq=2 digest=e42304a9 req=(C, D, 2)
+    PP seq=3 digest=2c5ba372 req=(E, F, 3)
+    PP seq=4 digest=c8cd2587 req=(G, H, 4)
+    timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 2 from n1
     received VIEW-CHANGE for view 2 from n2
+    received VIEW-CHANGE for view 2 from n4
+    received VIEW-CHANGE for view 2 from n3
+    received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n1
     entered view 2 (leader n2), replaying 0 pre-prepare(s)
     PP seq=1 digest=16ee6638 req=(A, B, 1)
     PP seq=2 digest=e42304a9 req=(C, D, 2)
@@ -1746,13 +1469,13 @@ Running set 9 (5 transactions)
 
 === Set 9 ===
 live=[n1 n2 n3 n4 n5 n6 n7] byzantine=[n1 n2] attack=[crash]
-transactions: 5, replied: 5, no reply: 0, elapsed: 3.671s
-  (A, B, 1)      A        SUCCESS                      balance(A)=9   view=3 replies=3 attempts=2 consensus (3619ms)
-  (C, D, 1)      C        SUCCESS                      balance(C)=9   view=3 replies=3 attempts=2 consensus (3610ms)
-  (E, F, 1)      E        SUCCESS                      balance(E)=9   view=3 replies=3 attempts=2 consensus (3604ms)
-  (G, H, 1)      G        SUCCESS                      balance(G)=9   view=3 replies=3 attempts=2 consensus (3595ms)
-  (H)            H        SUCCESS                      balance(H)=11  view=3 replies=5 attempts=1 read-only (4ms)
-throughput: 1.4 replies/s over 3.671s, average latency 2886.3 ms
+transactions: 5, replied: 5, no reply: 0, elapsed: 2480.4ms
+  (A, B, 1)      A        SUCCESS                      balance(A)=9   view=3 replies=3 attempts=1 consensus (2428.6ms)
+  (C, D, 1)      C        SUCCESS                      balance(C)=9   view=3 replies=3 attempts=1 consensus (2421.2ms)
+  (E, F, 1)      E        SUCCESS                      balance(E)=9   view=3 replies=3 attempts=1 consensus (2414.0ms)
+  (G, H, 1)      G        SUCCESS                      balance(G)=9   view=3 replies=3 attempts=1 consensus (2406.6ms)
+  (H)            H        SUCCESS                      balance(H)=11  view=3 replies=5 attempts=1 read-only (2.6ms)
+throughput: 2.0 replies/s over 2480.4ms, average latency 1934.6 ms
 highest view installed on an honest live replica: 3; view changes completed: 1; view-change rounds started: 2
 money conserved on every live replica: true; honest live replicas agree: true (5 comparable replicas, reference n3)
 
@@ -1786,8 +1509,8 @@ view-change rounds observed:
   n1: view-change round for view 3: leader=n3 view-change messages from [n3, n4, n5, n6, n7] new-view installed=true
 
 -- PrintLog(n1) --
-node=n1 alive=false view=3 leader=n3 byzantine=[crash]
-executed=0 pre-prepares-sent=4 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+node=n1 alive=true view=3 leader=n3 byzantine=[crash]
+executed=0 pre-prepares-sent=4 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=4 foreign-epoch-dropped=0
   seq=1   view=3  status=PP digest=d04789e7 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   seq=2   view=3  status=PP digest=0fef15c1 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   seq=3   view=3  status=PP digest=2fb0e2ed req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
@@ -1802,15 +1525,15 @@ executed=0 pre-prepares-sent=4 view-changes-sent=0 new-views-sent=0 invalid-sign
     crash attack: withheld PREPARE-CERTIFICATE for seq=3 (5 prepares logged)
     PRE-PREPARE seq=4 digest=df1b14bf req=(G, H, 1)
     crash attack: withheld PREPARE-CERTIFICATE for seq=4 (5 prepares logged)
+    received VIEW-CHANGE for view 2 from n6
     received VIEW-CHANGE for view 2 from n7
     received VIEW-CHANGE for view 2 from n5
     received VIEW-CHANGE for view 2 from n4
-    received VIEW-CHANGE for view 2 from n6
     received VIEW-CHANGE for view 2 from n3
     received VIEW-CHANGE for view 3 from n4
+    received VIEW-CHANGE for view 3 from n6
     received VIEW-CHANGE for view 3 from n5
     received VIEW-CHANGE for view 3 from n7
-    received VIEW-CHANGE for view 3 from n6
     received VIEW-CHANGE for view 3 from n3
     entered view 3 (leader n3), replaying 0 pre-prepare(s)
     PP seq=1 digest=d04789e7 req=(A, B, 1)
@@ -1828,8 +1551,8 @@ executed=0 pre-prepares-sent=4 view-changes-sent=0 new-views-sent=0 invalid-sign
     crash attack: suppressed read-only reply to H
 
 -- PrintLog(n2) --
-node=n2 alive=false view=3 leader=n3 byzantine=[crash]
-executed=0 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
+node=n2 alive=true view=3 leader=n3 byzantine=[crash]
+executed=0 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=4 foreign-epoch-dropped=0
   seq=1   view=3  status=PP digest=d04789e7 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   seq=2   view=3  status=PP digest=0fef15c1 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
   seq=3   view=3  status=PP digest=2fb0e2ed req=(E, F, 1)      client=E ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=0
@@ -1844,17 +1567,17 @@ executed=0 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-sign
     crash attack: withheld PREPARE for seq=3
     PP seq=4 digest=df1b14bf req=(G, H, 1)
     crash attack: withheld PREPARE for seq=4
-    received VIEW-CHANGE for view 2 from n7
     received VIEW-CHANGE for view 2 from n4
-    received VIEW-CHANGE for view 2 from n5
     received VIEW-CHANGE for view 2 from n6
+    received VIEW-CHANGE for view 2 from n7
+    received VIEW-CHANGE for view 2 from n5
     received VIEW-CHANGE for view 2 from n3
     crash attack: withheld NEW-VIEW for view 2 (5 view-change messages logged)
-    received VIEW-CHANGE for view 3 from n7
-    received VIEW-CHANGE for view 3 from n6
-    received VIEW-CHANGE for view 3 from n3
-    received VIEW-CHANGE for view 3 from n5
     received VIEW-CHANGE for view 3 from n4
+    received VIEW-CHANGE for view 3 from n5
+    received VIEW-CHANGE for view 3 from n6
+    received VIEW-CHANGE for view 3 from n7
+    received VIEW-CHANGE for view 3 from n3
     entered view 3 (leader n3), replaying 0 pre-prepare(s)
     PP seq=1 digest=d04789e7 req=(A, B, 1)
     crash attack: withheld PREPARE for seq=1
@@ -1871,7 +1594,7 @@ executed=0 pre-prepares-sent=0 view-changes-sent=0 new-views-sent=0 invalid-sign
     crash attack: suppressed read-only reply to H
 
 -- PrintLog(n3) --
-node=n3 alive=false view=3 leader=n3 byzantine=none
+node=n3 alive=true view=3 leader=n3 byzantine=none
 executed=4 pre-prepares-sent=4 view-changes-sent=2 new-views-sent=1 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=3  status=E  digest=d04789e7 req=(A, B, 1)      client=A ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
   seq=2   view=3  status=E  digest=0fef15c1 req=(C, D, 1)      client=C ts=1 prepares-collected=5 commits-collected=5 prepare-certificate=5
@@ -1882,18 +1605,18 @@ executed=4 pre-prepares-sent=4 view-changes-sent=2 new-views-sent=1 invalid-sign
     PP seq=2 digest=0fef15c1 req=(C, D, 1)
     PP seq=3 digest=2fb0e2ed req=(E, F, 1)
     PP seq=4 digest=df1b14bf req=(G, H, 1)
-    received VIEW-CHANGE for view 2 from n4
-    received VIEW-CHANGE for view 2 from n7
-    received VIEW-CHANGE for view 2 from n5
-    f+1 view-change messages seen for view 2; joining
+    timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 0 prepared certificate(s)
+    received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n7
+    received VIEW-CHANGE for view 2 from n4
     received VIEW-CHANGE for view 2 from n6
+    timer expired with 4 pending request(s); moving towards view 3
+    VIEW-CHANGE to view 3 with 0 prepared certificate(s)
     received VIEW-CHANGE for view 3 from n5
+    received VIEW-CHANGE for view 3 from n6
     received VIEW-CHANGE for view 3 from n7
     received VIEW-CHANGE for view 3 from n4
-    f+1 view-change messages seen for view 3; joining
-    VIEW-CHANGE to view 3 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 3 from n6
     NEW-VIEW 3 with 5 view-change message(s) and 0 pre-prepare(s)
     entered view 3 (leader n3), replaying 0 pre-prepare(s)
     PRE-PREPARE seq=1 digest=d04789e7 req=(A, B, 1)
@@ -1906,7 +1629,7 @@ executed=4 pre-prepares-sent=4 view-changes-sent=2 new-views-sent=1 invalid-sign
     executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
 
 -- PrintLog(n4) --
-node=n4 alive=false view=3 leader=n3 byzantine=none
+node=n4 alive=true view=3 leader=n3 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=2 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=3  status=E  digest=d04789e7 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=3  status=E  digest=0fef15c1 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
@@ -1919,16 +1642,16 @@ executed=4 pre-prepares-sent=0 view-changes-sent=2 new-views-sent=0 invalid-sign
     PP seq=4 digest=df1b14bf req=(G, H, 1)
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 2 from n7
-    received VIEW-CHANGE for view 2 from n5
     received VIEW-CHANGE for view 2 from n6
+    received VIEW-CHANGE for view 2 from n5
+    received VIEW-CHANGE for view 2 from n7
     received VIEW-CHANGE for view 2 from n3
     timer expired with 4 pending request(s); moving towards view 3
     VIEW-CHANGE to view 3 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 3 from n7
-    received VIEW-CHANGE for view 3 from n5
-    received VIEW-CHANGE for view 3 from n6
     received VIEW-CHANGE for view 3 from n3
+    received VIEW-CHANGE for view 3 from n7
+    received VIEW-CHANGE for view 3 from n6
+    received VIEW-CHANGE for view 3 from n5
     entered view 3 (leader n3), replaying 0 pre-prepare(s)
     PP seq=1 digest=d04789e7 req=(A, B, 1)
     PP seq=2 digest=0fef15c1 req=(C, D, 1)
@@ -1940,7 +1663,7 @@ executed=4 pre-prepares-sent=0 view-changes-sent=2 new-views-sent=0 invalid-sign
     executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
 
 -- PrintLog(n5) --
-node=n5 alive=false view=3 leader=n3 byzantine=none
+node=n5 alive=true view=3 leader=n3 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=2 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=3  status=E  digest=d04789e7 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=3  status=E  digest=0fef15c1 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
@@ -1953,16 +1676,16 @@ executed=4 pre-prepares-sent=0 view-changes-sent=2 new-views-sent=0 invalid-sign
     PP seq=4 digest=df1b14bf req=(G, H, 1)
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 2 from n4
-    received VIEW-CHANGE for view 2 from n7
     received VIEW-CHANGE for view 2 from n6
+    received VIEW-CHANGE for view 2 from n7
+    received VIEW-CHANGE for view 2 from n4
     received VIEW-CHANGE for view 2 from n3
     timer expired with 4 pending request(s); moving towards view 3
     VIEW-CHANGE to view 3 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 3 from n7
-    received VIEW-CHANGE for view 3 from n4
     received VIEW-CHANGE for view 3 from n6
+    received VIEW-CHANGE for view 3 from n7
     received VIEW-CHANGE for view 3 from n3
+    received VIEW-CHANGE for view 3 from n4
     entered view 3 (leader n3), replaying 0 pre-prepare(s)
     PP seq=1 digest=d04789e7 req=(A, B, 1)
     PP seq=2 digest=0fef15c1 req=(C, D, 1)
@@ -1974,7 +1697,7 @@ executed=4 pre-prepares-sent=0 view-changes-sent=2 new-views-sent=0 invalid-sign
     executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
 
 -- PrintLog(n6) --
-node=n6 alive=false view=3 leader=n3 byzantine=none
+node=n6 alive=true view=3 leader=n3 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=2 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=3  status=E  digest=d04789e7 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=3  status=E  digest=0fef15c1 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
@@ -1985,18 +1708,18 @@ executed=4 pre-prepares-sent=0 view-changes-sent=2 new-views-sent=0 invalid-sign
     PP seq=2 digest=0fef15c1 req=(C, D, 1)
     PP seq=3 digest=2fb0e2ed req=(E, F, 1)
     PP seq=4 digest=df1b14bf req=(G, H, 1)
-    received VIEW-CHANGE for view 2 from n5
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 2 from n7
+    received VIEW-CHANGE for view 2 from n5
     received VIEW-CHANGE for view 2 from n4
     received VIEW-CHANGE for view 2 from n3
+    received VIEW-CHANGE for view 2 from n7
+    timer expired with 4 pending request(s); moving towards view 3
+    VIEW-CHANGE to view 3 with 0 prepared certificate(s)
     received VIEW-CHANGE for view 3 from n4
+    received VIEW-CHANGE for view 3 from n3
     received VIEW-CHANGE for view 3 from n7
     received VIEW-CHANGE for view 3 from n5
-    f+1 view-change messages seen for view 3; joining
-    VIEW-CHANGE to view 3 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 3 from n3
     entered view 3 (leader n3), replaying 0 pre-prepare(s)
     PP seq=1 digest=d04789e7 req=(A, B, 1)
     PP seq=2 digest=0fef15c1 req=(C, D, 1)
@@ -2008,7 +1731,7 @@ executed=4 pre-prepares-sent=0 view-changes-sent=2 new-views-sent=0 invalid-sign
     executed seq=4 (G, H, 1) -> SUCCESS balance(G)=9
 
 -- PrintLog(n7) --
-node=n7 alive=false view=3 leader=n3 byzantine=none
+node=n7 alive=true view=3 leader=n3 byzantine=none
 executed=4 pre-prepares-sent=0 view-changes-sent=2 new-views-sent=0 invalid-signatures-dropped=0 in-dark-drops=0 other-rejects=0 foreign-epoch-dropped=0
   seq=1   view=3  status=E  digest=d04789e7 req=(A, B, 1)      client=A ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
   seq=2   view=3  status=E  digest=0fef15c1 req=(C, D, 1)      client=C ts=1 prepares-collected=0 commits-collected=0 prepare-certificate=5
@@ -2022,15 +1745,15 @@ executed=4 pre-prepares-sent=0 view-changes-sent=2 new-views-sent=0 invalid-sign
     timer expired with 4 pending request(s); moving towards view 2
     VIEW-CHANGE to view 2 with 0 prepared certificate(s)
     received VIEW-CHANGE for view 2 from n4
-    received VIEW-CHANGE for view 2 from n5
-    received VIEW-CHANGE for view 2 from n6
     received VIEW-CHANGE for view 2 from n3
+    received VIEW-CHANGE for view 2 from n6
+    received VIEW-CHANGE for view 2 from n5
     timer expired with 4 pending request(s); moving towards view 3
     VIEW-CHANGE to view 3 with 0 prepared certificate(s)
-    received VIEW-CHANGE for view 3 from n4
     received VIEW-CHANGE for view 3 from n5
-    received VIEW-CHANGE for view 3 from n6
     received VIEW-CHANGE for view 3 from n3
+    received VIEW-CHANGE for view 3 from n4
+    received VIEW-CHANGE for view 3 from n6
     entered view 3 (leader n3), replaying 0 pre-prepare(s)
     PP seq=1 digest=d04789e7 req=(A, B, 1)
     PP seq=2 digest=0fef15c1 req=(C, D, 1)

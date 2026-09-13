@@ -12,6 +12,7 @@ package keys
 import (
 	"crypto/ed25519"
 	"crypto/sha256"
+	"slices"
 	"sync"
 
 	"pbftbank/internal/msg"
@@ -56,11 +57,11 @@ func SignAs(id string, m msg.Signable) []byte {
 	return ed25519.Sign(Private(id), m.SignBytes())
 }
 
-// Verify checks the signature carried by m against the public key of the
-// identity named inside m.
+// Verify checks the signature carried by m against a registered replica or
+// client key. Deriving a key for a test identity does not register that identity.
 func Verify(m msg.Signable, sig []byte) bool {
 	signer := m.Signer()
-	if signer == "" {
+	if !msg.IsReplica(signer) && !slices.Contains(msg.ClientIDs(), signer) {
 		return false
 	}
 	if len(sig) != ed25519.SignatureSize {

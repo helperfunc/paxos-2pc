@@ -159,6 +159,12 @@ func (n *Node) newViewDumpsLocked() []msg.NewViewDump {
 					Summary: summary, NumPrepares: len(p.Prepares),
 				})
 			}
+			for _, p := range vc.FastP {
+				vd.FastVotes = append(vd.FastVotes, msg.PreparedDump{
+					Seq: p.Vote.Seq, View: p.Vote.View, Digest: msg.Short(p.Vote.Digest),
+					Summary: p.PrePrep.Req.String(), NumPrepares: 1,
+				})
+			}
 			d.ViewChanges = append(d.ViewChanges, vd)
 		}
 		for _, pp := range nv.O {

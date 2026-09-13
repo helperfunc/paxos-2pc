@@ -25,7 +25,7 @@ func newFastPathNode(t *testing.T, id string, wait time.Duration) (*Node, *trans
 // replicas' prepares.
 func fullPrepareCert(leader string, pp *msg.PrePrepare, from ...string) *msg.FullPrepareCert {
 	c := &msg.FullPrepareCert{
-		Epoch: pp.Epoch, View: pp.View, Seq: pp.Seq, Digest: pp.Digest, PrePrep: pp,
+		Epoch: pp.Epoch, View: pp.View, Seq: pp.Seq, Digest: pp.Digest,
 		Prepares: preparesIn(pp.Epoch, pp.View, pp.Seq, pp.Digest, from...), From: leader,
 	}
 	c.Sig = keys.SignAs(leader, c)
@@ -179,6 +179,20 @@ func TestTheCollectorFallsBackWhenAPrepareIsMissing(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("the collector sent no certificate at all after the fast-path wait")
 	}
+	n.mu.Lock()
+	epoch, fallbacks := n.epoch, n.stats.FastPathFallback
+	n.mu.Unlock()
+	if fallbacks != 1 {
+		t.Fatalf("fallbacks = %d after the timeout sent a prepare certificate, want 1", fallbacks)
+	}
+	// A timer callback for an already-issued certificate must not count again.
+	n.fastPathExpired(epoch, 1, 1)
+	n.mu.Lock()
+	fallbacks = n.stats.FastPathFallback
+	n.mu.Unlock()
+	if fallbacks != 1 {
+		t.Fatalf("fallbacks = %d after a stale timeout, want 1", fallbacks)
+	}
 }
 
 // TestTheCollectorTakesTheFastPathWithEveryPrepare is the same setup with the
@@ -220,6 +234,12 @@ func TestTheCollectorTakesTheFastPathWithEveryPrepare(t *testing.T) {
 	}
 	if got := statusOf(n, 1); got != StatusE {
 		t.Errorf("the collector's own status = %s, want E", got)
+	}
+	n.mu.Lock()
+	fallbacks := n.stats.FastPathFallback
+	n.mu.Unlock()
+	if fallbacks != 0 {
+		t.Errorf("fallbacks = %d after taking the fast path, want 0", fallbacks)
 	}
 }
 

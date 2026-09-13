@@ -5,6 +5,7 @@
 package client
 
 import (
+	"context"
 	"fmt"
 	"sync"
 	"time"
@@ -24,14 +25,24 @@ type Outcome struct {
 	Replies  int
 	Attempts int
 	ReadPath string // "read-only", "consensus" or "read-only -> consensus"
-	Latency  time.Duration
-	// GaveUp says which half of the retry rule ended an abandoned request. It
-	// is empty for a request that was answered.
+	// Latency starts when the hub accepts an eligible request, before its
+	// timestamp and signature, and ends at a verified reply quorum (or local
+	// abandonment). Retries and read-only fallback keep the same start time;
+	// producer staggering and waiting for a previous request are excluded.
+	Latency time.Duration
+	// GaveUp explains why a request was abandoned or a row was skipped. It is
+	// empty for a request that was answered.
 	GaveUp string
+	// Skipped identifies a row that was never transmitted. Its request is an
+	// unsigned description with timestamp zero, rather than a protocol request.
+	Skipped bool
 }
 
 // String renders the outcome for the driver's per-set summary.
 func (o Outcome) String() string {
+	if o.Skipped {
+		return fmt.Sprintf("%-14s %-8s SKIPPED (%s)", o.Req.String(), o.Req.Client, o.GaveUp)
+	}
 	if !o.OK {
 		if o.GaveUp == "" {
 			return fmt.Sprintf("%-14s %-8s NO REPLY after %d attempt(s)", o.Req.String(), o.Req.Client, o.Attempts)
@@ -39,9 +50,9 @@ func (o Outcome) String() string {
 		return fmt.Sprintf("%-14s %-8s NO REPLY after %d attempt(s) (%s)",
 			o.Req.String(), o.Req.Client, o.Attempts, o.GaveUp)
 	}
-	return fmt.Sprintf("%-14s %-8s %-28s balance(%s)=%-3d view=%d replies=%d attempts=%d %s (%.0fms)",
+	return fmt.Sprintf("%-14s %-8s %-28s balance(%s)=%-3d view=%d replies=%d attempts=%d %s (%.1fms)",
 		o.Req.String(), o.Req.Client, o.Result, o.Req.Sender, o.Balance, o.View, o.Replies,
-		o.Attempts, o.ReadPath, float64(o.Latency.Microseconds())/1000.0)
+		o.Attempts, o.ReadPath, float64(o.Latency)/float64(time.Millisecond))
 }
 
 type inflight struct {
@@ -65,6 +76,9 @@ type state struct {
 	ts   int64
 	view int
 	cur  *inflight
+	// A local abandonment is not a replica response. Keep this client halted
+	// until the next reset instead of issuing another request on its behalf.
+	halted string
 }
 
 // Hub owns the ten clients and the single client-side transport endpoint.
@@ -153,17 +167,12 @@ func (h *Hub) Reset(verbose bool, epoch int) {
 	h.lastReply = time.Now()
 	for _, c := range h.clients {
 		if c.cur != nil {
-			// Unblock a Submit that is still waiting, so that a set which was
-			// cut short by the deadline cannot leak a goroutine.
-			if c.cur.timer != nil {
-				c.cur.timer.Stop()
-			}
-			c.cur.done <- Outcome{Req: c.cur.req, OK: false, Attempts: c.cur.attempts,
-				ReadPath: readPath(c.cur), Latency: time.Since(c.cur.start)}
+			h.abandonLocked(c, c.cur, "client reset")
 		}
 		c.ts = 0
 		c.view = 1
 		c.cur = nil
+		c.halted = ""
 	}
 	h.verbose = verbose
 }
@@ -194,39 +203,85 @@ func (h *Hub) SetTimings(timeout time.Duration, minAttempts int, stallWindow tim
 	}
 }
 
-// Submit issues one request on behalf of client id and blocks until the
-// request completes or the client gives up.
-func (h *Hub) Submit(id string, t msg.ReqType, sender, receiver string, amount int) Outcome {
+// Generation identifies the current reset. A producer must capture it before
+// starting work and use SubmitContext to keep old work out of a later reset.
+func (h *Hub) Generation() int {
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.epoch
+}
+
+// Submit issues one request in the current generation. Workload producers that
+// can outlive a reset should use SubmitContext with a captured generation.
+func (h *Hub) Submit(id string, t msg.ReqType, sender, receiver string, amount int) Outcome {
+	return h.SubmitContext(context.Background(), h.Generation(), id, t, sender, receiver, amount)
+}
+
+// SubmitContext blocks until a replica quorum answers, the retry rule gives up,
+// or ctx is cancelled. Cancellation stops retransmission before returning.
+func (h *Hub) SubmitContext(ctx context.Context, generation int, id string, t msg.ReqType, sender, receiver string, amount int) Outcome {
+	h.mu.Lock()
+	newRequest := func() *msg.Request {
+		return &msg.Request{
+			Epoch:    h.setEpoch,
+			Client:   id,
+			Type:     t,
+			Sender:   sender,
+			Receiver: receiver,
+			Amount:   amount,
+		}
+	}
+	reject := func(reason string) Outcome {
+		req := newRequest()
+		h.mu.Unlock()
+		return Outcome{Req: req, Skipped: true, GaveUp: reason}
+	}
+	if generation != h.epoch {
+		return reject("submission belongs to an earlier reset")
+	}
+	if err := ctx.Err(); err != nil {
+		return reject(err.Error())
+	}
 	c, ok := h.clients[id]
 	if !ok {
-		h.mu.Unlock()
-		return Outcome{}
+		return reject("unknown client")
 	}
+	if c.halted != "" {
+		return reject("previous request has no reply: " + c.halted)
+	}
+	if c.cur != nil {
+		return reject("previous request is still awaiting a reply")
+	}
+	start := time.Now()
 	c.ts++
-	req := &msg.Request{
-		Epoch:     h.setEpoch,
-		Client:    id,
-		Type:      t,
-		Sender:    sender,
-		Receiver:  receiver,
-		Amount:    amount,
-		Timestamp: c.ts,
-	}
+	req := newRequest()
+	req.Timestamp = c.ts
 	req.Sig = keys.Sign(req)
 	fl := &inflight{
 		req:      req,
 		readOnly: t.IsReadOnly(),
 		replies:  map[string]*msg.Reply{},
 		attempts: 1, // the dispatch below is the first attempt
-		start:    time.Now(),
+		start:    start,
 		done:     make(chan Outcome, 1),
 	}
 	c.cur = fl
 	h.dispatchLocked(c, fl)
 	h.armLocked(c, fl)
 	h.mu.Unlock()
-	return <-fl.done
+	select {
+	case o := <-fl.done:
+		return o
+	case <-ctx.Done():
+		h.mu.Lock()
+		if c.cur == fl {
+			h.abandonLocked(c, fl, ctx.Err().Error())
+		}
+		h.mu.Unlock()
+		// A reply or reset may have won the race with cancellation. Return the
+		// one outcome that completed this request, whichever happened first.
+		return <-fl.done
+	}
 }
 
 // dispatchLocked sends the request out according to the phase the client is in.
@@ -254,10 +309,10 @@ func (h *Hub) armLocked(c *state, fl *inflight) {
 	gen := fl.gen
 	epoch := h.epoch
 	id := c.id
-	fl.timer = time.AfterFunc(h.timeout, func() { h.onTimeout(id, gen, epoch) })
+	fl.timer = time.AfterFunc(h.timeout, func() { h.onTimeout(id, fl, gen, epoch) })
 }
 
-func (h *Hub) onTimeout(id string, gen, epoch int) {
+func (h *Hub) onTimeout(id string, expected *inflight, gen, epoch int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	if h.epoch != epoch {
@@ -265,7 +320,7 @@ func (h *Hub) onTimeout(id string, gen, epoch int) {
 	}
 	c := h.clients[id]
 	fl := c.cur
-	if fl == nil || fl.gen != gen {
+	if fl == nil || fl != expected || fl.gen != gen {
 		return
 	}
 	if fl.readOnly {
@@ -291,10 +346,7 @@ func (h *Hub) onTimeout(id string, gen, epoch int) {
 			fmt.Printf("[client %s] giving up on %s after %d attempt(s): %s\n",
 				id, fl.req.String(), fl.attempts, why)
 		}
-		h.finishLocked(c, fl, Outcome{
-			Req: fl.req, OK: false, Attempts: fl.attempts, GaveUp: why,
-			View: c.view, ReadPath: readPath(fl), Latency: time.Since(fl.start),
-		})
+		h.abandonLocked(c, fl, why)
 		return
 	}
 	fl.attempts++
@@ -345,17 +397,25 @@ func (h *Hub) finishLocked(c *state, fl *inflight, o Outcome) {
 	fl.done <- o
 }
 
+func (h *Hub) abandonLocked(c *state, fl *inflight, reason string) {
+	c.halted = reason
+	h.finishLocked(c, fl, Outcome{
+		Req: fl.req, Attempts: fl.attempts, GaveUp: reason,
+		View: c.view, ReadPath: readPath(fl), Latency: time.Since(fl.start),
+	})
+}
+
 // deliver handles one reply.
 func (h *Hub) deliver(env *msg.Envelope) {
-	if env.Kind != msg.KindReply || env.Reply == nil {
+	if env == nil || env.Kind != msg.KindReply || env.Reply == nil {
 		return
 	}
 	r := env.Reply
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !keys.Verify(r, r.Sig) {
+	if !msg.IsReplica(r.From) || !keys.Verify(r, r.Sig) {
 		if h.verbose {
-			fmt.Printf("[client] dropped REPLY from %s: invalid signature\n", r.From)
+			fmt.Printf("[client] dropped REPLY from %s: unknown replica or invalid signature\n", r.From)
 		}
 		return
 	}

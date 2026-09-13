@@ -73,20 +73,23 @@ func (d *Driver) PrintBench(res bench.Result) {
 		c.Mix.Amalgamate, c.Mix.Balance, c.Mix.DepositChecking, c.Mix.SendPayment,
 		c.Mix.TransactSavings, c.Mix.WriteCheck)
 	d.printf("\n")
-	d.printf("elapsed:      %s\n", res.Elapsed.Round(time.Millisecond))
+	d.printf("elapsed:      %s\n", ms(res.Elapsed))
 	d.printf("throughput:   %.1f operations/s\n", res.Throughput)
 	d.printf("latency:      mean %s, median %s, p99 %s\n",
 		ms(res.Mean), ms(res.Median), ms(res.P99))
 	d.printf("outcomes:     %d succeeded, %d failed, %d unanswered (failure rate %.1f%%)\n",
 		res.Succeeded, res.Failed, res.NoReply, res.FailureRate()*100)
+	if res.Skipped > 0 {
+		d.printf("              %d issued, %d skipped after a client received no reply\n", res.Issued, res.Skipped)
+	}
 	d.printf("hot-set share: %.1f%% of operations addressed the hot set (configured %.0f%%)\n",
 		res.HotFraction()*100, c.HotFraction*100)
 
-	d.printf("\n%-18s %7s %7s %7s %7s %10s %10s\n",
-		"transaction", "issued", "ok", "failed", "noreply", "mean", "p99")
+	d.printf("\n%-18s %7s %7s %7s %7s %7s %10s %10s\n",
+		"transaction", "issued", "ok", "failed", "noreply", "skipped", "mean", "p99")
 	for _, st := range res.ByType {
-		d.printf("%-18s %7d %7d %7d %7d %10s %10s\n",
-			st.Name, st.Issued, st.Succeeded, st.Failed, st.NoReply, ms(st.Mean), ms(st.P99))
+		d.printf("%-18s %7d %7d %7d %7d %7d %10s %10s\n",
+			st.Name, st.Issued, st.Succeeded, st.Failed, st.NoReply, st.Skipped, ms(st.Mean), ms(st.P99))
 	}
 
 	// Money is only conserved over the transactions that move it; the deposits
@@ -107,5 +110,5 @@ func (d *Driver) PrintBench(res bench.Result) {
 }
 
 func ms(d time.Duration) string {
-	return fmt.Sprintf("%.1fms", float64(d.Microseconds())/1000.0)
+	return fmt.Sprintf("%.1fms", float64(d)/float64(time.Millisecond))
 }

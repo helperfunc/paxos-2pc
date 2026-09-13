@@ -34,6 +34,10 @@ func PartyIndex(id string) int {
 	return 0
 }
 
+// IsReplica reports whether id belongs to the configured consensus group.
+// A valid signature alone does not grant a client or another identity a vote.
+func IsReplica(id string) bool { return PartyIndex(id) != 0 }
+
 // PreparedStatement is what a PREPARE asserts, as a digest for the threshold
 // signature to sign: this replica is prepared for (seq, digest) in (epoch,
 // view). It deliberately does not name the signer -- every replica signs the
@@ -352,14 +356,12 @@ func (m *Prepare) SignBytes() []byte {
 func (m *Prepare) Signer() string { return m.From }
 
 // PrepareCert carries 2f+1 matching prepares back to every replica. The
-// originating pre-prepare travels with it so that a replica which missed the
-// pre-prepare can still adopt the request.
+// votes apply only to an independently accepted matching pre-prepare.
 type PrepareCert struct {
-	Epoch   int
-	View    int
-	Seq     int
-	Digest  string
-	PrePrep *PrePrepare
+	Epoch  int
+	View   int
+	Seq    int
+	Digest string
 	// Exactly one of these carries the proof. With threshold signatures off,
 	// Prepares holds the 2f+1 individual votes and the certificate is O(n)
 	// bytes; with them on, ThreshSig is one combined RSA signature over
@@ -393,11 +395,10 @@ func (m *PrepareCert) Signer() string { return m.From }
 // The count is in the signed body so that a collector cannot re-label a plain
 // quorum certificate as a full one.
 type FullPrepareCert struct {
-	Epoch   int
-	View    int
-	Seq     int
-	Digest  string
-	PrePrep *PrePrepare
+	Epoch  int
+	View   int
+	Seq    int
+	Digest string
 	// The individual prepares of all 3f+1 replicas, or one signature under the
 	// n-of-n threshold key over AllPreparedStatement -- which cannot be
 	// produced at all unless every replica contributed a share, and so proves
@@ -666,6 +667,13 @@ type Prepared struct {
 	ThreshSig []byte
 }
 
+// FastPrepared is the sender's own last fast-path vote for a slot. It is
+// evidence for optimistic recovery, not an ordinary prepared certificate.
+type FastPrepared struct {
+	PrePrep *PrePrepare
+	Vote    *Prepare
+}
+
 // ViewChange asks to move to view NewView. MinS is the sequence number of the
 // sender's latest stable checkpoint, C is the certificate that proves it
 // (2f+1 matching CHECKPOINT messages), and P holds only what the sender
@@ -680,6 +688,7 @@ type ViewChange struct {
 	MinSDigst string
 	C         []*Checkpoint
 	P         []*Prepared
+	FastP     []*FastPrepared
 	From      string
 	Sig       []byte
 }
@@ -695,13 +704,33 @@ func (m *ViewChange) SignBytes() []byte {
 	e.S(m.From)
 	e.I(int64(len(m.C)))
 	for _, c := range m.C {
+		if c == nil {
+			e.I(0)
+			continue
+		}
+		e.I(1)
 		e.S(c.From)
 	}
 	e.I(int64(len(m.P)))
 	for _, p := range m.P {
+		if p == nil {
+			e.I(0)
+			continue
+		}
+		e.I(1)
 		e.I(int64(p.Seq))
 		e.I(int64(p.View))
 		e.S(p.Digest)
+	}
+	e.I(int64(len(m.FastP)))
+	for _, p := range m.FastP {
+		if p == nil || p.Vote == nil || p.PrePrep == nil {
+			e.I(0)
+			continue
+		}
+		e.I(1)
+		e.B(p.Vote.SignBytes())
+		e.B(p.PrePrep.SignBytes())
 	}
 	return e.Bytes()
 }
@@ -729,11 +758,22 @@ func (m *NewView) SignBytes() []byte {
 	e.S(m.From)
 	e.I(int64(len(m.V)))
 	for _, v := range m.V {
+		if v == nil {
+			e.I(0)
+			continue
+		}
+		e.I(1)
 		e.S(v.From)
 		e.I(int64(v.NewView))
 	}
 	e.I(int64(len(m.O)))
 	for _, o := range m.O {
+		if o == nil {
+			e.I(0)
+			continue
+		}
+		e.I(1)
+		e.I(int64(o.View))
 		e.I(int64(o.Seq))
 		e.S(o.Digest)
 	}
@@ -828,6 +868,9 @@ type Envelope struct {
 // false if it carries nothing. The envelope itself is unsigned, so the epoch is
 // always read from the signed body.
 func (e *Envelope) PayloadEpoch() (int, bool) {
+	if e == nil {
+		return 0, false
+	}
 	switch e.Kind {
 	case KindRequest, KindReadRequest:
 		if e.Request != nil {

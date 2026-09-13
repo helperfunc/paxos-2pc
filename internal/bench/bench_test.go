@@ -170,12 +170,12 @@ func (s *stubSubmitter) Submit(id string, t msg.ReqType, sender, receiver string
 	time.Sleep(time.Millisecond)
 	req := &msg.Request{Client: id, Type: t, Sender: sender, Receiver: receiver, Amount: amount}
 	if s.dropEach > 0 && n%s.dropEach == 0 {
-		return client.Outcome{Req: req, OK: false, GaveUp: "stub"}
+		return client.Outcome{Req: req, OK: false, GaveUp: "stub", Latency: time.Millisecond}
 	}
 	if s.failEach > 0 && n%s.failEach == 0 {
-		return client.Outcome{Req: req, OK: true, Result: "FAILED (insufficient checking)"}
+		return client.Outcome{Req: req, OK: true, Result: "FAILED (insufficient checking)", Latency: time.Millisecond}
 	}
-	return client.Outcome{Req: req, OK: true, Result: "SUCCESS"}
+	return client.Outcome{Req: req, OK: true, Result: "SUCCESS", Latency: time.Millisecond}
 }
 
 // TestRunAccountsForEveryOutcome checks the measurement itself: every operation
@@ -187,33 +187,34 @@ func TestRunAccountsForEveryOutcome(t *testing.T) {
 	sub := &stubSubmitter{failEach: 5, dropEach: 25}
 	res := Run(cfg, sub)
 
-	if res.Issued != cfg.Ops {
-		t.Errorf("issued %d, want %d", res.Issued, cfg.Ops)
+	if res.Issued+res.Skipped != cfg.Ops {
+		t.Errorf("issued %d and skipped %d, want %d total", res.Issued, res.Skipped, cfg.Ops)
 	}
-	if got := res.Succeeded + res.Failed + res.NoReply; got != cfg.Ops {
-		t.Errorf("the outcomes add up to %d, want %d", got, cfg.Ops)
+	if got := res.Succeeded + res.Failed + res.NoReply; got != res.Issued {
+		t.Errorf("the outcomes add up to %d, want %d issued", got, res.Issued)
 	}
 	if res.Failed == 0 || res.NoReply == 0 {
 		t.Errorf("the stub refused every fifth and dropped every twenty-fifth, but the result "+
 			"has %d failed and %d unanswered", res.Failed, res.NoReply)
 	}
-	wantRate := float64(res.Failed+res.NoReply) / float64(cfg.Ops)
+	wantRate := float64(res.Failed+res.NoReply) / float64(res.Issued)
 	if math.Abs(res.FailureRate()-wantRate) > 1e-9 {
 		t.Errorf("failure rate = %v, want %v", res.FailureRate(), wantRate)
 	}
 
-	var issued, ok, failed, noreply int
+	var issued, ok, failed, noreply, skipped int
 	for _, st := range res.ByType {
 		issued += st.Issued
 		ok += st.Succeeded
 		failed += st.Failed
 		noreply += st.NoReply
+		skipped += st.Skipped
 		if st.Issued != st.Succeeded+st.Failed+st.NoReply {
 			t.Errorf("%s: %d issued but %d+%d+%d accounted for",
 				st.Name, st.Issued, st.Succeeded, st.Failed, st.NoReply)
 		}
 	}
-	if issued != cfg.Ops || ok != res.Succeeded || failed != res.Failed || noreply != res.NoReply {
+	if issued != res.Issued || ok != res.Succeeded || failed != res.Failed || noreply != res.NoReply || skipped != res.Skipped {
 		t.Errorf("the per-type rows do not add up to the totals")
 	}
 	if res.Mean <= 0 || res.Median <= 0 || res.P99 < res.Median {
@@ -225,6 +226,30 @@ func TestRunAccountsForEveryOutcome(t *testing.T) {
 	}
 	if hf := res.HotFraction(); hf < 0.85 || hf > 0.95 {
 		t.Errorf("measured hot-set share %.2f, want about the configured 0.90", hf)
+	}
+}
+
+func TestNoReplyStopsOnlyTheAffectedBenchmarkClient(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Clients = 2
+	cfg.Ops = 8
+	seen := map[string]int{}
+	var mu sync.Mutex
+	sub := submitterFunc(func(id string, typ msg.ReqType, sender, receiver string, amount int) client.Outcome {
+		mu.Lock()
+		seen[id]++
+		mu.Unlock()
+		if id == "A" {
+			return client.Outcome{GaveUp: "no reply", Latency: time.Millisecond}
+		}
+		return client.Outcome{OK: true, Result: "SUCCESS", Latency: time.Millisecond}
+	})
+	res := Run(cfg, sub)
+	if seen["A"] != 1 || seen["B"] != 4 {
+		t.Fatalf("closed-loop clients issued the wrong rows: %v", seen)
+	}
+	if res.Issued != 5 || res.Succeeded != 4 || res.NoReply != 1 || res.Skipped != 3 {
+		t.Fatalf("incomplete workload was not accounted for: %+v", res)
 	}
 }
 
@@ -240,7 +265,7 @@ func TestRunUsesTheConfiguredConcurrency(t *testing.T) {
 		mu.Lock()
 		seen[id]++
 		mu.Unlock()
-		return client.Outcome{Req: &msg.Request{Client: id}, OK: true, Result: "SUCCESS"}
+		return client.Outcome{Req: &msg.Request{Client: id}, OK: true, Result: "SUCCESS", Latency: time.Millisecond}
 	})
 	Run(cfg, sub)
 	if len(seen) != 3 {
@@ -253,6 +278,61 @@ func TestRunUsesTheConfiguredConcurrency(t *testing.T) {
 		if !strings.Contains(strings.Join(msg.ClientIDs(), ""), id) {
 			t.Errorf("unknown client identity %q", id)
 		}
+	}
+}
+
+func TestRunUsesOutcomeLatencyAndOnlyAnsweredOperations(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.Clients, cfg.Ops = 1, 5
+	cfg.Mix = Mix{DepositChecking: 100}
+	const failedLatency = 2*time.Millisecond + 875*time.Nanosecond
+	const successLatency = 9*time.Millisecond + 250*time.Nanosecond
+	wantMean := (failedLatency + successLatency) / 3
+	for _, delay := range []time.Duration{0, 3 * time.Millisecond} {
+		t.Run(delay.String(), func(t *testing.T) {
+			outcomes := []client.Outcome{
+				{OK: true, Result: "SUCCESS", Latency: 0},
+				{OK: true, Result: "FAILED (insufficient checking)", Latency: failedLatency},
+				{OK: true, Result: "SUCCESS", Latency: successLatency},
+				{GaveUp: "no quorum", Latency: time.Hour},
+			}
+			calls := 0
+			sub := submitterFunc(func(string, msg.ReqType, string, string, int) client.Outcome {
+				// Scheduling/adapter delay belongs to workload elapsed, while
+				// the hub's reported latency already ends at the reply quorum.
+				time.Sleep(delay)
+				out := outcomes[calls]
+				calls++
+				return out
+			})
+			res := Run(cfg, sub)
+			if calls != 4 || res.Issued != 4 || res.Succeeded != 2 || res.Failed != 1 || res.NoReply != 1 || res.Skipped != 1 {
+				t.Fatalf("answered, abandoned and skipped operations were miscounted: calls=%d result=%+v", calls, res)
+			}
+			if res.Mean != wantMean || res.Median != failedLatency || res.P99 != successLatency {
+				t.Errorf("latencies must use exact Outcome values, including zero: mean=%s median=%s p99=%s", res.Mean, res.Median, res.P99)
+			}
+			if len(res.ByType) != 1 {
+				t.Fatalf("got %d type rows, want one", len(res.ByType))
+			}
+			st := res.ByType[0]
+			if len(st.latencies) != 3 || st.Mean != wantMean || st.P99 != successLatency || st.Issued != 4 || st.Succeeded != 2 || st.Failed != 1 || st.NoReply != 1 || st.Skipped != 1 {
+				t.Errorf("per-type accounting differs from the same answered samples: %+v", st)
+			}
+			if res.Elapsed < time.Duration(calls)*delay {
+				t.Errorf("elapsed %s excluded part of the %s submit-wrapper delay", res.Elapsed, time.Duration(calls)*delay)
+			}
+			wantThroughput := 0.0
+			if res.Elapsed > 0 {
+				wantThroughput = 3 / res.Elapsed.Seconds()
+			}
+			if res.Throughput != wantThroughput {
+				t.Errorf("throughput = %v, want replied operations / unrounded elapsed = %v", res.Throughput, wantThroughput)
+			}
+			if res.FailureRate() != 0.5 {
+				t.Errorf("failure rate = %v, want both the refusal and no reply / issued", res.FailureRate())
+			}
+		})
 	}
 }
 

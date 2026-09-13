@@ -3,6 +3,7 @@ package node
 import (
 	"fmt"
 	"sort"
+	"time"
 
 	"pbftbank/internal/keys"
 	"pbftbank/internal/msg"
@@ -28,22 +29,12 @@ import (
 //     that simply missed a run of pre-prepares, sees the others' checkpoints and
 //     fetches the state behind one of them.
 //
-// Two thresholds appear below and they are deliberately different:
-//
-//   - A checkpoint is *stable* at n when the replica holds 2f+1 CHECKPOINTs for
-//     n that agree on d. That is a strong certificate, and it is what a
-//     VIEW-CHANGE carries: min-s must be a point no honest replica can be talked
-//     out of.
-//   - A *state transfer* is triggered by f+1 matching CHECKPOINTs above the
-//     replica's own execution point. f+1 is enough because at least one of them
-//     is honest, and an honest replica only ever checkpoints a state it actually
-//     executed; the fetched state is then re-digested and compared with d before
-//     it is installed, so a faulty peer can only fail to help, never mislead.
-//     This is PBFT's own rule for state transfer, and it is what the weaker
-//     one is for: in set 4 the in-dark n6 can only ever hear from four replicas,
-//     because the seventh is not live and the leader is the one hiding from it,
-//     so a 2f+1 rule would leave it stranded exactly where the mechanism is
-//     supposed to rescue it.
+// Both stability and state recovery require 2f+1 matching CHECKPOINTs from
+// distinct authenticated replicas, as in the stable-checkpoint proof in PBFT
+// sections 4.3-4.4. A lagging replica obtains that proof from individual
+// checkpoints or a validated VIEW-CHANGE/NEW-VIEW certificate before fetching
+// state. Installation also requires the proof and a matching state digest.
+// Fewer checkpoint messages do not authorize installing a peer's state.
 
 // snapshot is the state a replica checkpointed at one sequence number. Copies
 // are kept for every checkpoint, not just the latest, because a peer that is
@@ -65,10 +56,17 @@ type checkpointState struct {
 	stableSeq  int
 	stableDig  string
 	stableCert []*msg.Checkpoint
-	// fetching[n] is set while a STATE-REQUEST for n is outstanding, so that a
-	// replica does not ask every peer at once.
-	fetching  map[int]bool
+	// Every transfer attempt expires; losing a request or response cannot
+	// suppress recovery permanently. Attempts also remember donors already
+	// contacted so newly received votes can add donors without a request storm.
+	fetching  map[int]*stateTransfer
 	transfers []string
+}
+
+type stateTransfer struct {
+	digest string
+	donors map[string]bool
+	timer  *time.Timer
 }
 
 func newCheckpointState(period int) *checkpointState {
@@ -77,7 +75,7 @@ func newCheckpointState(period int) *checkpointState {
 		own:      map[int]*msg.Checkpoint{},
 		msgs:     map[int]map[string]*msg.Checkpoint{},
 		snaps:    map[int]*snapshot{},
-		fetching: map[int]bool{},
+		fetching: map[int]*stateTransfer{},
 	}
 }
 
@@ -97,26 +95,31 @@ func (n *Node) checkpointingLocked() bool {
 // stateLocked renders the replica's current state in the canonical form the
 // checkpoint digest is taken over.
 func (n *Node) stateLocked() msg.State {
+	return stateFromTables(n.balances, n.lastTS, n.lastReply)
+}
+
+func stateFromTables(balances map[string]int, lastTS map[string]int64, lastReply map[string]execResult) msg.State {
 	// Every key in the datastore, sorted, not just the ten CSV clients: a
 	// SmallBank run (smallbank.go) puts its accounts in the same store, and a
 	// checkpoint has to cover the whole state or a replica that installs one
 	// would silently lose the accounts it did not mention.
-	keys := make([]string, 0, len(n.balances))
-	for k := range n.balances {
+	keys := make([]string, 0, len(balances))
+	for k := range balances {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	st := msg.State{Clients: keys}
 	for _, k := range keys {
-		st.Balances = append(st.Balances, n.balances[k])
+		st.Balances = append(st.Balances, balances[k])
 	}
-	clients := msg.ClientIDs()
+	clients := make([]string, 0, len(lastTS))
+	for client := range lastTS {
+		clients = append(clients, client)
+	}
+	sort.Strings(clients)
 	for _, c := range clients {
-		ts, ok := n.lastTS[c]
-		if !ok {
-			continue
-		}
-		r := n.lastReply[c]
+		ts := lastTS[c]
+		r := lastReply[c]
 		st.Replies = append(st.Replies, msg.ClientState{
 			Client: c, Timestamp: ts, Result: r.result, Balance: r.balance,
 		})
@@ -161,8 +164,12 @@ func (n *Node) handleCheckpoint(cp *msg.Checkpoint) {
 	if cp == nil || n.chk == nil || n.chk.period <= 0 {
 		return
 	}
-	if cp.Seq <= 0 {
+	if cp.Seq <= 0 || cp.Digest == "" || !msg.IsReplica(cp.From) {
 		n.stats.Rejected++
+		return
+	}
+	if cp.Epoch != n.setEpoch {
+		n.stats.ForeignEpoch++
 		return
 	}
 	if !keys.Verify(cp, cp.Sig) {
@@ -174,6 +181,9 @@ func (n *Node) handleCheckpoint(cp *msg.Checkpoint) {
 }
 
 func (n *Node) recordCheckpointLocked(cp *msg.Checkpoint) {
+	if cp == nil || !msg.IsReplica(cp.From) || cp.Epoch != n.setEpoch || cp.Seq <= 0 || cp.Digest == "" {
+		return
+	}
 	m, ok := n.chk.msgs[cp.Seq]
 	if !ok {
 		m = map[string]*msg.Checkpoint{}
@@ -204,8 +214,8 @@ func (n *Node) matchingCheckpointsLocked(seq int) (string, []*msg.Checkpoint) {
 }
 
 // reviewCheckpointLocked acts on whatever the replica now knows about seq: it
-// records a newly stable checkpoint, and it starts a state transfer if a weak
-// certificate says the cluster is ahead of this replica.
+// records a newly stable checkpoint, and it starts a state transfer if that
+// certificate proves a checkpoint above this replica's execution point.
 func (n *Node) reviewCheckpointLocked(seq int) {
 	dig, cps := n.matchingCheckpointsLocked(seq)
 	if dig == "" {
@@ -217,6 +227,9 @@ func (n *Node) reviewCheckpointLocked(seq int) {
 		n.chk.stableCert = append([]*msg.Checkpoint(nil), cps[:msg.Quorum]...)
 		n.stats.StableCheckpoint = seq
 		n.event("checkpoint seq=%d digest=%s is stable (%d matching)", seq, msg.Short(dig), len(cps))
+		if !n.byz.Crash {
+			n.assignPendingLocked()
+		}
 	}
 	// A crashed replica records what it receives -- the specification asks for
 	// that -- but does nothing that advances the protocol, and installing a
@@ -227,14 +240,9 @@ func (n *Node) reviewCheckpointLocked(seq int) {
 	if n.byz.Crash {
 		return
 	}
-	// f+1 matching checkpoints above our execution point: somebody honest has
-	// executed further than we have, so fetch the state and catch up -- unless
-	// we are merely a moment behind and already hold everything we need to get
-	// there ourselves. Without that second test a replica whose commit
-	// certificate is still in flight would fetch state it was about to compute,
-	// skip the executions, and so never send the replies the clients are
-	// counting.
-	if len(cps) >= msg.WeakQuorum && seq > n.lastExec && !n.canReachLocked(seq) {
+	// Fetch only a certified stable checkpoint. If the whole intervening
+	// prefix is already committed locally, execute it normally instead.
+	if len(cps) >= msg.Quorum && seq > n.lastExec && !n.canReachLocked(seq) {
 		n.requestStateLocked(seq, dig, cps)
 	}
 }
@@ -263,29 +271,92 @@ func (n *Node) canReachLocked(seq int) bool {
 // this set. The first answer that digests to the certified value is installed
 // and the rest are dropped as already satisfied.
 func (n *Node) requestStateLocked(seq int, dig string, cps []*msg.Checkpoint) {
-	if n.chk.fetching[seq] {
+	if n.chk == nil || !n.alive || n.byz.Crash || seq <= n.lastExec || dig == "" {
 		return
+	}
+	c := n.chk
+	attempt := c.fetching[seq]
+	if attempt != nil && attempt.digest != dig {
+		n.cancelStateTransferLocked(seq)
+		attempt = nil
+	}
+	if attempt == nil {
+		attempt = &stateTransfer{digest: dig, donors: map[string]bool{}}
+		c.fetching[seq] = attempt
 	}
 	req := &msg.StateRequest{Epoch: n.setEpoch, Seq: seq, Digest: dig, From: n.id}
 	req.Sig = n.sign(req)
 	asked := 0
 	for _, cp := range cps {
-		if cp.From == n.id {
+		if cp == nil || !msg.IsReplica(cp.From) || cp.From == n.id ||
+			cp.Seq != seq || cp.Digest != dig || cp.Epoch != n.setEpoch || attempt.donors[cp.From] {
 			continue
 		}
+		attempt.donors[cp.From] = true
 		n.send(cp.From, &msg.Envelope{Kind: msg.KindStateRequest, From: n.id, StateRequest: req})
 		asked++
 	}
-	if asked == 0 {
+	if attempt.timer == nil {
+		// Bound each attempt independently of view-change backoff. A retry
+		// reconsiders the current certificate and all currently known donors.
+		delay := n.baseTO
+		if delay < 100*time.Millisecond {
+			delay = 100 * time.Millisecond
+		}
+		if delay > time.Second {
+			delay = time.Second
+		}
+		epoch := n.epoch
+		attempt.timer = time.AfterFunc(delay, func() {
+			n.retryStateTransfer(c, epoch, seq, attempt)
+		})
+	}
+	if asked > 0 {
+		n.event("behind at %d; asked %d replica(s) for the state of checkpoint seq=%d digest=%s",
+			n.lastExec, asked, seq, msg.Short(dig))
+	}
+}
+
+func (n *Node) retryStateTransfer(c *checkpointState, epoch, seq int, attempt *stateTransfer) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	if n.chk != c || n.epoch != epoch || c.fetching[seq] != attempt {
 		return
 	}
-	n.chk.fetching[seq] = true
-	n.event("behind at %d; asked %d replica(s) for the state of checkpoint seq=%d digest=%s",
-		n.lastExec, asked, seq, msg.Short(dig))
+	delete(c.fetching, seq)
+	if !n.alive || n.byz.Crash || seq <= n.lastExec {
+		return
+	}
+	n.reviewCheckpointLocked(seq)
+}
+
+func (n *Node) cancelStateTransferLocked(seq int) {
+	if n.chk == nil {
+		return
+	}
+	if attempt := n.chk.fetching[seq]; attempt != nil && attempt.timer != nil {
+		attempt.timer.Stop()
+	}
+	delete(n.chk.fetching, seq)
+}
+
+// stopStateTransfersLocked invalidates callbacks even when one has already
+// fired and is waiting for the node lock. Reset also replaces the chk identity.
+func (n *Node) stopStateTransfersLocked() {
+	if n.chk == nil {
+		return
+	}
+	for seq := range n.chk.fetching {
+		n.cancelStateTransferLocked(seq)
+	}
 }
 
 func (n *Node) handleStateRequest(req *msg.StateRequest) {
 	if req == nil || n.chk == nil {
+		return
+	}
+	if req.Epoch != n.setEpoch || !msg.IsReplica(req.From) || req.Seq <= 0 {
+		n.stats.Rejected++
 		return
 	}
 	if !keys.Verify(req, req.Sig) {
@@ -302,7 +373,7 @@ func (n *Node) handleStateRequest(req *msg.StateRequest) {
 		return
 	}
 	resp := &msg.StateResponse{
-		Epoch: n.setEpoch, Seq: req.Seq, Digest: snap.dig, State: snap.state, From: n.id,
+		Epoch: n.setEpoch, Seq: req.Seq, Digest: snap.dig, State: cloneState(snap.state), From: n.id,
 	}
 	resp.Sig = n.sign(resp)
 	n.stats.StatesServed++
@@ -314,18 +385,30 @@ func (n *Node) handleStateResponse(resp *msg.StateResponse) {
 	if resp == nil || n.chk == nil {
 		return
 	}
+	if resp.Epoch != n.setEpoch || !msg.IsReplica(resp.From) || resp.Seq <= 0 {
+		n.stats.Rejected++
+		return
+	}
+	if err := resp.State.Validate(); err != nil {
+		n.stats.Rejected++
+		n.event("rejected STATE-RESPONSE seq=%d: %s", resp.Seq, err)
+		return
+	}
 	if !keys.Verify(resp, resp.Sig) {
 		n.badSig("STATE-RESPONSE")
 		return
 	}
-	defer delete(n.chk.fetching, resp.Seq)
+	if n.byz.Crash {
+		return
+	}
 	if resp.Seq <= n.lastExec {
+		n.cancelStateTransferLocked(resp.Seq)
 		return // somebody else's answer, or we caught up the ordinary way
 	}
 	// The state has to be the state the certificate vouched for. Verifying the
 	// sender's signature says only who sent it.
 	dig, cps := n.matchingCheckpointsLocked(resp.Seq)
-	if len(cps) < msg.WeakQuorum || dig != resp.Digest {
+	if len(cps) < msg.Quorum || dig != resp.Digest {
 		n.stats.Rejected++
 		n.event("rejected STATE-RESPONSE seq=%d: no certificate for digest %s",
 			resp.Seq, msg.Short(resp.Digest))
@@ -343,18 +426,41 @@ func (n *Node) handleStateResponse(resp *msg.StateResponse) {
 // installStateLocked adopts a checkpointed state wholesale and moves the
 // execution point up to it.
 func (n *Node) installStateLocked(seq int, dig string, st msg.State, from string) {
-	for i, c := range st.Clients {
-		if i < len(st.Balances) {
-			n.balances[c] = st.Balances[i]
-		}
+	// Validate before changing any live state, including callers outside the
+	// response handler. Canonical unique keys make map installation lossless.
+	if n.chk == nil || seq <= n.lastExec || st.Validate() != nil || st.Digest() != dig {
+		n.stats.Rejected++
+		return
 	}
+	st = cloneState(st)
+	balances := make(map[string]int, len(st.Clients))
+	for i, c := range st.Clients {
+		balances[c] = st.Balances[i]
+	}
+	lastTS := make(map[string]int64, len(st.Replies))
+	lastReply := make(map[string]execResult, len(st.Replies))
 	for _, r := range st.Replies {
-		n.lastTS[r.Client] = r.Timestamp
-		n.lastReply[r.Client] = execResult{
+		lastTS[r.Client] = r.Timestamp
+		lastReply[r.Client] = execResult{
 			client: r.Client, timestamp: r.Timestamp, result: r.Result, balance: r.Balance,
 		}
 	}
+	installed := stateFromTables(balances, lastTS, lastReply)
+	if installed.Digest() != dig {
+		n.stats.Rejected++
+		return
+	}
+	n.balances, n.lastTS, n.lastReply = balances, lastTS, lastReply
+	n.applied = map[string]execResult{}
 	n.lastExec = seq
+	if n.seqCounter < seq {
+		n.seqCounter = seq
+	}
+	for fetchingSeq := range n.chk.fetching {
+		if fetchingSeq <= seq {
+			n.cancelStateTransferLocked(fetchingSeq)
+		}
+	}
 	// Everything at or below the new execution point is covered by the state,
 	// whatever this replica's own log says about it. Instances it does hold are
 	// marked executed; ones it never saw simply do not exist here, which is what
@@ -395,6 +501,14 @@ func (n *Node) installStateLocked(seq int, dig string, st msg.State, from string
 	n.armTimerLocked()
 }
 
+func cloneState(st msg.State) msg.State {
+	return msg.State{
+		Clients:  append([]string(nil), st.Clients...),
+		Balances: append([]int(nil), st.Balances...),
+		Replies:  append([]msg.ClientState(nil), st.Replies...),
+	}
+}
+
 // ---------------------------------------------------------------------------
 // The view-change side
 // ---------------------------------------------------------------------------
@@ -412,9 +526,9 @@ func (n *Node) stableCertLocked() (int, string, []*msg.Checkpoint) {
 // CHECKPOINTs for (seq, digest).
 func (n *Node) validCheckpointCert(seq int, digest string, C []*msg.Checkpoint) bool {
 	if seq == 0 {
-		return len(C) == 0
+		return digest == "" && len(C) == 0
 	}
-	if len(C) < msg.Quorum {
+	if seq < 0 || digest == "" || len(C) < msg.Quorum {
 		n.stats.Rejected++
 		n.event("rejected checkpoint certificate for seq=%d: only %d checkpoints", seq, len(C))
 		return false
@@ -425,7 +539,7 @@ func (n *Node) validCheckpointCert(seq int, digest string, C []*msg.Checkpoint) 
 			n.stats.ForeignEpoch++
 			return false
 		}
-		if cp.Seq != seq || cp.Digest != digest || seen[cp.From] {
+		if cp.Seq != seq || cp.Digest != digest || !msg.IsReplica(cp.From) || seen[cp.From] {
 			n.stats.Rejected++
 			return false
 		}
