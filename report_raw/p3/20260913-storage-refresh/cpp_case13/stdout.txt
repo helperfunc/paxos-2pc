@@ -1,0 +1,30 @@
+shardbank: 3 clusters x 3 nodes, 9000 data items, window 16
+
+[next: set 1, 5 commands] > Benchmark: n=2000 read=10% cross=20% skew=0.99 window=64 consistency=unspecified
+  generated mix: 196 read-only, 1439 intra-shard, 365 cross-shard
+  outcomes: 1196 committed, 196 read, 608 aborted, 0 insufficient funds, 0 no reply
+  wall time 0.441 s
+  throughput 2713.2 committed txn/s (4537.1 replies/s, 904.4 per cluster)
+  latency mean 12.98 ms, median 7.40 ms, p99 68.39 ms, max 109.06 ms
+
+[next: set 1, 5 commands] > Benchmark: n=2000 read=10% cross=20% skew=0.99 window=64 consistency=unspecified
+  generated mix: 196 read-only, 1439 intra-shard, 365 cross-shard
+  outcomes: 1252 committed, 196 read, 546 aborted, 6 insufficient funds, 0 no reply
+  wall time 0.584 s
+  throughput 2142.9 committed txn/s (3423.2 replies/s, 714.3 per cluster)
+  latency mean 16.51 ms, median 3.43 ms, p99 75.16 ms, max 111.50 ms
+
+[next: set 1, 5 commands] > Benchmark: n=2000 read=10% cross=20% skew=0.99 window=64 consistency=unspecified
+  generated mix: 196 read-only, 1439 intra-shard, 365 cross-shard
+  outcomes: 1274 committed, 196 read, 518 aborted, 12 insufficient funds, 0 no reply
+  wall time 0.439 s
+  throughput 2901.3 committed txn/s (4554.6 replies/s, 967.1 per cluster)
+  latency mean 11.05 ms, median 5.30 ms, p99 54.56 ms, max 137.98 ms
+
+[next: set 1, 5 commands] > PrintReshard: 1804 transactions, 1486 touched items, cross-shard 365 -> 167
+  (63, c1, c3), (67, c1, c3), (73, c1, c2), (76, c1, c2), (101, c1, c3), (102, c1, c3), (103, c1, c3), (111, c1, c2), (123, c1, c2), (127, c1, c2), (138, c1, c2), (143, c1, c3), (151, c1, c2), (152, c1, c2), (156, c1, c2), (186, c1, c2), (226, c1, c3), (239, c1, c2), (256, c1, c3), (301, c1, c3), (302, c1, c2), (308, c1, c2), (329, c1, c3), (355, c1, c3), (362, c1, c2), (431, c1, c2), (525, c1, c2), (527, c1, c3), (564, c1, c2), (657, c1, c2), (671, c1, c2), (674, c1, c3), (688, c1, c3), (739, c1, c3), (790, c1, c3), (887, c1, c2), (893, c1, c2), (966, c1, c2), (1080, c1, c2), (1098, c1, c3), (1196, c1, c2), (1263, c1, c3), (1323, c1, c3), (1325, c1, c2), (1342, c1, c3), (1358, c1, c2), (1470, c1, c3), (1606, c1, c2), (1683, c1, c2), (1688, c1, c2), (1736, c1, c2), (1787, c1, c3), (1807, c1, c2), (1857, c1, c3), (1866, c1, c3), (1867, c1, c3), (1871, c1, c2), (1872, c1, c2), (1975, c1, c2), (2013, c1, c2), (2067, c1, c3), (2103, c1, c3), (2104, c1, c2), (2115, c1, c2), (2119, c1, c2), (2251, c1, c2), (2427, c1, c3), (2469, c1, c3), (2642, c1, c3), (2794, c1, c2), (2936, c1, c3), (2964, c1, c3), (2984, c1, c3), (3047, c2, c3), (3058, c2, c3), (3072, c2, c3), (3096, c2, c3), (3108, c2, c3), (3133, c2, c1), (3147, c2, c3), (3201, c2, c3), (3203, c2, c1), (3212, c2, c1), (3228, c2, c1), (3245, c2, c3), (3253, c2, c3), (3269, c2, c3), (3284, c2, c1), (3292, c2, c1), (3327, c2, c3), (3358, c2, c3), (3427, c2, c1), (3429, c2, c3), (3440, c2, c3), (3458, c2, c3), (3551, c2, c1), (3571, c2, c3), (3618, c2, c1), (3623, c2, c1), (3624, c2, c1), (3642, c2, c3), (3667, c2, c3), (3678, c2, c3), (3707, c2, c3), (3790, c2, c3), (3820, c2, c3), (3851, c2, c1), (3860, c2, c3), (3878, c2, c3), (3881, c2, c3), (3889, c2, c3), (3978, c2, c1), (4096, c2, c1), (4147, c2, c3), (4150, c2, c3), (4221, c2, c3), (4224, c2, c1), (4239, c2, c3), (4500, c2, c3), (4589, c2, c1), (4827, c2, c1), (4930, c2, c3), (5106, c2, c1), (5117, c2, c3), (5310, c2, c3), (5479, c2, c3), (5491, c2, c3), (5659, c2, c3), (5662, c2, c3), (5749, c2, c3), (5849, c2, c1), (5942, c2, c1), (5964, c2, c1), (6032, c3, c2), (6067, c3, c2), (6101, c3, c1), (6117, c3, c1), (6124, c3, c2), (6126, c3, c1), (6158, c3, c1), (6169, c3, c2), (6204, c3, c1), (6250, c3, c2), (6264, c3, c2), (6309, c3, c2), (6313, c3, c2), (6316, c3, c1), (6352, c3, c2), (6363, c3, c1), (6367, c3, c1), (6387, c3, c1), (6407, c3, c2), (6442, c3, c2), (6458, c3, c1), (6472, c3, c1), (6490, c3, c2), (6515, c3, c1), (6521, c3, c2), (6562, c3, c2), (6572, c3, c2), (6647, c3, c2), (6654, c3, c2), (6790, c3, c2), (6830, c3, c2), (6901, c3, c2), (7055, c3, c2), (7177, c3, c2), (7221, c3, c1), (7249, c3, c2), (7441, c3, c1), (7444, c3, c2), (7457, c3, c1), (7474, c3, c1), (7535, c3, c2), (7553, c3, c2), (7599, c3, c1), (7685, c3, c1), (7748, c3, c2), (7754, c3, c1), (7769, c3, c1), (7853, c3, c1), (7939, c3, c1), (8058, c3, c2), (8126, c3, c2), (8196, c3, c2), (8239, c3, c2), (8242, c3, c2), (8250, c3, c1), (8377, c3, c1), (8472, c3, c2), (8585, c3, c2), (8746, c3, c1), (8886, c3, c2)
+  193 record(s) relocated and the shard mapping updated on every node
+
+[next: set 1, 5 commands] >   invariant: total balance preserved
+
+[next: set 1, 5 commands] > 

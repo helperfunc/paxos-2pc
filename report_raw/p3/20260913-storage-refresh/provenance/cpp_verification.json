@@ -1,0 +1,127 @@
+{
+  "started": "2026-09-13T14:52:37-0400",
+  "source": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3",
+  "manifest": "C:\\Users\\huixu3\\code\\distributed_systems\\.scratch\\codex_review\\p3_durable_cpp_20260912\\build\\build_manifest.json",
+  "results": [
+    {
+      "suite": "unit",
+      "command": [
+        "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\build\\shardbank_tests.exe",
+        "--test-suite=unit",
+        "--no-colors"
+      ],
+      "exit": 0,
+      "seconds": 11.0,
+      "log": "C:\\Users\\huixu3\\code\\distributed_systems\\.scratch\\codex_review\\p3_reverify_20260913\\cpp\\unit.log",
+      "log_sha256": "047bb61105655e19d8318ac1791ab54c9b61a7176696a22d50accb9b51f2716e",
+      "cases": 105,
+      "cases_passed": 105,
+      "cases_failed": 0,
+      "assertions": 164849,
+      "assertions_passed": 164849,
+      "assertions_failed": 0,
+      "passed": true
+    },
+    {
+      "suite": "system",
+      "command": [
+        "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\build\\shardbank_tests.exe",
+        "--test-suite=system",
+        "--no-colors"
+      ],
+      "exit": 0,
+      "seconds": 64.968,
+      "log": "C:\\Users\\huixu3\\code\\distributed_systems\\.scratch\\codex_review\\p3_reverify_20260913\\cpp\\system.log",
+      "log_sha256": "c615c01b8588bff2ef0bd02cb50087f077f1143955b27bb3b25d1f086f5617d6",
+      "cases": 32,
+      "cases_passed": 32,
+      "cases_failed": 0,
+      "assertions": 977,
+      "assertions_passed": 977,
+      "assertions_failed": 0,
+      "passed": true
+    },
+    {
+      "suite": "process",
+      "command": [
+        "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\build\\shardbank_tests.exe",
+        "--test-suite=process",
+        "--no-colors"
+      ],
+      "exit": 0,
+      "seconds": 1.219,
+      "log": "C:\\Users\\huixu3\\code\\distributed_systems\\.scratch\\codex_review\\p3_reverify_20260913\\cpp\\process.log",
+      "log_sha256": "b60db083809f9b294e2911cc0fc622870bdfdda55bf0e08e89ffe58e8e04da59",
+      "cases": 1,
+      "cases_passed": 1,
+      "cases_failed": 0,
+      "assertions": 24,
+      "assertions_passed": 24,
+      "assertions_failed": 0,
+      "passed": true
+    },
+    {
+      "suite": "durable",
+      "command": [
+        "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\build\\shardbank_tests.exe",
+        "--test-suite=durable",
+        "--no-colors"
+      ],
+      "exit": 0,
+      "seconds": 3.703,
+      "log": "C:\\Users\\huixu3\\code\\distributed_systems\\.scratch\\codex_review\\p3_reverify_20260913\\cpp\\durable.log",
+      "log_sha256": "591f2d37869aedfe538455dca4e77d4ea8a676be37511c243b1fe5b630e22057",
+      "cases": 9,
+      "cases_passed": 9,
+      "cases_failed": 0,
+      "assertions": 275,
+      "assertions_passed": 275,
+      "assertions_failed": 0,
+      "passed": true
+    },
+    {
+      "suite": "baseline",
+      "command": [
+        "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\build\\shardbank_tests.exe",
+        "--test-suite=baseline",
+        "--no-colors"
+      ],
+      "exit": 0,
+      "seconds": 180.0,
+      "log": "C:\\Users\\huixu3\\code\\distributed_systems\\.scratch\\codex_review\\p3_reverify_20260913\\cpp\\baseline.log",
+      "log_sha256": "9446890b7e9cf04d7c49082d55833fc7bd101a912d9546310fedbe0c3b21fb5d",
+      "cases": 3,
+      "cases_passed": 3,
+      "cases_failed": 0,
+      "assertions": 38,
+      "assertions_passed": 38,
+      "assertions_failed": 0,
+      "passed": true
+    },
+    {
+      "suite": "cli",
+      "command": [
+        "C:\\Users\\huixu3\\code\\distributed_systems\\.scratch\\codex_review\\p3_durable_20260912\\cli_verify.py",
+        "cpp",
+        "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\build\\shardbank_cpp.exe"
+      ],
+      "exit": 0,
+      "seconds": 21.609,
+      "passed": true,
+      "harness_sha256": "e06c137cbed54e95f70bf30ab7ad7c124f20bce6b9cab1337c3f8d3a17932069",
+      "evidence_directory_redirect": "C:\\Users\\huixu3\\code\\distributed_systems\\.scratch\\codex_review\\p3_reverify_20260913\\cpp"
+    }
+  ],
+  "head": "feca6c58c117e1c08d9f9b64363a9e223c6704a2",
+  "initial_git_status": "",
+  "source_object_binary_manifest_check": "passed",
+  "binary_sha256": {
+    "shardbank_cpp.exe": "7c6407326b0259e3f3f7e053ad019b52cd433d7cbd00660b13476f58daf5fbc6",
+    "shardbank_tests.exe": "c633d80b8d2b05ee787f18aac4a23e1b0501860191782e4a906a75939e6355b5"
+  },
+  "remaining_cpp_processes": [],
+  "final_git_status": "",
+  "binary_hashes_unchanged": true,
+  "finished": "2026-09-13T14:57:01-0400",
+  "passed": true
+}

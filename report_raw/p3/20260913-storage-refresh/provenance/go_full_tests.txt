@@ -1,0 +1,532 @@
+=== RUN   TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles
+=== RUN   TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/node_clusters_0
+=== RUN   TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/node_clusters_-1
+=== RUN   TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/node_per-cluster_0
+=== RUN   TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/node_per-cluster_-1
+=== RUN   TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/node_items_0
+=== RUN   TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/node_items_-1
+=== RUN   TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/run_clusters_0
+=== RUN   TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/run_clusters_-1
+=== RUN   TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/run_per-cluster_0
+=== RUN   TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/run_per-cluster_-1
+=== RUN   TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/run_items_0
+=== RUN   TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/run_items_-1
+--- PASS: TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles (0.07s)
+    --- PASS: TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/node_clusters_0 (0.01s)
+    --- PASS: TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/node_clusters_-1 (0.00s)
+    --- PASS: TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/node_per-cluster_0 (0.00s)
+    --- PASS: TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/node_per-cluster_-1 (0.01s)
+    --- PASS: TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/node_items_0 (0.00s)
+    --- PASS: TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/node_items_-1 (0.01s)
+    --- PASS: TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/run_clusters_0 (0.00s)
+    --- PASS: TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/run_clusters_-1 (0.00s)
+    --- PASS: TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/run_per-cluster_0 (0.01s)
+    --- PASS: TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/run_per-cluster_-1 (0.00s)
+    --- PASS: TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/run_items_0 (0.01s)
+    --- PASS: TestResumeRejectsExplicitNonpositiveGeometryBeforeOpeningFiles/run_items_-1 (0.01s)
+=== RUN   TestResumeGeometryGuardPreservesOmittedAndFreshDefaults
+--- PASS: TestResumeGeometryGuardPreservesOmittedAndFreshDefaults (0.00s)
+PASS
+ok  	shardbank/cmd/bank	10.390s
+=== RUN   TestZipfUniformWhenSkewIsZero
+--- PASS: TestZipfUniformWhenSkewIsZero (0.01s)
+=== RUN   TestZipfConcentratesOnHotKeys
+--- PASS: TestZipfConcentratesOnHotKeys (0.03s)
+=== RUN   TestZipfStaysInRange
+--- PASS: TestZipfStaysInRange (0.00s)
+=== RUN   TestGeneratorHonoursTheMix
+--- PASS: TestGeneratorHonoursTheMix (0.00s)
+=== RUN   TestGeneratorSkewCreatesHotKeys
+--- PASS: TestGeneratorSkewCreatesHotKeys (0.01s)
+=== RUN   TestGeneratorUsesRemainderAndOnlyValidShardPairs
+--- PASS: TestGeneratorUsesRemainderAndOnlyValidShardPairs (0.01s)
+=== RUN   TestGeneratorRejectsImpossibleWorkloads
+--- PASS: TestGeneratorRejectsImpossibleWorkloads (0.00s)
+=== RUN   TestGeneratorUniformUsesItemPopulationNotShardCount
+=== RUN   TestGeneratorUniformUsesItemPopulationNotShardCount/read
+=== RUN   TestGeneratorUniformUsesItemPopulationNotShardCount/intra
+=== RUN   TestGeneratorUniformUsesItemPopulationNotShardCount/cross
+--- PASS: TestGeneratorUniformUsesItemPopulationNotShardCount (0.07s)
+    --- PASS: TestGeneratorUniformUsesItemPopulationNotShardCount/read (0.01s)
+    --- PASS: TestGeneratorUniformUsesItemPopulationNotShardCount/intra (0.02s)
+    --- PASS: TestGeneratorUniformUsesItemPopulationNotShardCount/cross (0.03s)
+PASS
+ok  	shardbank/internal/bench	5.771s
+=== RUN   TestTimedOutTransferBroadcastsSameRequestWithoutLiveNodeKnowledge
+--- PASS: TestTimedOutTransferBroadcastsSameRequestWithoutLiveNodeKnowledge (0.01s)
+=== RUN   TestNewClientIncarnationDoesNotReusePersistedRequestID
+--- PASS: TestNewClientIncarnationDoesNotReusePersistedRequestID (0.00s)
+=== RUN   TestSubmitRetriesATransferSkippedOnALock
+--- PASS: TestSubmitRetriesATransferSkippedOnALock (0.01s)
+=== RUN   TestSubmitDoesNotRetryAnInsufficientBalance
+--- PASS: TestSubmitDoesNotRetryAnInsufficientBalance (0.00s)
+=== RUN   TestSubmitDoesNotRetryAnAbortThatNoLockCaused
+--- PASS: TestSubmitDoesNotRetryAnAbortThatNoLockCaused (0.00s)
+=== RUN   TestSubmitRespectsTheRetryBudget
+--- PASS: TestSubmitRespectsTheRetryBudget (0.06s)
+=== RUN   TestSubmitWithoutABudgetKeepsTheOldBehaviour
+--- PASS: TestSubmitWithoutABudgetKeepsTheOldBehaviour (0.00s)
+PASS
+ok  	shardbank/internal/client	5.873s
+=== RUN   TestBaselineTranscriptsMatchVerifiedProtocolResults
+=== RUN   TestBaselineTranscriptsMatchVerifiedProtocolResults/testcases
+=== RUN   TestBaselineTranscriptsMatchVerifiedProtocolResults/demo
+=== RUN   TestBaselineTranscriptsMatchVerifiedProtocolResults/testcases_new
+--- PASS: TestBaselineTranscriptsMatchVerifiedProtocolResults (196.00s)
+    --- PASS: TestBaselineTranscriptsMatchVerifiedProtocolResults/testcases (77.27s)
+    --- PASS: TestBaselineTranscriptsMatchVerifiedProtocolResults/demo (12.67s)
+    --- PASS: TestBaselineTranscriptsMatchVerifiedProtocolResults/testcases_new (106.06s)
+=== RUN   TestBaselineOracleIgnoresOnlyReplyOrigin
+=== RUN   TestBaselineOracleIgnoresOnlyReplyOrigin/origin
+=== RUN   TestBaselineOracleIgnoresOnlyReplyOrigin/outcome
+=== RUN   TestBaselineOracleIgnoresOnlyReplyOrigin/read
+=== RUN   TestBaselineOracleIgnoresOnlyReplyOrigin/count
+=== RUN   TestBaselineOracleIgnoresOnlyReplyOrigin/balance
+=== RUN   TestBaselineOracleIgnoresOnlyReplyOrigin/total
+=== RUN   TestBaselineOracleIgnoresOnlyReplyOrigin/view_leader
+--- PASS: TestBaselineOracleIgnoresOnlyReplyOrigin (0.00s)
+    --- PASS: TestBaselineOracleIgnoresOnlyReplyOrigin/origin (0.00s)
+    --- PASS: TestBaselineOracleIgnoresOnlyReplyOrigin/outcome (0.00s)
+    --- PASS: TestBaselineOracleIgnoresOnlyReplyOrigin/read (0.00s)
+    --- PASS: TestBaselineOracleIgnoresOnlyReplyOrigin/count (0.00s)
+    --- PASS: TestBaselineOracleIgnoresOnlyReplyOrigin/balance (0.00s)
+    --- PASS: TestBaselineOracleIgnoresOnlyReplyOrigin/total (0.00s)
+    --- PASS: TestBaselineOracleIgnoresOnlyReplyOrigin/view_leader (0.00s)
+=== RUN   TestAFollowerThatMissesACommitCatchesUpWithoutAViewChange
+--- PASS: TestAFollowerThatMissesACommitCatchesUpWithoutAViewChange (0.19s)
+=== RUN   TestAParticipantFollowerThatMissesAPrepareCommitCatchesUp
+--- PASS: TestAParticipantFollowerThatMissesAPrepareCommitCatchesUp (0.18s)
+=== RUN   TestAParticipantFollowerThatMissesADecisionCommitReleasesItsLocks
+--- PASS: TestAParticipantFollowerThatMissesADecisionCommitReleasesItsLocks (0.28s)
+=== RUN   TestARecoveredFollowerCatchesUpWhenItsSyncIsLost
+--- PASS: TestARecoveredFollowerCatchesUpWhenItsSyncIsLost (0.37s)
+=== RUN   TestAEventualReadSeesAStaleValueALinearizableReadCannot
+--- PASS: TestAEventualReadSeesAStaleValueALinearizableReadCannot (0.23s)
+=== RUN   TestAnEventualWriteIsAcknowledgedBeforeItCommits
+--- PASS: TestAnEventualWriteIsAcknowledgedBeforeItCommits (0.28s)
+=== RUN   TestTheSetReportNamesTheOutcomeOfAnEventualWrite
+--- PASS: TestTheSetReportNamesTheOutcomeOfAnEventualWrite (0.16s)
+=== RUN   TestBenchmarkRunsAtEveryConsistencyLevel
+--- PASS: TestBenchmarkRunsAtEveryConsistencyLevel (0.73s)
+=== RUN   TestStrongReadsRequireFreshLeadershipEvidence
+--- PASS: TestStrongReadsRequireFreshLeadershipEvidence (4.98s)
+=== RUN   TestTheDefaultConsistencyLevelAppliesToRowsThatNameNone
+--- PASS: TestTheDefaultConsistencyLevelAppliesToRowsThatNameNone (0.00s)
+=== RUN   TestAStale2PCPrepareIsNotReplayedIntoTheNextSet
+--- PASS: TestAStale2PCPrepareIsNotReplayedIntoTheNextSet (0.91s)
+=== RUN   TestAStalePaxosCommitIsNotReplayedIntoTheNextSet
+--- PASS: TestAStalePaxosCommitIsNotReplayedIntoTheNextSet (0.16s)
+=== RUN   TestTheFlushEpochSurvivesAFailedReplica
+--- PASS: TestTheFlushEpochSurvivesAFailedReplica (0.52s)
+=== RUN   TestAnInDoubtParticipantBlocksUntilTheCoordinatorComesBack
+--- PASS: TestAnInDoubtParticipantBlocksUntilTheCoordinatorComesBack (6.88s)
+=== RUN   TestAnInDoubtParticipantLearnsACommitTheCoordinatorAlreadyMade
+--- PASS: TestAnInDoubtParticipantLearnsACommitTheCoordinatorAlreadyMade (1.37s)
+=== RUN   TestANewParticipantLeaderContinuesTheTerminationProtocol
+--- PASS: TestANewParticipantLeaderContinuesTheTerminationProtocol (2.14s)
+=== RUN   TestMoveRequiresCompleteActiveConsistentSources
+=== RUN   TestMoveRequiresCompleteActiveConsistentSources/failed
+=== RUN   TestMoveRequiresCompleteActiveConsistentSources/busy
+=== RUN   TestMoveRequiresCompleteActiveConsistentSources/missing
+=== RUN   TestMoveRequiresCompleteActiveConsistentSources/disagree
+=== RUN   TestMoveRequiresCompleteActiveConsistentSources/behind
+--- PASS: TestMoveRequiresCompleteActiveConsistentSources (6.03s)
+    --- PASS: TestMoveRequiresCompleteActiveConsistentSources/failed (0.00s)
+    --- PASS: TestMoveRequiresCompleteActiveConsistentSources/busy (3.01s)
+    --- PASS: TestMoveRequiresCompleteActiveConsistentSources/missing (0.00s)
+    --- PASS: TestMoveRequiresCompleteActiveConsistentSources/disagree (0.00s)
+    --- PASS: TestMoveRequiresCompleteActiveConsistentSources/behind (3.01s)
+=== RUN   TestMoveVerifiesEveryImportAndRollsBackPartialMapping
+=== RUN   TestMoveVerifiesEveryImportAndRollsBackPartialMapping/negative_import
+=== RUN   TestMoveVerifiesEveryImportAndRollsBackPartialMapping/corrupt_import
+=== RUN   TestMoveVerifiesEveryImportAndRollsBackPartialMapping/negative_mapping
+--- PASS: TestMoveVerifiesEveryImportAndRollsBackPartialMapping (0.00s)
+    --- PASS: TestMoveVerifiesEveryImportAndRollsBackPartialMapping/negative_import (0.00s)
+    --- PASS: TestMoveVerifiesEveryImportAndRollsBackPartialMapping/corrupt_import (0.00s)
+    --- PASS: TestMoveVerifiesEveryImportAndRollsBackPartialMapping/negative_mapping (0.00s)
+=== RUN   TestMoveRetainsBothCopiesWhenMappingRollbackIsUncertain
+--- PASS: TestMoveRetainsBothCopiesWhenMappingRollbackIsUncertain (0.00s)
+=== RUN   TestMovePublishesVerifiedCopiesBeforeRemovingSources
+--- PASS: TestMovePublishesVerifiedCopiesBeforeRemovingSources (0.00s)
+=== RUN   TestLocksAreReleasedWhenAClusterRegainsItsMajority
+--- PASS: TestLocksAreReleasedWhenAClusterRegainsItsMajority (1.98s)
+=== RUN   TestCrossShardLocksAreReleasedWhenAClusterRegainsItsMajority
+--- PASS: TestCrossShardLocksAreReleasedWhenAClusterRegainsItsMajority (1.10s)
+=== RUN   TestPrintallReplaysTheAutoReportByteForByte
+--- PASS: TestPrintallReplaysTheAutoReportByteForByte (0.21s)
+=== RUN   TestPrintallReproducesTheSavedAutomaticReportOfTheSet
+--- PASS: TestPrintallReproducesTheSavedAutomaticReportOfTheSet (0.32s)
+=== RUN   TestABenchmarkAfterASetDoesNotChangeWhatPrintallSays
+--- PASS: TestABenchmarkAfterASetDoesNotChangeWhatPrintallSays (0.21s)
+=== RUN   TestTheReportRendersEverySectionAndTheModesSelectFromIt
+--- PASS: TestTheReportRendersEverySectionAndTheModesSelectFromIt (0.17s)
+=== RUN   TestSummaryReportsTheResultsTheDatabaseAndTheInvariantAlone
+--- PASS: TestSummaryReportsTheResultsTheDatabaseAndTheInvariantAlone (4.39s)
+=== RUN   TestAPromptedSetStillReportsItsResultsAlone
+--- PASS: TestAPromptedSetStillReportsItsResultsAlone (0.17s)
+=== RUN   TestAnAutomaticRunDoesNotChangeHowThePromptReportsALaterSet
+--- PASS: TestAnAutomaticRunDoesNotChangeHowThePromptReportsALaterSet (0.20s)
+=== RUN   TestResumeInspectsSavedStateWithoutResetOrReplay
+=== RUN   TestResumeInspectsSavedStateWithoutResetOrReplay/failure_
+=== RUN   TestResumeInspectsSavedStateWithoutResetOrReplay/failure_epoch
+=== RUN   TestResumeInspectsSavedStateWithoutResetOrReplay/failure_mapping
+=== RUN   TestResumeInspectsSavedStateWithoutResetOrReplay/failure_storage
+=== RUN   TestResumeInspectsSavedStateWithoutResetOrReplay/failure_missing_config
+--- PASS: TestResumeInspectsSavedStateWithoutResetOrReplay (0.00s)
+    --- PASS: TestResumeInspectsSavedStateWithoutResetOrReplay/failure_ (0.00s)
+    --- PASS: TestResumeInspectsSavedStateWithoutResetOrReplay/failure_epoch (0.00s)
+    --- PASS: TestResumeInspectsSavedStateWithoutResetOrReplay/failure_mapping (0.00s)
+    --- PASS: TestResumeInspectsSavedStateWithoutResetOrReplay/failure_storage (0.00s)
+    --- PASS: TestResumeInspectsSavedStateWithoutResetOrReplay/failure_missing_config (0.00s)
+=== RUN   TestSettleRegressionWaitsForLiveFollowerWithoutPrepareOrLock
+--- PASS: TestSettleRegressionWaitsForLiveFollowerWithoutPrepareOrLock (0.37s)
+=== RUN   TestSettleRegressionDoesNotWaitForFailedFollowerPrefix
+--- PASS: TestSettleRegressionDoesNotWaitForFailedFollowerPrefix (0.17s)
+=== RUN   TestSettleRegressionTimeoutReportsLiveFollowerLag
+--- PASS: TestSettleRegressionTimeoutReportsLiveFollowerLag (0.27s)
+=== RUN   TestStorageAdminFailuresReachDriver
+=== RUN   TestStorageAdminFailuresReachDriver/flush
+=== RUN   TestStorageAdminFailuresReachDriver/balance
+=== RUN   TestStorageAdminFailuresReachDriver/database
+=== RUN   TestStorageAdminFailuresReachDriver/verify_database
+=== RUN   TestStorageAdminFailuresReachDriver/totals
+=== RUN   TestStorageAdminFailuresReachDriver/ready
+=== RUN   TestStorageAdminFailuresReachDriver/recover
+=== RUN   TestStorageAdminFailuresReachDriver/move
+=== RUN   TestStorageAdminFailuresReachDriver/settle
+--- PASS: TestStorageAdminFailuresReachDriver (0.00s)
+    --- PASS: TestStorageAdminFailuresReachDriver/flush (0.00s)
+    --- PASS: TestStorageAdminFailuresReachDriver/balance (0.00s)
+    --- PASS: TestStorageAdminFailuresReachDriver/database (0.00s)
+    --- PASS: TestStorageAdminFailuresReachDriver/verify_database (0.00s)
+    --- PASS: TestStorageAdminFailuresReachDriver/totals (0.00s)
+    --- PASS: TestStorageAdminFailuresReachDriver/ready (0.00s)
+    --- PASS: TestStorageAdminFailuresReachDriver/recover (0.00s)
+    --- PASS: TestStorageAdminFailuresReachDriver/move (0.00s)
+    --- PASS: TestStorageAdminFailuresReachDriver/settle (0.00s)
+=== RUN   TestSet1AllNodesLive
+--- PASS: TestSet1AllNodesLive (0.19s)
+=== RUN   TestSet4Serial
+--- PASS: TestSet4Serial (0.16s)
+=== RUN   TestSet5CrossShardWithTwoOfThreeLive
+--- PASS: TestSet5CrossShardWithTwoOfThreeLive (0.19s)
+=== RUN   TestSet9ConcurrentConflictsAreRetriedUntilTheyCommit
+--- PASS: TestSet9ConcurrentConflictsAreRetriedUntilTheyCommit (0.21s)
+=== RUN   TestTheSetReportFollowsTheOrderOfTheCSV
+--- PASS: TestTheSetReportFollowsTheOrderOfTheCSV (2.12s)
+=== RUN   TestDemoSet2LeaderFailuresAndCoordinatorTimeout
+--- PASS: TestDemoSet2LeaderFailuresAndCoordinatorTimeout (2.12s)
+=== RUN   TestDemoSet3RecoveryCatchesUp
+--- PASS: TestDemoSet3RecoveryCatchesUp (1.07s)
+=== RUN   TestFiveClustersOfFiveNodes
+--- PASS: TestFiveClustersOfFiveNodes (0.41s)
+=== RUN   TestReshardingTurnsACrossShardTransferIntoAnIntraShardOne
+--- PASS: TestReshardingTurnsACrossShardTransferIntoAnIntraShardOne (0.22s)
+=== RUN   TestBenchmarkRunsAndReports
+--- PASS: TestBenchmarkRunsAndReports (0.19s)
+=== RUN   TestPrintFunctionsProduceTheRequiredFormat
+--- PASS: TestPrintFunctionsProduceTheRequiredFormat (1.04s)
+=== RUN   TestEverySetOfEveryFile
+--- PASS: TestEverySetOfEveryFile (48.77s)
+=== RUN   TestOverRealSockets
+--- PASS: TestOverRealSockets (0.28s)
+PASS
+ok  	shardbank/internal/driver	295.765s
+=== RUN   TestRangeMappingThreeClusters
+--- PASS: TestRangeMappingThreeClusters (0.00s)
+=== RUN   TestRangeMappingFiveClusters
+--- PASS: TestRangeMappingFiveClusters (0.00s)
+=== RUN   TestOverridesWin
+--- PASS: TestOverridesWin (0.00s)
+=== RUN   TestNodesOf
+--- PASS: TestNodesOf (0.00s)
+=== RUN   TestNodeIDRoundTrip
+--- PASS: TestNodeIDRoundTrip (0.00s)
+=== RUN   TestBallotOrder
+--- PASS: TestBallotOrder (0.00s)
+=== RUN   TestPhaseSequencing
+--- PASS: TestPhaseSequencing (0.00s)
+PASS
+ok  	shardbank/internal/msg	6.077s
+=== RUN   TestAstraRegressionReadDeadlineKeepsPreparedBalanceHidden
+--- PASS: TestAstraRegressionReadDeadlineKeepsPreparedBalanceHidden (0.01s)
+=== RUN   TestAstraRegressionSelfTransferPreservesMoney
+--- PASS: TestAstraRegressionSelfTransferPreservesMoney (0.06s)
+=== RUN   TestAstraRegressionAdoptedTransactionExecutesOnce
+--- PASS: TestAstraRegressionAdoptedTransactionExecutesOnce (0.01s)
+=== RUN   TestAstraRegressionNewViewExecutesInstalledDecision
+=== RUN   TestAstraRegressionNewViewExecutesInstalledDecision/follower
+=== RUN   TestAstraRegressionNewViewExecutesInstalledDecision/leader
+--- PASS: TestAstraRegressionNewViewExecutesInstalledDecision (0.08s)
+    --- PASS: TestAstraRegressionNewViewExecutesInstalledDecision/follower (0.01s)
+    --- PASS: TestAstraRegressionNewViewExecutesInstalledDecision/leader (0.07s)
+=== RUN   TestAstraRegressionAdoptedParticipantPrepareDoesNotAllocateAbort
+--- PASS: TestAstraRegressionAdoptedParticipantPrepareDoesNotAllocateAbort (0.01s)
+=== RUN   TestAstraRegressionReadRequiresItsOwnQuorumReplies
+--- PASS: TestAstraRegressionReadRequiresItsOwnQuorumReplies (0.02s)
+=== RUN   TestAstraRegressionDemotedLeaderDropsQueuedRead
+--- PASS: TestAstraRegressionDemotedLeaderDropsQueuedRead (0.09s)
+=== RUN   TestAstraRegressionPrepareWaitsAndChoosesHighestDeferredBallot
+--- PASS: TestAstraRegressionPrepareWaitsAndChoosesHighestDeferredBallot (0.03s)
+=== RUN   TestAstraRegressionLostPhaseOneRetriesWithoutAnotherRequest
+--- PASS: TestAstraRegressionLostPhaseOneRetriesWithoutAnotherRequest (0.05s)
+=== RUN   TestAstraRegressionAbortVoteWaitsForItsConsensus
+--- PASS: TestAstraRegressionAbortVoteWaitsForItsConsensus (0.06s)
+=== RUN   TestAstraRegressionLocalRefusalDoesNotSuppressChosenExecution
+--- PASS: TestAstraRegressionLocalRefusalDoesNotSuppressChosenExecution (0.02s)
+=== RUN   TestAstraRegressionLocalRefusalCannotAnswerDecisionInquiry
+--- PASS: TestAstraRegressionLocalRefusalCannotAnswerDecisionInquiry (0.02s)
+=== RUN   TestAstraRegressionFollowerRecoversEntireMissingDecisionRound
+=== RUN   TestAstraRegressionFollowerRecoversEntireMissingDecisionRound/same-view
+=== RUN   TestAstraRegressionFollowerRecoversEntireMissingDecisionRound/new-view-and-lost-first-sync
+--- PASS: TestAstraRegressionFollowerRecoversEntireMissingDecisionRound (0.21s)
+    --- PASS: TestAstraRegressionFollowerRecoversEntireMissingDecisionRound/same-view (0.12s)
+    --- PASS: TestAstraRegressionFollowerRecoversEntireMissingDecisionRound/new-view-and-lost-first-sync (0.09s)
+=== RUN   TestAuditNewViewRetainsPayloadAndAcknowledgesEveryEntry
+--- PASS: TestAuditNewViewRetainsPayloadAndAcknowledgesEveryEntry (0.06s)
+=== RUN   TestAuditDelayedParticipantVoteCannotMakeFormerLeaderPropose
+--- PASS: TestAuditDelayedParticipantVoteCannotMakeFormerLeaderPropose (0.09s)
+=== RUN   TestAuditDecisionRetransmitsBeyondTwentyUntilAck
+--- PASS: TestAuditDecisionRetransmitsBeyondTwentyUntilAck (0.04s)
+=== RUN   TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare
+=== RUN   TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare/n1/C/backup
+=== RUN   TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare/n1/C/candidate
+=== RUN   TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare/n1/A/backup
+=== RUN   TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare/n1/A/candidate
+=== RUN   TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare/n4/C/backup
+=== RUN   TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare/n4/C/candidate
+=== RUN   TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare/n4/A/backup
+=== RUN   TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare/n4/A/candidate
+--- PASS: TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare (0.32s)
+    --- PASS: TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare/n1/C/backup (0.05s)
+    --- PASS: TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare/n1/C/candidate (0.05s)
+    --- PASS: TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare/n1/A/backup (0.05s)
+    --- PASS: TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare/n1/A/candidate (0.02s)
+    --- PASS: TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare/n4/C/backup (0.02s)
+    --- PASS: TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare/n4/C/candidate (0.05s)
+    --- PASS: TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare/n4/A/backup (0.02s)
+    --- PASS: TestAuditNewViewAppliesDecisionAfterAlreadyExecutedPrepare/n4/A/candidate (0.07s)
+=== RUN   TestDurableProcessHelper
+    durable_process_test.go:45: subprocess helper
+--- SKIP: TestDurableProcessHelper (0.00s)
+=== RUN   TestDurableSubprocessPromiseAndAcceptSurviveKill
+=== RUN   TestDurableSubprocessPromiseAndAcceptSurviveKill/promise
+=== RUN   TestDurableSubprocessPromiseAndAcceptSurviveKill/accept
+=== RUN   TestDurableSubprocessPromiseAndAcceptSurviveKill/accept_second
+=== RUN   TestDurableSubprocessPromiseAndAcceptSurviveKill/issued
+--- PASS: TestDurableSubprocessPromiseAndAcceptSurviveKill (1.21s)
+    --- PASS: TestDurableSubprocessPromiseAndAcceptSurviveKill/promise (0.39s)
+    --- PASS: TestDurableSubprocessPromiseAndAcceptSurviveKill/accept (0.27s)
+    --- PASS: TestDurableSubprocessPromiseAndAcceptSurviveKill/accept_second (0.26s)
+    --- PASS: TestDurableSubprocessPromiseAndAcceptSurviveKill/issued (0.28s)
+=== RUN   TestDurableSubprocessPrepareAndFinalizationBoundaries
+=== RUN   TestDurableSubprocessPrepareAndFinalizationBoundaries/prepare_before_commit
+=== RUN   TestDurableSubprocessPrepareAndFinalizationBoundaries/prepare_after_commit
+=== RUN   TestDurableSubprocessPrepareAndFinalizationBoundaries/abort_before_commit
+=== RUN   TestDurableSubprocessPrepareAndFinalizationBoundaries/abort_after_commit
+=== RUN   TestDurableSubprocessPrepareAndFinalizationBoundaries/commit_after_commit
+=== RUN   TestDurableSubprocessPrepareAndFinalizationBoundaries/intra_reply
+--- PASS: TestDurableSubprocessPrepareAndFinalizationBoundaries (1.55s)
+    --- PASS: TestDurableSubprocessPrepareAndFinalizationBoundaries/prepare_before_commit (0.31s)
+    --- PASS: TestDurableSubprocessPrepareAndFinalizationBoundaries/prepare_after_commit (0.29s)
+    --- PASS: TestDurableSubprocessPrepareAndFinalizationBoundaries/abort_before_commit (0.28s)
+    --- PASS: TestDurableSubprocessPrepareAndFinalizationBoundaries/abort_after_commit (0.23s)
+    --- PASS: TestDurableSubprocessPrepareAndFinalizationBoundaries/commit_after_commit (0.23s)
+    --- PASS: TestDurableSubprocessPrepareAndFinalizationBoundaries/intra_reply (0.21s)
+=== RUN   TestDurableWholeClusterPreparedRecoveryAfterKill
+--- PASS: TestDurableWholeClusterPreparedRecoveryAfterKill (1.98s)
+=== RUN   TestDurableRollbackKeepsDatabaseAndProtocolTogether
+[n1] 14:55:59.056051 storage fault; protocol paused until successful FLUSH: injected failure after staged execution
+[n1] 14:55:59.056051 storage fault; protocol paused until successful FLUSH: injected failure after staged execution
+--- PASS: TestDurableRollbackKeepsDatabaseAndProtocolTogether (0.05s)
+=== RUN   TestDurableResumeRestoresAdminDataAndDropsAuthority
+--- PASS: TestDurableResumeRestoresAdminDataAndDropsAuthority (0.11s)
+=== RUN   TestDurableResumeRejectsInvalidFilesWithoutReset
+=== RUN   TestDurableResumeRejectsInvalidFilesWithoutReset/missing
+=== RUN   TestDurableResumeRejectsInvalidFilesWithoutReset/empty
+=== RUN   TestDurableResumeRejectsInvalidFilesWithoutReset/no_snapshot
+=== RUN   TestDurableResumeRejectsInvalidFilesWithoutReset/corrupt
+=== RUN   TestDurableResumeRejectsInvalidFilesWithoutReset/balance_mismatch
+=== RUN   TestDurableResumeRejectsInvalidFilesWithoutReset/wrong_identity
+=== RUN   TestDurableResumeRejectsInvalidFilesWithoutReset/wrong_config
+=== RUN   TestDurableResumeRejectsInvalidFilesWithoutReset/wrong_version
+=== RUN   TestDurableResumeRejectsInvalidFilesWithoutReset/incomplete_prefix
+--- PASS: TestDurableResumeRejectsInvalidFilesWithoutReset (0.85s)
+    --- PASS: TestDurableResumeRejectsInvalidFilesWithoutReset/missing (0.01s)
+    --- PASS: TestDurableResumeRejectsInvalidFilesWithoutReset/empty (0.01s)
+    --- PASS: TestDurableResumeRejectsInvalidFilesWithoutReset/no_snapshot (0.11s)
+    --- PASS: TestDurableResumeRejectsInvalidFilesWithoutReset/corrupt (0.13s)
+    --- PASS: TestDurableResumeRejectsInvalidFilesWithoutReset/balance_mismatch (0.15s)
+    --- PASS: TestDurableResumeRejectsInvalidFilesWithoutReset/wrong_identity (0.11s)
+    --- PASS: TestDurableResumeRejectsInvalidFilesWithoutReset/wrong_config (0.08s)
+    --- PASS: TestDurableResumeRejectsInvalidFilesWithoutReset/wrong_version (0.10s)
+    --- PASS: TestDurableResumeRejectsInvalidFilesWithoutReset/incomplete_prefix (0.16s)
+=== RUN   TestDurableRestartRearmsTimers
+--- PASS: TestDurableRestartRearmsTimers (0.05s)
+=== RUN   TestElectionBufferedWorkKeepsActiveBallotAndPromiseQuorum
+=== RUN   TestElectionBufferedWorkKeepsActiveBallotAndPromiseQuorum/REQUEST
+=== RUN   TestElectionBufferedWorkKeepsActiveBallotAndPromiseQuorum/2PC-PREPARE
+--- PASS: TestElectionBufferedWorkKeepsActiveBallotAndPromiseQuorum (0.13s)
+    --- PASS: TestElectionBufferedWorkKeepsActiveBallotAndPromiseQuorum/REQUEST (0.07s)
+    --- PASS: TestElectionBufferedWorkKeepsActiveBallotAndPromiseQuorum/2PC-PREPARE (0.06s)
+=== RUN   TestElectionStaleTimerKeepsPromisesUntilActualTimeout
+--- PASS: TestElectionStaleTimerKeepsPromisesUntilActualTimeout (0.06s)
+=== RUN   TestNewViewFillsGapsWithNoOps
+--- PASS: TestNewViewFillsGapsWithNoOps (0.01s)
+=== RUN   TestNewViewKeepsHighestBallotValue
+--- PASS: TestNewViewKeepsHighestBallotValue (0.01s)
+=== RUN   TestNewViewDropsOrphanSecondRoundEntry
+--- PASS: TestNewViewDropsOrphanSecondRoundEntry (0.03s)
+=== RUN   TestIntraSkipsWhenAnItemIsLocked
+--- PASS: TestIntraSkipsWhenAnItemIsLocked (0.04s)
+=== RUN   TestIntraFailsOnInsufficientBalance
+--- PASS: TestIntraFailsOnInsufficientBalance (0.03s)
+=== RUN   TestCoordinatorPrepareThenAbortUndoesTheDebit
+--- PASS: TestCoordinatorPrepareThenAbortUndoesTheDebit (0.03s)
+=== RUN   TestCoordinatorCommitKeepsTheDebit
+--- PASS: TestCoordinatorCommitKeepsTheDebit (0.01s)
+=== RUN   TestCoordinatorRefusesWhenTheSenderIsShort
+--- PASS: TestCoordinatorRefusesWhenTheSenderIsShort (0.01s)
+=== RUN   TestCoordinatorTimesOutWaitingForPrepared
+--- PASS: TestCoordinatorTimesOutWaitingForPrepared (0.01s)
+=== RUN   TestParticipantPreparesAndCommits
+--- PASS: TestParticipantPreparesAndCommits (0.01s)
+=== RUN   TestParticipantAbortUndoesTheCredit
+--- PASS: TestParticipantAbortUndoesTheCredit (0.01s)
+=== RUN   TestParticipantVotesAbortWhenTheReceiverIsLocked
+--- PASS: TestParticipantVotesAbortWhenTheReceiverIsLocked (0.01s)
+=== RUN   TestDecisionArrivingBeforeThePrepareExecutes
+--- PASS: TestDecisionArrivingBeforeThePrepareExecutes (0.03s)
+=== RUN   TestDuplicateRequestReplaysTheCachedReply
+--- PASS: TestDuplicateRequestReplaysTheCachedReply (0.01s)
+=== RUN   TestFlushResetsEverything
+--- PASS: TestFlushResetsEverything (0.01s)
+=== RUN   TestFailedNodeIgnoresProtocolMessagesButAnswersAdmin
+--- PASS: TestFailedNodeIgnoresProtocolMessagesButAnswersAdmin (0.01s)
+=== RUN   TestStorageFailureLeavesChosenTransferUnexecuted
+[n1] 14:56:00.554389 storage fault; protocol paused until successful FLUSH: execute seq=1 phase=I txn=failed-intra: database not open
+--- PASS: TestStorageFailureLeavesChosenTransferUnexecuted (0.01s)
+=== RUN   TestStorageFailureDoesNotPublishPrepareVotes
+=== RUN   TestStorageFailureDoesNotPublishPrepareVotes/n1
+[n1] 14:56:00.567085 storage fault; protocol paused until successful FLUSH: execute seq=1 phase=P txn=failed-prepare: database not open
+=== RUN   TestStorageFailureDoesNotPublishPrepareVotes/n4
+[n4] 14:56:00.576126 storage fault; protocol paused until successful FLUSH: execute seq=1 phase=P txn=failed-prepare: database not open
+--- PASS: TestStorageFailureDoesNotPublishPrepareVotes (0.02s)
+    --- PASS: TestStorageFailureDoesNotPublishPrepareVotes/n1 (0.01s)
+    --- PASS: TestStorageFailureDoesNotPublishPrepareVotes/n4 (0.01s)
+=== RUN   TestStorageFailureRetainsUndoAndDecision
+=== RUN   TestStorageFailureRetainsUndoAndDecision/n1/A
+[n1] 14:56:00.584061 storage fault; protocol paused until successful FLUSH: finalize seq=1 phase=A txn=failed-final: database not open
+=== RUN   TestStorageFailureRetainsUndoAndDecision/n1/C
+[n1] 14:56:00.592664 storage fault; protocol paused until successful FLUSH: finalize seq=1 phase=C txn=failed-final: database not open
+=== RUN   TestStorageFailureRetainsUndoAndDecision/n4/A
+[n4] 14:56:00.627895 storage fault; protocol paused until successful FLUSH: finalize seq=1 phase=A txn=failed-final: database not open
+=== RUN   TestStorageFailureRetainsUndoAndDecision/n4/C
+[n4] 14:56:00.635385 storage fault; protocol paused until successful FLUSH: finalize seq=1 phase=C txn=failed-final: database not open
+--- PASS: TestStorageFailureRetainsUndoAndDecision (0.06s)
+    --- PASS: TestStorageFailureRetainsUndoAndDecision/n1/A (0.01s)
+    --- PASS: TestStorageFailureRetainsUndoAndDecision/n1/C (0.04s)
+    --- PASS: TestStorageFailureRetainsUndoAndDecision/n4/A (0.01s)
+    --- PASS: TestStorageFailureRetainsUndoAndDecision/n4/C (0.01s)
+=== RUN   TestStorageMissingPreparedItemCannotFinalize
+=== RUN   TestStorageMissingPreparedItemCannotFinalize/n1
+[n1] 14:56:00.643069 storage fault; protocol paused until successful FLUSH: finalize seq=1 phase=C txn=missing-prepared-item: prepared item 1 is missing from database
+=== RUN   TestStorageMissingPreparedItemCannotFinalize/n4
+[n4] 14:56:00.651070 storage fault; protocol paused until successful FLUSH: finalize seq=1 phase=C txn=missing-prepared-item: prepared item 11 is missing from database
+--- PASS: TestStorageMissingPreparedItemCannotFinalize (0.02s)
+    --- PASS: TestStorageMissingPreparedItemCannotFinalize/n1 (0.01s)
+    --- PASS: TestStorageMissingPreparedItemCannotFinalize/n4 (0.01s)
+=== RUN   TestStorageAdminErrorsAndSuccessfulExplicitFlush
+=== RUN   TestStorageAdminErrorsAndSuccessfulExplicitFlush/ADMIN
+[n1] 14:56:00.663057 storage fault; protocol paused until successful FLUSH: database not open
+=== RUN   TestStorageAdminErrorsAndSuccessfulExplicitFlush/ADMIN#01
+[n1] 14:56:00.673445 storage fault; protocol paused until successful FLUSH: database not open
+=== RUN   TestStorageAdminErrorsAndSuccessfulExplicitFlush/ADMIN#02
+[n1] 14:56:00.687810 storage fault; protocol paused until successful FLUSH: database not open
+=== RUN   TestStorageAdminErrorsAndSuccessfulExplicitFlush/ADMIN#03
+[n1] 14:56:00.729625 storage fault; protocol paused until successful FLUSH: database not open
+=== RUN   TestStorageAdminErrorsAndSuccessfulExplicitFlush/ADMIN#04
+[n1] 14:56:00.765967 storage fault; protocol paused until successful FLUSH: database not open
+[n1] 14:56:00.771576 storage fault; protocol paused until successful FLUSH: injected transient storage fault
+--- PASS: TestStorageAdminErrorsAndSuccessfulExplicitFlush (0.12s)
+    --- PASS: TestStorageAdminErrorsAndSuccessfulExplicitFlush/ADMIN (0.01s)
+    --- PASS: TestStorageAdminErrorsAndSuccessfulExplicitFlush/ADMIN#01 (0.01s)
+    --- PASS: TestStorageAdminErrorsAndSuccessfulExplicitFlush/ADMIN#02 (0.04s)
+    --- PASS: TestStorageAdminErrorsAndSuccessfulExplicitFlush/ADMIN#03 (0.04s)
+    --- PASS: TestStorageAdminErrorsAndSuccessfulExplicitFlush/ADMIN#04 (0.01s)
+PASS
+ok  	shardbank/internal/node	14.709s
+=== RUN   TestObviousMove
+--- PASS: TestObviousMove (0.00s)
+=== RUN   TestNoMoveWhenAlreadyOptimal
+--- PASS: TestNoMoveWhenAlreadyOptimal (0.00s)
+=== RUN   TestBalanceConstraintBlocksAMove
+--- PASS: TestBalanceConstraintBlocksAMove (0.00s)
+=== RUN   TestReadOnlyEdgesAreIgnored
+--- PASS: TestReadOnlyEdgesAreIgnored (0.00s)
+=== RUN   TestPartitionIsDeterministic
+--- PASS: TestPartitionIsDeterministic (0.00s)
+=== RUN   TestThreeWayReduction
+--- PASS: TestThreeWayReduction (0.00s)
+PASS
+ok  	shardbank/internal/reshard	4.558s
+=== RUN   TestDurableStoreEventReadsAndRollback
+--- PASS: TestDurableStoreEventReadsAndRollback (0.11s)
+=== RUN   TestDurableStoreCommitFailureRestoresCache
+--- PASS: TestDurableStoreCommitFailureRestoresCache (0.02s)
+=== RUN   TestStorageFailureDoesNotPublishWrites
+=== RUN   TestStorageFailureDoesNotPublishWrites/put
+=== RUN   TestStorageFailureDoesNotPublishWrites/delete
+=== RUN   TestStorageFailureDoesNotPublishWrites/reset
+=== RUN   TestStorageFailureDoesNotPublishWrites/apply
+--- PASS: TestStorageFailureDoesNotPublishWrites (0.31s)
+    --- PASS: TestStorageFailureDoesNotPublishWrites/put (0.09s)
+    --- PASS: TestStorageFailureDoesNotPublishWrites/delete (0.08s)
+    --- PASS: TestStorageFailureDoesNotPublishWrites/reset (0.06s)
+    --- PASS: TestStorageFailureDoesNotPublishWrites/apply (0.08s)
+=== RUN   TestStorageDiagnosticsReadDatabaseInsteadOfCache
+--- PASS: TestStorageDiagnosticsReadDatabaseInsteadOfCache (0.06s)
+=== RUN   TestStorageBatchesPersistDistinctBalances
+--- PASS: TestStorageBatchesPersistDistinctBalances (0.06s)
+=== RUN   TestStorageMissingBucketIsAnError
+--- PASS: TestStorageMissingBucketIsAnError (0.02s)
+=== RUN   TestStorageTransactionRollbackDoesNotPublishPartialBatch
+--- PASS: TestStorageTransactionRollbackDoesNotPublishPartialBatch (0.08s)
+=== RUN   TestResetSeedsOnlyOwnedItems
+--- PASS: TestResetSeedsOnlyOwnedItems (0.02s)
+=== RUN   TestApplyTracksModifiedItems
+--- PASS: TestApplyTracksModifiedItems (0.08s)
+=== RUN   TestPutAndDeleteForResharding
+--- PASS: TestPutAndDeleteForResharding (0.02s)
+=== RUN   TestSnapshotIsACopy
+--- PASS: TestSnapshotIsACopy (0.03s)
+PASS
+ok  	shardbank/internal/store	7.619s
+=== RUN   TestParseCmdAllForms
+--- PASS: TestParseCmdAllForms (0.00s)
+=== RUN   TestParseCmdConsistencyLevels
+--- PASS: TestParseCmdConsistencyLevels (0.00s)
+=== RUN   TestTheSuppliedFilesNameNoConsistencyLevel
+--- PASS: TestTheSuppliedFilesNameNoConsistencyLevel (0.00s)
+=== RUN   TestParseSets
+--- PASS: TestParseSets (0.00s)
+=== RUN   TestSegments
+--- PASS: TestSegments (0.00s)
+=== RUN   TestLiveSet
+--- PASS: TestLiveSet (0.00s)
+=== RUN   TestLoadProjectFiles
+--- PASS: TestLoadProjectFiles (0.00s)
+PASS
+ok  	shardbank/internal/testcase	5.977s
+=== RUN   TestMemDeliversInOrder
+--- PASS: TestMemDeliversInOrder (0.00s)
+=== RUN   TestMemDropSimulatesDisconnection
+--- PASS: TestMemDropSimulatesDisconnection (0.05s)
+=== RUN   TestMemSendToUnknownEndpointIsSafe
+--- PASS: TestMemSendToUnknownEndpointIsSafe (0.00s)
+=== RUN   TestTCPRoundTrip
+--- PASS: TestTCPRoundTrip (0.02s)
+=== RUN   TestTCPCloseIsPrompt
+--- PASS: TestTCPCloseIsPrompt (0.00s)
+PASS
+ok  	shardbank/internal/transport	7.912s

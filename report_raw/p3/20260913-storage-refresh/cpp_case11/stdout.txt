@@ -1,0 +1,26 @@
+shardbank: 3 clusters x 3 nodes, 9000 data items, window 16
+
+[next: set 1, 5 commands] > Benchmark: n=200 read=20% cross=20% skew=0.00 window=64 consistency=unspecified
+  generated mix: 35 read-only, 142 intra-shard, 23 cross-shard
+  outcomes: 164 committed, 35 read, 1 aborted, 0 insufficient funds, 0 no reply
+  wall time 0.044 s
+  throughput 3724.4 committed txn/s (4541.9 replies/s, 1241.5 per cluster)
+  latency mean 9.11 ms, median 8.09 ms, p99 33.77 ms, max 34.31 ms
+
+[next: set 1, 5 commands] > Benchmark: n=200 read=20% cross=20% skew=0.00 window=64 consistency=unspecified
+  generated mix: 35 read-only, 142 intra-shard, 23 cross-shard
+  outcomes: 163 committed, 35 read, 2 aborted, 0 insufficient funds, 0 no reply
+  wall time 0.019 s
+  throughput 8470.7 committed txn/s (10393.6 replies/s, 2823.6 per cluster)
+  latency mean 3.00 ms, median 2.74 ms, p99 7.04 ms, max 7.32 ms
+
+[next: set 1, 5 commands] > Benchmark: n=200 read=20% cross=20% skew=0.00 window=64 consistency=unspecified
+  generated mix: 35 read-only, 142 intra-shard, 23 cross-shard
+  outcomes: 164 committed, 35 read, 1 aborted, 0 insufficient funds, 0 no reply
+  wall time 0.018 s
+  throughput 8971.7 committed txn/s (10941.1 replies/s, 2990.6 per cluster)
+  latency mean 2.90 ms, median 2.67 ms, p99 6.38 ms, max 7.31 ms
+
+[next: set 1, 5 commands] >   invariant: total balance preserved
+
+[next: set 1, 5 commands] > 

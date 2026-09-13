@@ -1,0 +1,25 @@
+next
+printall
+printbalance 1
+printbalance 2
+printbalance 3
+printbalance 4
+printbalance 1801
+printbalance 1802
+printbalance 1803
+printbalance 1804
+printbalance 3601
+printbalance 3602
+printbalance 3603
+printbalance 3604
+printbalance 5401
+printbalance 5402
+printbalance 5403
+printbalance 5404
+printbalance 7201
+printbalance 7202
+printbalance 7203
+printbalance 7204
+verify
+status
+quit

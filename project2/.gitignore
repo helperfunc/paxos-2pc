@@ -1,0 +1,7 @@
+# Built binaries. Every pattern is either anchored at the repository root or
+# matches a file extension, so none of them can hide a source directory:
+# cmd/bank stays tracked.
+/pbftbank
+/pbftbank.exe
+/bin/
+*.exe

@@ -1,0 +1,20 @@
+{
+  "status": "pass",
+  "reviewer": "p2_report_author",
+  "docx_sha256": "b6029a28ecbadd9454fd3631b983c5db7e5d8c5276a742cd03bfab4d2afbe8de",
+  "pdf_sha256": "dccf9ce49e84c46ad6d603a6b07cb23e5c9cb24c7aae17dfe620b8e5ba3fcac2",
+  "pages_opened": [
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22
+  ],
+  "findings": "All page images 12-22 opened and inspected individually: readable complete code outputs, aligned tables, no clipping, overlap or missing glyphs. Appendix is separate and readable."
+}

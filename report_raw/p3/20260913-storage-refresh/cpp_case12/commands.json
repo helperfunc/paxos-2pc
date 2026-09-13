@@ -1,0 +1,65 @@
+[
+  {
+    "case": 12,
+    "command": "bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency linearizable",
+    "repeat": 1,
+    "consistency": "linearizable"
+  },
+  {
+    "case": 12,
+    "command": "bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency linearizable",
+    "repeat": 2,
+    "consistency": "linearizable"
+  },
+  {
+    "case": 12,
+    "command": "bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency linearizable",
+    "repeat": 3,
+    "consistency": "linearizable"
+  },
+  {
+    "case": 12,
+    "command": "bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency sequential",
+    "repeat": 1,
+    "consistency": "sequential"
+  },
+  {
+    "case": 12,
+    "command": "bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency sequential",
+    "repeat": 2,
+    "consistency": "sequential"
+  },
+  {
+    "case": 12,
+    "command": "bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency sequential",
+    "repeat": 3,
+    "consistency": "sequential"
+  },
+  {
+    "case": 12,
+    "command": "bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency eventual",
+    "repeat": 1,
+    "consistency": "eventual"
+  },
+  {
+    "case": 12,
+    "command": "bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency eventual",
+    "repeat": 2,
+    "consistency": "eventual"
+  },
+  {
+    "case": 12,
+    "command": "bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency eventual",
+    "repeat": 3,
+    "consistency": "eventual"
+  },
+  {
+    "case": 12,
+    "command": "verify",
+    "phase": "after-benchmarks"
+  },
+  {
+    "case": null,
+    "command": "quit"
+  }
+]

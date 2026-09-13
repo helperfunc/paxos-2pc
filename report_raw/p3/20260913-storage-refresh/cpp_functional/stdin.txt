@@ -1,0 +1,132 @@
+next
+printall
+printbalance 1001
+printbalance 1002
+printbalance 3001
+printbalance 3002
+printbalance 6001
+printbalance 6002
+status
+next
+printall
+printbalance 1001
+printbalance 1002
+printbalance 1003
+printbalance 1004
+printbalance 3001
+printbalance 3002
+status
+next
+printall
+printbalance 6001
+printbalance 6002
+printbalance 6003
+printbalance 6004
+printbalance 6005
+printbalance 6006
+printbalance 6007
+printbalance 6008
+printbalance 6009
+printbalance 6010
+printbalance 6011
+printbalance 6012
+printbalance 6013
+printbalance 6014
+status
+next
+printall
+printbalance 3001
+printbalance 3002
+printbalance 3003
+printbalance 3004
+printbalance 3005
+printbalance 3006
+status
+next
+printall
+printbalance 1001
+printbalance 1002
+printbalance 1003
+printbalance 1004
+printbalance 3001
+printbalance 3002
+printbalance 3003
+printbalance 3004
+printbalance 6001
+printbalance 6002
+printbalance 6003
+printbalance 6004
+status
+next
+printall
+printbalance 1
+printbalance 2
+printbalance 3
+printbalance 4
+printbalance 5
+printbalance 6
+printbalance 7
+printbalance 8
+printbalance 3001
+printbalance 3002
+printbalance 3003
+printbalance 3004
+printbalance 3005
+printbalance 3006
+printbalance 3007
+printbalance 3008
+printbalance 6001
+printbalance 6002
+printbalance 6003
+printbalance 6004
+printbalance 6005
+printbalance 6006
+printbalance 6007
+printbalance 6008
+status
+next
+printall
+printbalance 1
+printbalance 2
+printbalance 3
+printbalance 4
+printbalance 5
+printbalance 3001
+printbalance 3002
+printbalance 3003
+printbalance 3004
+printbalance 6001
+printbalance 6002
+printbalance 6003
+status
+next
+printall
+printbalance 1
+printbalance 2
+printbalance 3
+printbalance 4
+printbalance 3001
+printbalance 3002
+printbalance 3003
+printbalance 3004
+printbalance 3005
+printbalance 6001
+printbalance 6002
+printbalance 6003
+status
+next
+printall
+printbalance 1001
+printbalance 1002
+printbalance 1003
+printbalance 1004
+printbalance 1005
+printbalance 4001
+status
+printreshard
+printbalance 4001
+verify
+next
+printall
+status
+quit

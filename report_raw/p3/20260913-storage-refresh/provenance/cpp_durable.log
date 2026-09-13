@@ -1,0 +1,8 @@
+[n4] storage error: store: COMMIT;: constraint failed (SQLite 19)
+[n4] storage error: store: COMMIT;: constraint failed (SQLite 19)
+[doctest] doctest version is "2.4.12"
+[doctest] run with "--help" for options
+===============================================================================
+[doctest] test cases:   9 |   9 passed | 0 failed | 141 skipped
+[doctest] assertions: 275 | 275 passed | 0 failed |
+[doctest] Status: SUCCESS!

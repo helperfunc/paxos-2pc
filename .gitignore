@@ -2,3 +2,20 @@
 .claude
 __pycache__
 distalgo
+
+# Generated Go/C++ artifacts and local working data
+**/build/
+**/bin/
+**/data/
+*.exe
+*.o
+*.a
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.pyc
+.scratch/
+tmp/

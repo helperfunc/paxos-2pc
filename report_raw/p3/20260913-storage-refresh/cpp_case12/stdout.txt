@@ -1,0 +1,71 @@
+shardbank: 3 clusters x 3 nodes, 9000 data items, window 16
+
+[next: set 1, 5 commands] > Benchmark: n=2000 read=70% cross=20% skew=0.50 window=64 consistency=linearizable
+  generated mix: 1395 read-only, 472 intra-shard, 133 cross-shard
+  outcomes: 598 committed, 1395 read, 7 aborted, 0 insufficient funds, 0 no reply
+  wall time 0.312 s
+  throughput 1919.3 committed txn/s (6419.0 replies/s, 639.8 per cluster)
+  latency mean 9.57 ms, median 2.88 ms, p99 46.39 ms, max 55.07 ms
+
+[next: set 1, 5 commands] > Benchmark: n=2000 read=70% cross=20% skew=0.50 window=64 consistency=linearizable
+  generated mix: 1395 read-only, 472 intra-shard, 133 cross-shard
+  outcomes: 597 committed, 1395 read, 8 aborted, 0 insufficient funds, 0 no reply
+  wall time 0.248 s
+  throughput 2409.5 committed txn/s (8072.1 replies/s, 803.2 per cluster)
+  latency mean 5.75 ms, median 2.73 ms, p99 28.99 ms, max 46.95 ms
+
+[next: set 1, 5 commands] > Benchmark: n=2000 read=70% cross=20% skew=0.50 window=64 consistency=linearizable
+  generated mix: 1395 read-only, 472 intra-shard, 133 cross-shard
+  outcomes: 596 committed, 1395 read, 9 aborted, 0 insufficient funds, 0 no reply
+  wall time 0.331 s
+  throughput 1799.8 committed txn/s (6039.5 replies/s, 599.9 per cluster)
+  latency mean 9.54 ms, median 2.75 ms, p99 41.89 ms, max 57.29 ms
+
+[next: set 1, 5 commands] > Benchmark: n=2000 read=70% cross=20% skew=0.50 window=64 consistency=sequential
+  generated mix: 1395 read-only, 472 intra-shard, 133 cross-shard
+  outcomes: 593 committed, 1395 read, 12 aborted, 0 insufficient funds, 0 no reply
+  wall time 0.357 s
+  throughput 1659.9 committed txn/s (5598.4 replies/s, 553.3 per cluster)
+  latency mean 9.50 ms, median 2.87 ms, p99 49.13 ms, max 83.64 ms
+
+[next: set 1, 5 commands] > Benchmark: n=2000 read=70% cross=20% skew=0.50 window=64 consistency=sequential
+  generated mix: 1395 read-only, 472 intra-shard, 133 cross-shard
+  outcomes: 596 committed, 1395 read, 9 aborted, 0 insufficient funds, 0 no reply
+  wall time 0.266 s
+  throughput 2242.1 committed txn/s (7524.0 replies/s, 747.4 per cluster)
+  latency mean 7.84 ms, median 3.66 ms, p99 37.16 ms, max 50.06 ms
+
+[next: set 1, 5 commands] > Benchmark: n=2000 read=70% cross=20% skew=0.50 window=64 consistency=sequential
+  generated mix: 1395 read-only, 472 intra-shard, 133 cross-shard
+  outcomes: 594 committed, 1395 read, 11 aborted, 0 insufficient funds, 0 no reply
+  wall time 0.382 s
+  throughput 1556.9 committed txn/s (5242.2 replies/s, 519.0 per cluster)
+  latency mean 11.53 ms, median 2.16 ms, p99 49.48 ms, max 84.04 ms
+
+[next: set 1, 5 commands] > Benchmark: n=2000 read=70% cross=20% skew=0.50 window=64 consistency=eventual
+  generated mix: 1395 read-only, 472 intra-shard, 133 cross-shard
+  outcomes: 0 committed, 1395 read, 10 aborted, 0 insufficient funds, 0 no reply
+  accepted before consensus: 595, final outcome 1 aborted, 594 success
+  wall time 0.269 s
+  throughput 2213.2 completed txn/s (7439.3 replies/s, 737.7 per cluster)
+  latency mean 6.62 ms, median 1.02 ms, p99 75.03 ms, max 87.22 ms
+
+[next: set 1, 5 commands] > Benchmark: n=2000 read=70% cross=20% skew=0.50 window=64 consistency=eventual
+  generated mix: 1395 read-only, 472 intra-shard, 133 cross-shard
+  outcomes: 0 committed, 1395 read, 16 aborted, 0 insufficient funds, 0 no reply
+  accepted before consensus: 589, final outcome 589 success
+  wall time 0.347 s
+  throughput 1695.4 completed txn/s (5756.8 replies/s, 565.1 per cluster)
+  latency mean 8.85 ms, median 3.71 ms, p99 106.81 ms, max 140.54 ms
+
+[next: set 1, 5 commands] > Benchmark: n=2000 read=70% cross=20% skew=0.50 window=64 consistency=eventual
+  generated mix: 1395 read-only, 472 intra-shard, 133 cross-shard
+  outcomes: 0 committed, 1395 read, 18 aborted, 0 insufficient funds, 0 no reply
+  accepted before consensus: 587, final outcome 1 aborted, 586 success
+  wall time 0.245 s
+  throughput 2400.0 completed txn/s (8177.2 replies/s, 800.0 per cluster)
+  latency mean 5.27 ms, median 1.76 ms, p99 35.48 ms, max 38.49 ms
+
+[next: set 1, 5 commands] >   invariant: total balance preserved
+
+[next: set 1, 5 commands] > 

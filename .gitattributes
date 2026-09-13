@@ -1,0 +1,4 @@
+# Keep captured evidence byte-for-byte, including line endings.
+report_raw/** -text
+reports/*.pdf binary
+reports/*.docx binary

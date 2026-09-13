@@ -1,0 +1,165 @@
+{
+  "all_pass": true,
+  "capture_run_count": 12,
+  "run_checks": [
+    {
+      "run": "cpp_case11",
+      "exit_code": 0,
+      "timed_out": false,
+      "file_hashes_match": {
+        "stdin": true,
+        "stdout": true,
+        "stderr": true
+      },
+      "binary_hash_matches_before_and_after": true,
+      "stderr_bytes": 0,
+      "pass": true
+    },
+    {
+      "run": "cpp_case12",
+      "exit_code": 0,
+      "timed_out": false,
+      "file_hashes_match": {
+        "stdin": true,
+        "stdout": true,
+        "stderr": true
+      },
+      "binary_hash_matches_before_and_after": true,
+      "stderr_bytes": 0,
+      "pass": true
+    },
+    {
+      "run": "cpp_case13",
+      "exit_code": 0,
+      "timed_out": false,
+      "file_hashes_match": {
+        "stdin": true,
+        "stdout": true,
+        "stderr": true
+      },
+      "binary_hash_matches_before_and_after": true,
+      "stderr_bytes": 0,
+      "pass": true
+    },
+    {
+      "run": "cpp_case14",
+      "exit_code": 0,
+      "timed_out": false,
+      "file_hashes_match": {
+        "stdin": true,
+        "stdout": true,
+        "stderr": true
+      },
+      "binary_hash_matches_before_and_after": true,
+      "stderr_bytes": 0,
+      "pass": true
+    },
+    {
+      "run": "cpp_case15",
+      "exit_code": 0,
+      "timed_out": false,
+      "file_hashes_match": {
+        "stdin": true,
+        "stdout": true,
+        "stderr": true
+      },
+      "binary_hash_matches_before_and_after": true,
+      "stderr_bytes": 0,
+      "pass": true
+    },
+    {
+      "run": "cpp_functional",
+      "exit_code": 0,
+      "timed_out": false,
+      "file_hashes_match": {
+        "stdin": true,
+        "stdout": true,
+        "stderr": true
+      },
+      "binary_hash_matches_before_and_after": true,
+      "stderr_bytes": 0,
+      "pass": true
+    },
+    {
+      "run": "go_case11",
+      "exit_code": 0,
+      "timed_out": false,
+      "file_hashes_match": {
+        "stdin": true,
+        "stdout": true,
+        "stderr": true
+      },
+      "binary_hash_matches_before_and_after": true,
+      "stderr_bytes": 0,
+      "pass": true
+    },
+    {
+      "run": "go_case12",
+      "exit_code": 0,
+      "timed_out": false,
+      "file_hashes_match": {
+        "stdin": true,
+        "stdout": true,
+        "stderr": true
+      },
+      "binary_hash_matches_before_and_after": true,
+      "stderr_bytes": 0,
+      "pass": true
+    },
+    {
+      "run": "go_case13",
+      "exit_code": 0,
+      "timed_out": false,
+      "file_hashes_match": {
+        "stdin": true,
+        "stdout": true,
+        "stderr": true
+      },
+      "binary_hash_matches_before_and_after": true,
+      "stderr_bytes": 0,
+      "pass": true
+    },
+    {
+      "run": "go_case14",
+      "exit_code": 0,
+      "timed_out": false,
+      "file_hashes_match": {
+        "stdin": true,
+        "stdout": true,
+        "stderr": true
+      },
+      "binary_hash_matches_before_and_after": true,
+      "stderr_bytes": 0,
+      "pass": true
+    },
+    {
+      "run": "go_case15",
+      "exit_code": 0,
+      "timed_out": false,
+      "file_hashes_match": {
+        "stdin": true,
+        "stdout": true,
+        "stderr": true
+      },
+      "binary_hash_matches_before_and_after": true,
+      "stderr_bytes": 0,
+      "pass": true
+    },
+    {
+      "run": "go_functional",
+      "exit_code": 0,
+      "timed_out": false,
+      "file_hashes_match": {
+        "stdin": true,
+        "stdout": true,
+        "stderr": true
+      },
+      "binary_hash_matches_before_and_after": true,
+      "stderr_bytes": 0,
+      "pass": true
+    }
+  ],
+  "original_template_table_count": 12,
+  "expected_report_table_count": 12,
+  "errors": []
+}

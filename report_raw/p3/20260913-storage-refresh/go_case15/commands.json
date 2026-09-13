@@ -1,0 +1,142 @@
+[
+  {
+    "case": 15,
+    "command": "next"
+  },
+  {
+    "case": 15,
+    "command": "printall"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 1",
+    "item": 1,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 2",
+    "item": 2,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 3",
+    "item": 3,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 4",
+    "item": 4,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 1801",
+    "item": 1801,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 1802",
+    "item": 1802,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 1803",
+    "item": 1803,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 1804",
+    "item": 1804,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 3601",
+    "item": 3601,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 3602",
+    "item": 3602,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 3603",
+    "item": 3603,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 3604",
+    "item": 3604,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 5401",
+    "item": 5401,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 5402",
+    "item": 5402,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 5403",
+    "item": 5403,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 5404",
+    "item": 5404,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 7201",
+    "item": 7201,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 7202",
+    "item": 7202,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 7203",
+    "item": 7203,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "printbalance 7204",
+    "item": 7204,
+    "phase": "table"
+  },
+  {
+    "case": 15,
+    "command": "verify"
+  },
+  {
+    "case": 15,
+    "command": "status"
+  },
+  {
+    "case": null,
+    "command": "quit"
+  }
+]

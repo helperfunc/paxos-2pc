@@ -1,0 +1,72 @@
+{
+  "verified_utc": "2026-09-13T19:00:56.538823+00:00",
+  "passed": true,
+  "go": {
+    "head": "5e46eb1a32312e18e2b75352e326ca05a22b88b4",
+    "final_git_status": "",
+    "commands": [
+      {
+        "command": "go test ./... -count=1 -v",
+        "exit": 0,
+        "log": "C:\\Users\\huixu3\\code\\distributed_systems\\.scratch\\codex_review\\p3_reverify_20260913\\go\\20260913_185141\\full_tests.txt",
+        "sha256": "a39fd06852ea8c8739d8320c3d49689bacfba8df72264a9811067fd938d0989b"
+      },
+      {
+        "command": "go vet ./...",
+        "exit": 0,
+        "log": "C:\\Users\\huixu3\\code\\distributed_systems\\.scratch\\codex_review\\p3_reverify_20260913\\go\\20260913_185141\\vet.txt",
+        "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      }
+    ],
+    "passed_top_level_tests": 149,
+    "passed_tests_including_subtests": 246,
+    "skips": [
+      "--- SKIP: TestDurableProcessHelper (0.00s)\r"
+    ],
+    "failed_tests": [],
+    "package_results": [
+      "ok  \tshardbank/cmd/bank\t10.390s\r",
+      "ok  \tshardbank/internal/bench\t5.771s\r",
+      "ok  \tshardbank/internal/client\t5.873s\r",
+      "ok  \tshardbank/internal/driver\t295.765s\r",
+      "ok  \tshardbank/internal/msg\t6.077s\r",
+      "ok  \tshardbank/internal/node\t14.709s\r",
+      "ok  \tshardbank/internal/reshard\t4.558s\r",
+      "ok  \tshardbank/internal/store\t7.619s\r",
+      "ok  \tshardbank/internal/testcase\t5.977s\r",
+      "ok  \tshardbank/internal/transport\t7.912s\r"
+    ],
+    "source_manifest": "C:\\Users\\huixu3\\code\\distributed_systems\\.scratch\\p3_durable\\verification.json",
+    "source_count_checked": 65,
+    "source_mismatches": [],
+    "binaries": [
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\shardbank.exe",
+        "sha256": "63a4c6580264e8d6381e27e9c9b264ebe4b40e97c205990b92babb8e5b04d506"
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\bin\\shardbank.exe",
+        "sha256": "63a4c6580264e8d6381e27e9c9b264ebe4b40e97c205990b92babb8e5b04d506"
+      }
+    ],
+    "binary_mismatches": [],
+    "cli_verification": "C:\\Users\\huixu3\\code\\distributed_systems\\.scratch\\codex_review\\p3_durable_20260912\\go_cli_20260913_145430\\verification.json",
+    "cli_status": "passed",
+    "cli_replica_launches": 72,
+    "cli_stages": 9,
+    "cli_owned_processes_cleaned": true,
+    "passed": true
+  },
+  "cpp": {
+    "verification": "C:\\Users\\huixu3\\code\\distributed_systems\\.scratch\\codex_review\\p3_reverify_20260913\\cpp\\verification.json",
+    "head": "feca6c58c117e1c08d9f9b64363a9e223c6704a2",
+    "passed": true,
+    "test_cases": 150,
+    "assertions": 166163,
+    "remaining_processes": [],
+    "final_git_status": ""
+  },
+  "report_status": "C:\\Users\\huixu3\\code\\distributed_systems\\.scratch\\codex_review\\p3_reverify_20260913\\report_status.json",
+  "production_code_changed": false,
+  "scope": "Fresh execution of Go full tests and vet, all C++ test suites, and nine-process durable/resume CLI flows for both languages. Report provenance checked separately; reports not regenerated."
+}

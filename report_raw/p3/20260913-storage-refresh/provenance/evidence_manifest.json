@@ -1,0 +1,102 @@
+[
+  {
+    "file": "provenance/verification.json",
+    "source_relative_path": ".scratch/codex_review/p3_reverify_20260913/verification.json",
+    "sha256": "9d2634ed5c39f18e43f1a25e6b06e24de60ad658998d357705c85a5eddc38b0d"
+  },
+  {
+    "file": "provenance/durability_contract.md",
+    "source_relative_path": ".scratch/codex_review/p3_durable_20260912/contract.md",
+    "sha256": "cf58f63b3f74a79d02e02745abce6656c2bb5f1acdea02ae60eff31a63cd90c0"
+  },
+  {
+    "file": "provenance/durability_review.md",
+    "source_relative_path": ".scratch/codex_review/p3_durable_20260912/review.md",
+    "sha256": "289504e26fc870c2fc32d01f0a5b4af0a4b3df03b4b8762d92bbb4673d1ed370"
+  },
+  {
+    "file": "provenance/storage_review.md",
+    "source_relative_path": ".scratch/codex_review/p3_storage_20260912/review.md",
+    "sha256": "c1900ce373960a4c873ffe65b437adffa421c64799bc906cdd599311668f4399"
+  },
+  {
+    "file": "provenance/go_full_tests.txt",
+    "source_relative_path": ".scratch/codex_review/p3_reverify_20260913/go/20260913_185141/full_tests.txt",
+    "sha256": "a39fd06852ea8c8739d8320c3d49689bacfba8df72264a9811067fd938d0989b"
+  },
+  {
+    "file": "provenance/go_vet.txt",
+    "source_relative_path": ".scratch/codex_review/p3_reverify_20260913/go/20260913_185141/vet.txt",
+    "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  {
+    "file": "provenance/go_cli_verification.json",
+    "source_relative_path": ".scratch/codex_review/p3_durable_20260912/go_cli_20260913_145430/verification.json",
+    "sha256": "760ebe9d8a5281e8f8a5b774094264f46ce482dddce6712db813b8d9a9594819"
+  },
+  {
+    "file": "provenance/cpp_verification.json",
+    "source_relative_path": ".scratch/codex_review/p3_reverify_20260913/cpp/verification.json",
+    "sha256": "03429c803aa8fcd025e9e4b2f69eb11f36158bce3d5f86aeaa6fbd38cacd6f84"
+  },
+  {
+    "file": "provenance/cpp_cli_verification.json",
+    "source_relative_path": ".scratch/codex_review/p3_reverify_20260913/cpp/cpp_cli_20260913_145240/verification.json",
+    "sha256": "b0911716a61eb0938d67b19f8f28e4357643e6bdec0541c6696dcc2b535090f8"
+  },
+  {
+    "file": "provenance/independent_report_check.json",
+    "source_relative_path": ".scratch/codex_review/p3_report_storage_20260913/independent_docx_check.json",
+    "sha256": "fede2027fe7cfe96fe55563a2cddfa86ca015fcef7decab2f4038150441e5128"
+  },
+  {
+    "file": "provenance/independent_report_review.md",
+    "source_relative_path": ".scratch/codex_review/p3_report_storage_20260913/raw_review.md",
+    "sha256": "6029c394efe1ac9a703cce6e394a1b7f998e53c8c6013ce0f4412853190efbd1"
+  },
+  {
+    "file": "provenance/report_text_qa.json",
+    "source_relative_path": "tmp/pdfs/p3-storage-refresh-20260913/text_qa.json",
+    "sha256": "dc3a2f92e23d3404653bbc1da557d20b49cad9a01694b9ea84fb6c766630bd68"
+  },
+  {
+    "file": "provenance/report_visual_qa.json",
+    "source_relative_path": "tmp/pdfs/p3-storage-refresh-20260913/visual_content_review.json",
+    "sha256": "cc49d4a74f7febfc2d3c6aed48466b59b49c49751b567f53643bcd84328d1f4d"
+  },
+  {
+    "file": "provenance/root_visual_review.json",
+    "source_relative_path": "tmp/pdfs/p3-storage-refresh-20260913/root_visual_review.json",
+    "sha256": "0272029a6de54fc8e46376a1e189ca31e41629030969a98aa5cc04107b07ff55"
+  },
+  {
+    "file": "provenance/author_visual_review.json",
+    "source_relative_path": "tmp/pdfs/p3-storage-refresh-20260913/author_visual_review.json",
+    "sha256": "bdcb91709013a70342017e9def7753f8100d444e639a95bfb07970b08e322dd2"
+  },
+  {
+    "file": "provenance/cpp_unit.log",
+    "source_relative_path": ".scratch/codex_review/p3_reverify_20260913/cpp/unit.log",
+    "sha256": "047bb61105655e19d8318ac1791ab54c9b61a7176696a22d50accb9b51f2716e"
+  },
+  {
+    "file": "provenance/cpp_system.log",
+    "source_relative_path": ".scratch/codex_review/p3_reverify_20260913/cpp/system.log",
+    "sha256": "c615c01b8588bff2ef0bd02cb50087f077f1143955b27bb3b25d1f086f5617d6"
+  },
+  {
+    "file": "provenance/cpp_process.log",
+    "source_relative_path": ".scratch/codex_review/p3_reverify_20260913/cpp/process.log",
+    "sha256": "b60db083809f9b294e2911cc0fc622870bdfdda55bf0e08e89ffe58e8e04da59"
+  },
+  {
+    "file": "provenance/cpp_durable.log",
+    "source_relative_path": ".scratch/codex_review/p3_reverify_20260913/cpp/durable.log",
+    "sha256": "591f2d37869aedfe538455dca4e77d4ea8a676be37511c243b1fe5b630e22057"
+  },
+  {
+    "file": "provenance/cpp_baseline.log",
+    "source_relative_path": ".scratch/codex_review/p3_reverify_20260913/cpp/baseline.log",
+    "sha256": "9446890b7e9cf04d7c49082d55833fc7bd101a912d9546310fedbe0c3b21fb5d"
+  }
+]

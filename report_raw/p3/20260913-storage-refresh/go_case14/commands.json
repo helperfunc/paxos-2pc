@@ -1,0 +1,29 @@
+[
+  {
+    "case": 14,
+    "command": "bench --n 30000 --read 0 --cross 0 --skew 0 --window 64 --seed 20250906",
+    "repeat": 1,
+    "consistency": "unspecified"
+  },
+  {
+    "case": 14,
+    "command": "bench --n 30000 --read 0 --cross 0 --skew 0 --window 64 --seed 20250906",
+    "repeat": 2,
+    "consistency": "unspecified"
+  },
+  {
+    "case": 14,
+    "command": "bench --n 30000 --read 0 --cross 0 --skew 0 --window 64 --seed 20250906",
+    "repeat": 3,
+    "consistency": "unspecified"
+  },
+  {
+    "case": 14,
+    "command": "verify",
+    "phase": "after-benchmarks"
+  },
+  {
+    "case": null,
+    "command": "quit"
+  }
+]

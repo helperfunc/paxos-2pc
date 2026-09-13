@@ -1,0 +1,11 @@
+{
+  "passed": true,
+  "captures": 12,
+  "cases": 15,
+  "benchmark_repetitions": 36,
+  "captured_serially": true,
+  "all_default_class_mode": true,
+  "parser_warnings": false,
+  "durability_evidence_files": 20,
+  "docx_sha256": "b6029a28ecbadd9454fd3631b983c5db7e5d8c5276a742cd03bfab4d2afbe8de"
+}

@@ -1,0 +1,5 @@
+bench --n 200 --read 20 --cross 20 --skew 0 --window 64 --seed 20250906
+bench --n 200 --read 20 --cross 20 --skew 0 --window 64 --seed 20250906
+bench --n 200 --read 20 --cross 20 --skew 0 --window 64 --seed 20250906
+verify
+quit

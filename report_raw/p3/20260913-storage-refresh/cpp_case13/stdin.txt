@@ -1,0 +1,6 @@
+bench --n 2000 --read 10 --cross 20 --skew 0.99 --window 64 --seed 20250906
+bench --n 2000 --read 10 --cross 20 --skew 0.99 --window 64 --seed 20250906
+bench --n 2000 --read 10 --cross 20 --skew 0.99 --window 64 --seed 20250906
+printreshard
+verify
+quit

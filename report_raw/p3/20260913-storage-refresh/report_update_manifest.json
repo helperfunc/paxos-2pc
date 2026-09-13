@@ -1,0 +1,31 @@
+{
+  "generated_utc": "2026-09-13T20:25:29.245805+00:00",
+  "outputs": [
+    {
+      "path": "reports/CSE535-F25-Project-3-Report-filled.docx",
+      "sha256": "b6029a28ecbadd9454fd3631b983c5db7e5d8c5276a742cd03bfab4d2afbe8de",
+      "bytes": 48532
+    },
+    {
+      "path": "reports/CSE535-F25-Project-3-Report-filled.pdf",
+      "sha256": "dccf9ce49e84c46ad6d603a6b07cb23e5c9cb24c7aae17dfe620b8e5ba3fcac2",
+      "bytes": 407742
+    }
+  ],
+  "pages": 22,
+  "captures": 12,
+  "cases": 15,
+  "benchmark_repetitions": 36,
+  "capture_manifest": "report_raw/p3/20260913-storage-refresh/manifest.json",
+  "archive": "reports/archive/20260913-before-p3-storage-refresh",
+  "default_class_mode": true,
+  "optional_durability_validation_separate": true,
+  "unchanged_template_package_parts": 10,
+  "validation_files": [
+    "report_semantic_verification.json",
+    "source_verification.json",
+    "refresh_verification.json",
+    "trial_quality.json"
+  ],
+  "export": "Packaged renderer attempted; hidden Word export and bundled Poppler after missing LibreOffice diagnosis."
+}

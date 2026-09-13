@@ -1,0 +1,255 @@
+{
+  "status": "pass",
+  "docx_sha256": "b6029a28ecbadd9454fd3631b983c5db7e5d8c5276a742cd03bfab4d2afbe8de",
+  "pdf_sha256": "dccf9ce49e84c46ad6d603a6b07cb23e5c9cb24c7aae17dfe620b8e5ba3fcac2",
+  "pages": 22,
+  "paragraphs": 865,
+  "tables": 12,
+  "missing_body_paragraphs": [],
+  "missing_table_rows": [],
+  "outside_page_chars": [],
+  "page_text_ranges": [
+    {
+      "page": 1,
+      "first": [
+        "CSE 535: Project 3 Report",
+        "Name:"
+      ],
+      "last": [
+        "Please finish the report by Saturday, December 13, 11:59 pm and",
+        "submit a pdf file using the provided link on Brightspace."
+      ]
+    },
+    {
+      "page": 2,
+      "first": [
+        "Test case 1",
+        "Go: 3 committed transfer(s), 2 read(s) replied; 5/5 client replies. C++: 3 committed transfer(s), 2 read(s) replied; 5/5"
+      ],
+      "last": [
+        "(3002) -> 11",
+        "set wall time 0.020s, 3/5 committed"
+      ]
+    },
+    {
+      "page": 3,
+      "first": [
+        "Test case 2",
+        "Go: 3 committed transfer(s), 2 transfer(s) noreply, 2 read(s) noreply; 3/7 client replies. C++: 3 committed transfer(s), 2"
+      ],
+      "last": [
+        "(1005) -> noreply",
+        "set wall time 16.318s, 3/7 committed"
+      ]
+    },
+    {
+      "page": 4,
+      "first": [
+        "Test case 3",
+        "Go: 7 committed transfer(s), 2 read(s) replied; 9/9 client replies. C++: 7 committed transfer(s), 2 read(s) replied; 9/9"
+      ],
+      "last": [
+        "ACCEPT ballot=(2,8) seq=5 phase=I second=false committed=true abort-vote=false req=client:17",
+        "client=client ts=17 txn=(6009,6010,1) read-only=false level=unspecified"
+      ]
+    },
+    {
+      "page": 5,
+      "first": [
+        "Test case 4",
+        "Go: 2 committed transfer(s), 2 transfer(s) aborted, 3 read(s) replied; 7/7 client replies. C++: 2 committed transfer(s), 2"
+      ],
+      "last": [
+        "writes shown in each client output explain that implementation's balances. An abort label alone does not establish",
+        "insufficient funds."
+      ]
+    },
+    {
+      "page": 6,
+      "first": [
+        "Test case 5",
+        "Go: 6 committed transfer(s); 6/6 client replies. C++: 6 committed transfer(s); 6/6 client replies."
+      ],
+      "last": [
+        "(6004, 3004, 1) -> success (13ms, n7)",
+        "set wall time 0.023s, 6/6 committed"
+      ]
+    },
+    {
+      "page": 7,
+      "first": [
+        "Test case 6",
+        "Go: 12 committed transfer(s), 3 read(s) replied; 15/15 client replies. C++: 12 committed transfer(s), 3 read(s) replied;"
+      ],
+      "last": [
+        "Failed replicas stop receiving protocol updates, so their later-inspected balances can differ from the live replicas. For",
+        "example, the credits to records 7 and 8 occur after n3 fails; n3 keeps their earlier values."
+      ]
+    },
+    {
+      "page": 8,
+      "first": [
+        "Test case 7",
+        "Go: 2 committed transfer(s), 3 transfer(s) aborted, 1 transfer(s) noreply; 5/6 client replies. C++: 2 committed"
+      ],
+      "last": [
+        "ACCEPT ballot=(2,2) seq=1 phase=C second=true committed=true abort-vote=false req=client:50",
+        "client=client ts=50 txn=(2,3001,1) read-only=false level=unspecified"
+      ]
+    },
+    {
+      "page": 9,
+      "first": [
+        "ACCEPT ballot=(2,2) seq=2 phase=P second=false committed=true abort-vote=false req=client:51",
+        "client=client ts=51 txn=(1,3001,1) read-only=false level=unspecified"
+      ],
+      "last": [
+        "including any lock held when they failed. In the Go observation, failed n4 and live n5 both still hold the record-3001",
+        "lock for client:50; C++ reports no remaining locks. The capture does not establish when the live Go lock is released."
+      ]
+    },
+    {
+      "page": 10,
+      "first": [
+        "Test case 8",
+        "Go: 5 committed transfer(s), 2 transfer(s) aborted, 1 read(s) replied; 8/8 client replies. C++: 5 committed transfer(s), 2"
+      ],
+      "last": [
+        "ACCEPT ballot=(2,5) seq=3 phase=I second=false committed=true abort-vote=false req=client:59",
+        "client=client ts=59 txn=(3003,3004,1) read-only=false level=unspecified"
+      ]
+    },
+    {
+      "page": 11,
+      "first": [
+        "ACCEPT ballot=(2,5) seq=4 phase=P second=false committed=true abort-vote=false req=client:60",
+        "client=client ts=60 txn=(4,3002,1) read-only=false level=unspecified"
+      ],
+      "last": [
+        "locks. Go reports retained locks on record 3002 at failed n4 and record 6001 at failed n7; the surviving replicas have",
+        "no remaining locks. C++ reports no remaining locks."
+      ]
+    },
+    {
+      "page": 12,
+      "first": [
+        "Test case 9",
+        "Go: 10 committed transfer(s); 10/10 client replies. C++: 10 committed transfer(s); 10/10 client replies."
+      ],
+      "last": [
+        "and the post-attempt query still returns n4:12, n5:12, n6:12. The proposal's projected count is not an executed",
+        "migration result."
+      ]
+    },
+    {
+      "page": 13,
+      "first": [
+        "Test case 10",
+        "Go: 300 committed transfer(s); 300/300 client replies. C++: 300 committed transfer(s); 300/300 client replies."
+      ],
+      "last": [
+        "latency is the captured send-to-reply statistic. These are one-run observations, not repeated controlled language",
+        "benchmarks."
+      ]
+    },
+    {
+      "page": 14,
+      "first": [
+        "Test case 11",
+        "Please perform benchmarking with the following parameters:"
+      ],
+      "last": [
+        "remain in the observed outcomes rather than being resubmitted until every request succeeds. Do not compare",
+        "committed-write throughput with total reply throughput."
+      ]
+    },
+    {
+      "page": 15,
+      "first": [
+        "Test case 12",
+        "Come up with a workload of transactions and your supported consistency to show how"
+      ],
+      "last": [
+        "throughput 1919.3 committed txn/s (6419.0 replies/s, 639.8 per cluster)",
+        "latency mean 9.57 ms, median 2.88 ms, p99 46.39 ms, max 55.07 ms"
+      ]
+    },
+    {
+      "page": 16,
+      "first": [
+        "C++ linearizable baseline repetition 2",
+        "Benchmark: n=2000 read=70% cross=20% skew=0.50 window=64 consistency=linearizable"
+      ],
+      "last": [
+        "throughput 4403.8 completed txn/s (14953.4 replies/s, 1467.9 per cluster)",
+        "latency mean 4.02 ms, median 2.77 ms, p99 17.60 ms, max 21.50 ms"
+      ]
+    },
+    {
+      "page": 17,
+      "first": [
+        "C++ eventual repetition 1",
+        "Benchmark: n=2000 read=70% cross=20% skew=0.50 window=64 consistency=eventual"
+      ],
+      "last": [
+        "speed advantage for a label or language. No claim is made that accepted writes are already durable final commits or",
+        "that the cross-language random traces are identical."
+      ]
+    },
+    {
+      "page": 18,
+      "first": [
+        "Test case 13",
+        "Please perform benchmarking with the following parameters:"
+      ],
+      "last": [
+        "Go after repetition 3",
+        "PrintReshard: 1784 transactions, 1486 touched items, cross-shard 345 -> 162"
+      ]
+    },
+    {
+      "page": 19,
+      "first": [
+        "(26, c1, c2), (40, c1, c3), (52, c1, c2), (69, c1, c2), (91, c1, c2), (125, c1, c2), (128, c1, c2),",
+        "(142, c1, c3), (155, c1, c2), (183, c1, c3), (190, c1, c3), (198, c1, c3), (204, c1, c2), (217, c1,"
+      ],
+      "last": [
+        "generated workload, not measured throughput after migration. Go and C++ propose different moves because their",
+        "generated request traces differ. Both post-migration invariant checks preserve total balance."
+      ]
+    },
+    {
+      "page": 20,
+      "first": [
+        "Test case 14",
+        "Please perform benchmarking with the following parameters:"
+      ],
+      "last": [
+        "remain in the observed outcomes rather than being resubmitted until every request succeeds. Do not compare",
+        "committed-write throughput with total reply throughput."
+      ]
+    },
+    {
+      "page": 21,
+      "first": [
+        "Test case 15",
+        "Go: 10 committed transfer(s); 10/10 client replies. C++: 10 committed transfer(s); 10/10 client replies."
+      ],
+      "last": [
+        "(5404, 7204, 1) -> success (814ms, n16)",
+        "set wall time 0.823s, 10/10 committed"
+      ]
+    },
+    {
+      "page": 22,
+      "first": [
+        "Optional process restart durability",
+        "This optional learning extension is separate from the default class F/R mode used in Cases 1-15. It adds restart"
+      ],
+      "last": [
+        "cpp_verification.json, go_cli_verification.json and durability_contract.md. The provenance evidence manifest records",
+        "the SHA-256 of each copied validation record."
+      ]
+    }
+  ]
+}

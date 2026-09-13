@@ -1,0 +1,1 @@
+These are unchanged copies of validation evidence recorded before report capture. The original absolute paths inside JSON identify the local run; this directory supplies the cited verification records and test summaries for portable review. The evidence_manifest.json maps each copy to its original location and SHA-256. Default report captures do not use --durable or --resume.

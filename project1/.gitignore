@@ -1,0 +1,8 @@
+# Built binaries only. /bin/ is anchored to the repository root so that the
+# pattern can never hide a source directory further down the tree.
+/bin/
+*.exe
+
+# Scratch space for one-off verification runs. Never part of the project, and
+# anchored to the root for the same reason /bin/ is.
+/.scratch/

@@ -1,0 +1,730 @@
+[
+  {
+    "case": 1,
+    "command": "next"
+  },
+  {
+    "case": 1,
+    "command": "printall"
+  },
+  {
+    "case": 1,
+    "command": "printbalance 1001",
+    "item": 1001,
+    "phase": "table"
+  },
+  {
+    "case": 1,
+    "command": "printbalance 1002",
+    "item": 1002,
+    "phase": "table"
+  },
+  {
+    "case": 1,
+    "command": "printbalance 3001",
+    "item": 3001,
+    "phase": "table"
+  },
+  {
+    "case": 1,
+    "command": "printbalance 3002",
+    "item": 3002,
+    "phase": "table"
+  },
+  {
+    "case": 1,
+    "command": "printbalance 6001",
+    "item": 6001,
+    "phase": "table"
+  },
+  {
+    "case": 1,
+    "command": "printbalance 6002",
+    "item": 6002,
+    "phase": "table"
+  },
+  {
+    "case": 1,
+    "command": "status"
+  },
+  {
+    "case": 2,
+    "command": "next"
+  },
+  {
+    "case": 2,
+    "command": "printall"
+  },
+  {
+    "case": 2,
+    "command": "printbalance 1001",
+    "item": 1001,
+    "phase": "table"
+  },
+  {
+    "case": 2,
+    "command": "printbalance 1002",
+    "item": 1002,
+    "phase": "table"
+  },
+  {
+    "case": 2,
+    "command": "printbalance 1003",
+    "item": 1003,
+    "phase": "table"
+  },
+  {
+    "case": 2,
+    "command": "printbalance 1004",
+    "item": 1004,
+    "phase": "table"
+  },
+  {
+    "case": 2,
+    "command": "printbalance 3001",
+    "item": 3001,
+    "phase": "table"
+  },
+  {
+    "case": 2,
+    "command": "printbalance 3002",
+    "item": 3002,
+    "phase": "table"
+  },
+  {
+    "case": 2,
+    "command": "status"
+  },
+  {
+    "case": 3,
+    "command": "next"
+  },
+  {
+    "case": 3,
+    "command": "printall"
+  },
+  {
+    "case": 3,
+    "command": "printbalance 6001",
+    "item": 6001,
+    "phase": "table"
+  },
+  {
+    "case": 3,
+    "command": "printbalance 6002",
+    "item": 6002,
+    "phase": "table"
+  },
+  {
+    "case": 3,
+    "command": "printbalance 6003",
+    "item": 6003,
+    "phase": "table"
+  },
+  {
+    "case": 3,
+    "command": "printbalance 6004",
+    "item": 6004,
+    "phase": "table"
+  },
+  {
+    "case": 3,
+    "command": "printbalance 6005",
+    "item": 6005,
+    "phase": "table"
+  },
+  {
+    "case": 3,
+    "command": "printbalance 6006",
+    "item": 6006,
+    "phase": "table"
+  },
+  {
+    "case": 3,
+    "command": "printbalance 6007",
+    "item": 6007,
+    "phase": "table"
+  },
+  {
+    "case": 3,
+    "command": "printbalance 6008",
+    "item": 6008,
+    "phase": "table"
+  },
+  {
+    "case": 3,
+    "command": "printbalance 6009",
+    "item": 6009,
+    "phase": "table"
+  },
+  {
+    "case": 3,
+    "command": "printbalance 6010",
+    "item": 6010,
+    "phase": "table"
+  },
+  {
+    "case": 3,
+    "command": "printbalance 6011",
+    "item": 6011,
+    "phase": "table"
+  },
+  {
+    "case": 3,
+    "command": "printbalance 6012",
+    "item": 6012,
+    "phase": "table"
+  },
+  {
+    "case": 3,
+    "command": "printbalance 6013",
+    "item": 6013,
+    "phase": "table"
+  },
+  {
+    "case": 3,
+    "command": "printbalance 6014",
+    "item": 6014,
+    "phase": "table"
+  },
+  {
+    "case": 3,
+    "command": "status"
+  },
+  {
+    "case": 4,
+    "command": "next"
+  },
+  {
+    "case": 4,
+    "command": "printall"
+  },
+  {
+    "case": 4,
+    "command": "printbalance 3001",
+    "item": 3001,
+    "phase": "table"
+  },
+  {
+    "case": 4,
+    "command": "printbalance 3002",
+    "item": 3002,
+    "phase": "table"
+  },
+  {
+    "case": 4,
+    "command": "printbalance 3003",
+    "item": 3003,
+    "phase": "table"
+  },
+  {
+    "case": 4,
+    "command": "printbalance 3004",
+    "item": 3004,
+    "phase": "table"
+  },
+  {
+    "case": 4,
+    "command": "printbalance 3005",
+    "item": 3005,
+    "phase": "table"
+  },
+  {
+    "case": 4,
+    "command": "printbalance 3006",
+    "item": 3006,
+    "phase": "table"
+  },
+  {
+    "case": 4,
+    "command": "status"
+  },
+  {
+    "case": 5,
+    "command": "next"
+  },
+  {
+    "case": 5,
+    "command": "printall"
+  },
+  {
+    "case": 5,
+    "command": "printbalance 1001",
+    "item": 1001,
+    "phase": "table"
+  },
+  {
+    "case": 5,
+    "command": "printbalance 1002",
+    "item": 1002,
+    "phase": "table"
+  },
+  {
+    "case": 5,
+    "command": "printbalance 1003",
+    "item": 1003,
+    "phase": "table"
+  },
+  {
+    "case": 5,
+    "command": "printbalance 1004",
+    "item": 1004,
+    "phase": "table"
+  },
+  {
+    "case": 5,
+    "command": "printbalance 3001",
+    "item": 3001,
+    "phase": "table"
+  },
+  {
+    "case": 5,
+    "command": "printbalance 3002",
+    "item": 3002,
+    "phase": "table"
+  },
+  {
+    "case": 5,
+    "command": "printbalance 3003",
+    "item": 3003,
+    "phase": "table"
+  },
+  {
+    "case": 5,
+    "command": "printbalance 3004",
+    "item": 3004,
+    "phase": "table"
+  },
+  {
+    "case": 5,
+    "command": "printbalance 6001",
+    "item": 6001,
+    "phase": "table"
+  },
+  {
+    "case": 5,
+    "command": "printbalance 6002",
+    "item": 6002,
+    "phase": "table"
+  },
+  {
+    "case": 5,
+    "command": "printbalance 6003",
+    "item": 6003,
+    "phase": "table"
+  },
+  {
+    "case": 5,
+    "command": "printbalance 6004",
+    "item": 6004,
+    "phase": "table"
+  },
+  {
+    "case": 5,
+    "command": "status"
+  },
+  {
+    "case": 6,
+    "command": "next"
+  },
+  {
+    "case": 6,
+    "command": "printall"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 1",
+    "item": 1,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 2",
+    "item": 2,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 3",
+    "item": 3,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 4",
+    "item": 4,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 5",
+    "item": 5,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 6",
+    "item": 6,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 7",
+    "item": 7,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 8",
+    "item": 8,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 3001",
+    "item": 3001,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 3002",
+    "item": 3002,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 3003",
+    "item": 3003,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 3004",
+    "item": 3004,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 3005",
+    "item": 3005,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 3006",
+    "item": 3006,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 3007",
+    "item": 3007,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 3008",
+    "item": 3008,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 6001",
+    "item": 6001,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 6002",
+    "item": 6002,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 6003",
+    "item": 6003,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 6004",
+    "item": 6004,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 6005",
+    "item": 6005,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 6006",
+    "item": 6006,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 6007",
+    "item": 6007,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "printbalance 6008",
+    "item": 6008,
+    "phase": "table"
+  },
+  {
+    "case": 6,
+    "command": "status"
+  },
+  {
+    "case": 7,
+    "command": "next"
+  },
+  {
+    "case": 7,
+    "command": "printall"
+  },
+  {
+    "case": 7,
+    "command": "printbalance 1",
+    "item": 1,
+    "phase": "table"
+  },
+  {
+    "case": 7,
+    "command": "printbalance 2",
+    "item": 2,
+    "phase": "table"
+  },
+  {
+    "case": 7,
+    "command": "printbalance 3",
+    "item": 3,
+    "phase": "table"
+  },
+  {
+    "case": 7,
+    "command": "printbalance 4",
+    "item": 4,
+    "phase": "table"
+  },
+  {
+    "case": 7,
+    "command": "printbalance 5",
+    "item": 5,
+    "phase": "table"
+  },
+  {
+    "case": 7,
+    "command": "printbalance 3001",
+    "item": 3001,
+    "phase": "table"
+  },
+  {
+    "case": 7,
+    "command": "printbalance 3002",
+    "item": 3002,
+    "phase": "table"
+  },
+  {
+    "case": 7,
+    "command": "printbalance 3003",
+    "item": 3003,
+    "phase": "table"
+  },
+  {
+    "case": 7,
+    "command": "printbalance 3004",
+    "item": 3004,
+    "phase": "table"
+  },
+  {
+    "case": 7,
+    "command": "printbalance 6001",
+    "item": 6001,
+    "phase": "table"
+  },
+  {
+    "case": 7,
+    "command": "printbalance 6002",
+    "item": 6002,
+    "phase": "table"
+  },
+  {
+    "case": 7,
+    "command": "printbalance 6003",
+    "item": 6003,
+    "phase": "table"
+  },
+  {
+    "case": 7,
+    "command": "status"
+  },
+  {
+    "case": 8,
+    "command": "next"
+  },
+  {
+    "case": 8,
+    "command": "printall"
+  },
+  {
+    "case": 8,
+    "command": "printbalance 1",
+    "item": 1,
+    "phase": "table"
+  },
+  {
+    "case": 8,
+    "command": "printbalance 2",
+    "item": 2,
+    "phase": "table"
+  },
+  {
+    "case": 8,
+    "command": "printbalance 3",
+    "item": 3,
+    "phase": "table"
+  },
+  {
+    "case": 8,
+    "command": "printbalance 4",
+    "item": 4,
+    "phase": "table"
+  },
+  {
+    "case": 8,
+    "command": "printbalance 3001",
+    "item": 3001,
+    "phase": "table"
+  },
+  {
+    "case": 8,
+    "command": "printbalance 3002",
+    "item": 3002,
+    "phase": "table"
+  },
+  {
+    "case": 8,
+    "command": "printbalance 3003",
+    "item": 3003,
+    "phase": "table"
+  },
+  {
+    "case": 8,
+    "command": "printbalance 3004",
+    "item": 3004,
+    "phase": "table"
+  },
+  {
+    "case": 8,
+    "command": "printbalance 3005",
+    "item": 3005,
+    "phase": "table"
+  },
+  {
+    "case": 8,
+    "command": "printbalance 6001",
+    "item": 6001,
+    "phase": "table"
+  },
+  {
+    "case": 8,
+    "command": "printbalance 6002",
+    "item": 6002,
+    "phase": "table"
+  },
+  {
+    "case": 8,
+    "command": "printbalance 6003",
+    "item": 6003,
+    "phase": "table"
+  },
+  {
+    "case": 8,
+    "command": "status"
+  },
+  {
+    "case": 9,
+    "command": "next"
+  },
+  {
+    "case": 9,
+    "command": "printall"
+  },
+  {
+    "case": 9,
+    "command": "printbalance 1001",
+    "item": 1001,
+    "phase": "table"
+  },
+  {
+    "case": 9,
+    "command": "printbalance 1002",
+    "item": 1002,
+    "phase": "table"
+  },
+  {
+    "case": 9,
+    "command": "printbalance 1003",
+    "item": 1003,
+    "phase": "table"
+  },
+  {
+    "case": 9,
+    "command": "printbalance 1004",
+    "item": 1004,
+    "phase": "table"
+  },
+  {
+    "case": 9,
+    "command": "printbalance 1005",
+    "item": 1005,
+    "phase": "table"
+  },
+  {
+    "case": 9,
+    "command": "printbalance 4001",
+    "item": 4001,
+    "phase": "table"
+  },
+  {
+    "case": 9,
+    "command": "status"
+  },
+  {
+    "case": 9,
+    "command": "printreshard",
+    "phase": "after-table"
+  },
+  {
+    "case": 9,
+    "command": "printbalance 4001",
+    "item": 4001,
+    "phase": "after-reshard"
+  },
+  {
+    "case": 9,
+    "command": "verify",
+    "phase": "after-reshard"
+  },
+  {
+    "case": 10,
+    "command": "next"
+  },
+  {
+    "case": 10,
+    "command": "printall"
+  },
+  {
+    "case": 10,
+    "command": "status"
+  },
+  {
+    "case": null,
+    "command": "quit"
+  }
+]

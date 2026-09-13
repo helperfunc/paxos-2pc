@@ -1,115 +1,72 @@
-## 2PC + Multi-Paxos Sharded Transaction System (DistAlgo)
+# Distributed systems banking projects
 
-This project implements a fault-tolerant sharded banking datastore:
-- **3+ clusters**, each cluster is a shard replicated on **all nodes in the cluster**
-- **Intra-shard transfers** replicated via **Multi-Paxos**
-- **Cross-shard transfers** executed via **2PC on top of Multi-Paxos**
-- **Read-only balance** queries with optional consistency flags
-- **Offline Reshard** based on recent transaction history (balanced partition heuristic) with key migration
+Implementations of the 2025 CSE 535 distributed systems projects in Go and C++23, together with the original DistAlgo sharded transaction system.
 
-### Files
-- `paxos_p3.da`: main DistAlgo implementation (Driver + Node)
-- `CSE535-F25-Project-3-Testcases.csv`: provided testcases
-- `benchmark_generator.py`: workload generator (configurable)
-- `bonus1_ryw_cross_test.csv`, `bonus1_eventual_read_test.csv`: Bonus1 tests
-- `bonus2_test.csv`: Bonus2 (configurable clusters) test
+| Project | Protocol and workload | Go | C++23 |
+| --- | --- | --- | --- |
+| 1 | Replicated banking with stable-leader Multi-Paxos | [project1](project1/) | [cpp/project1](cpp/project1/) |
+| 2 | Byzantine fault tolerant banking with the assignment's linear PBFT protocol | [project2](project2/) | [cpp/project2](cpp/project2/) |
+| 3 | Sharded banking with Multi-Paxos replication and two-phase commit | [project3](project3/) | [cpp/project3](cpp/project3/) |
 
----
+Each implementation includes its own build instructions, protocol notes, CSV test cases and regression tests. The six local repository histories are retained in this repository. [Source revisions](docs/SOURCE_REVISIONS.md) identify the imported commits and validation scope.
 
-## Running
+The existing DistAlgo files at the repository root, including `paxos.da`, `paxos_p3.da` and `benchmark_generator.py`, are retained. Their original instructions are in [DistAlgo usage](docs/DISTALGO.md); run those commands from the repository root. The Go/C++ verification described below does not validate the DistAlgo implementation.
 
-### Default (3 clusters × 3 nodes/cluster, 9000 keys)
+## Go quick start
 
-```bash
-py -3.7 -m da paxos_p3.da CSE535-F25-Project-3-Testcases.csv
+Use Go 1.25.1 or the compatible version specified by each module's `go.mod`.
+
+```powershell
+cd project3
+go build -o shardbank.exe ./cmd/bank
+./shardbank.exe run --tests tests/testcases_new.csv --auto
+go test ./...
+go vet ./...
 ```
 
-### Configurable clusters (Bonus 2)
+For Project 1, build `paxosbank.exe` from `project1`; for Project 2, build `pbftbank.exe` from `project2`. Omit `--auto` for the interactive diagnostic prompt.
 
-```bash
-py -3.7 -m da paxos_p3.da bonus2_test.csv --clusters 4 --nodes-per-cluster 3 --total-keys 120
+## C++ quick start
+
+The C++ versions were verified on Windows with MinGW-w64 GCC 16.2 and C++23. CMake and Ninja are used by the build definitions; project READMEs describe the required libraries and commands.
+
+```powershell
+cd cpp/project3
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build
+ctest --test-dir build --output-on-failure
+./build/shardbank_cpp.exe run --tests tests/testcases_new.csv --auto
 ```
 
-Notes:
-- For **f=1** fault tolerance you need **3 nodes/cluster** (majority = 2).
-- With **2 nodes/cluster**, the system is **f=0** (cannot commit if any node fails).
+Project 1 produces `paxosbank_cpp.exe`; Project 2 produces `pbftbank_cpp.exe`. Third-party C++ sources and their notices are included in each project's `third_party` directory.
 
----
+## Reports
 
-## Interactive prompts
+| Report | PDF | Editable Word document |
+| --- | --- | --- |
+| Project 1 | [PDF](reports/CSE535-F25-Project-1-Report-filled.pdf) | [DOCX](reports/CSE535-F25-Project-1-Report-filled.docx) |
+| Project 2 | [PDF](reports/CSE535-F25-Project-2-Report-filled.pdf) | [DOCX](reports/CSE535-F25-Project-2-Report-filled.docx) |
+| Project 3 | [PDF](reports/CSE535-F25-Project-3-Report-filled.pdf) | [DOCX](reports/CSE535-F25-Project-3-Report-filled.docx) |
 
-By default prompts are enabled **only when running interactively in a terminal** (to avoid hanging when redirecting output).
+Project 3's report was refreshed from the current Go/C++ binaries on September 13, 2026. It covers all 15 test cases, repeated benchmark measurements and a separate description of the optional durability checks. [Captured evidence](report_raw/p3/20260913-storage-refresh/) records the commands, exact output and build provenance. Project 1 and Project 2 reports retain their own recorded capture dates; they were not regenerated in this update.
 
-Environment overrides:
-- `PROMPT_SETS=1/0`: prompt between sets
-- `PROMPT_BALANCE=1/0`: post-set command prompt
+Timings are observations from the reported machine and workload. Scheduling can change which concurrent transaction succeeds or which replica replies; the reports identify relevant differences between the observed Go and C++ runs.
 
-Post-set commands:
-- `PrintBalance(ID)` (format: `nX : bal, nY : bal, ...`)
-- `PrintDB`
-- `PrintView`
-- `Performance` / `perf`
-- `Reshard`
-- `next` / `n`
+## Failure simulation and optional persistence
 
----
+The default assignment runs simulate failure and recovery by disconnecting and reconnecting replica processes. These modes retain process memory; they do not provide recovery after terminating those processes. Project 3 starts each independent CSV test set with a fresh application and protocol state.
 
-## Bonus 1: Multiple consistency levels
+Project 3 additionally supports an opt-in learning extension for real process restart:
 
-### RYW (Read-Your-Writes)
-
-```bash
-py -3.7 -m da paxos_p3.da bonus1_ryw_cross_test.csv
+```powershell
+./shardbank.exe run --durable --data durable-data --tests tests/demo.csv --auto
+./shardbank.exe run --resume --data durable-data
 ```
 
-How to confirm it's correct:
-- The first transaction is a **cross-shard transfer** `(3002 -> 6001)`. After it commits, the subsequent
-  `ryw` reads must observe the write:
-  - `(6001, ryw)` should return the **post-write balance** (typically 11 from initial 10).
-  - `(6001, linearizable)` should match it.
-- This verifies that cross-shard COMMIT replies include the write-set and the Driver updates the RYW cache.
+The C++ binary accepts the same flags. `--durable` starts a fresh durable deployment; `--resume` reopens the saved deployment without replaying the CSV or resetting its data. The implementation saves balances, Paxos and 2PC state, undo records, locks and request results before sending dependent messages. Go uses synced bbolt transactions; C++ uses SQLite WAL with `synchronous=FULL`.
 
-### Eventual read
+Fresh verification covers process termination, prepared transactions awaiting a decision, duplicate requests, nine-node restarts and offline replicas catching up. Recovery requires intact database files and does not resume the driver's CSV position or interrupted multi-node resharding orchestration. Default-mode benchmark measurements do not measure the durable extension. See the Project 3 READMEs and report for details.
 
-```bash
-py -3.7 -m da paxos_p3.da bonus1_eventual_read_test.csv
-```
+## Sources and acknowledgments
 
-How to confirm it's correct:
-- You should see `('BAL', <value>, 'eventual')` responses for the eventual queries.
-- The linearizable query prints `('BAL', <value>)` (without the `'eventual'` tag).
-
----
-
-## Benchmark generator (configurable)
-
-Generate a workload CSV compatible with `paxos_p3.da`:
-
-```bash
-python benchmark_generator.py --ro 20 --cross 50 --skew 0.8 --count 500 \
-  --clusters 4 --nodes-per-cluster 3 --total-keys 120 \
-  -o bench.csv
-```
-
-Then run:
-
-```bash
-py -3.7 -m da paxos_p3.da bench.csv --clusters 4 --nodes-per-cluster 3 --total-keys 120
-```
-
----
-
-## Bonus 2: Configurable clusters (how to verify)
-
-Run the provided test:
-
-```bash
-py -3.7 -m da paxos_p3.da bonus2_test.csv --clusters 4 --nodes-per-cluster 3 --total-keys 120
-```
-
-How to confirm it's correct:
-- Startup logs show the **requested configuration** (4 clusters, 3 nodes/cluster, 120 keys) and a 4-way shard map.
-- All transactions complete without exceptions.
-- `PrintBalance(k)` prints **3 replicas** for the shard that owns `k` (because nodes/cluster=3).
-
-
+Protocol references, assignment-specific decisions, third-party notices and AI-assistance acknowledgments are retained in each implementation's README. These are educational implementations; passing the recorded tests is evidence for the tested scenarios, not a proof over every possible execution.

@@ -1,0 +1,69 @@
+{
+  "reviewer": "root",
+  "reviewed_utc": "2026-09-13T20:23:19.586494+00:00",
+  "pages": [
+    {
+      "page": 1,
+      "sha256": "75948841d4c8fb2dffccfccdadb6a4c99f33af7f18e8585bcb945de1e06fe12a",
+      "status": "passed"
+    },
+    {
+      "page": 2,
+      "sha256": "666bab0abee48f8ec15317e58700b838c38693adfab90d25409090464a23abc3",
+      "status": "passed"
+    },
+    {
+      "page": 3,
+      "sha256": "c1f237a391a6f6b59255f2184b0f74eca20628c22be9daf83001e402220f76ef",
+      "status": "passed"
+    },
+    {
+      "page": 4,
+      "sha256": "7099b39a9426f086d2c0a800cb2424bb03a76bfa1eb7147e4f8c4c4fc2c52bc9",
+      "status": "passed"
+    },
+    {
+      "page": 5,
+      "sha256": "ef41f3b4a69323a770d7be78d15aac3be734e49e0f1bc502aac7628421b17729",
+      "status": "passed"
+    },
+    {
+      "page": 6,
+      "sha256": "3d8f24b9f4327586f7d4fcf098c4c2a03df2216659ba4da196869c3f4d22a4d5",
+      "status": "passed"
+    },
+    {
+      "page": 7,
+      "sha256": "57e6fef6b6d20aedd1d5243b2d70eee83abefc720f95f65cbbdb43b1819243ce",
+      "status": "passed"
+    },
+    {
+      "page": 8,
+      "sha256": "731322ac02961b707fbf41b6a0a9973088fbe47d30743e22f61cfe671710208f",
+      "status": "passed"
+    },
+    {
+      "page": 9,
+      "sha256": "66214722aa3166fddeec10d72d3951d5dff9d6d4640206f2587b659e6b2f989e",
+      "status": "passed"
+    },
+    {
+      "page": 10,
+      "sha256": "c85dcca60733429ed36fd4c37073f4c54365c89c91e52e8fb101af2f671818d8",
+      "status": "passed"
+    },
+    {
+      "page": 11,
+      "sha256": "75e636c6e761b53f7829ce28562648422c530927cc1855c03686060b29d3b433",
+      "status": "passed"
+    }
+  ],
+  "range": [
+    1,
+    11
+  ],
+  "status": "passed",
+  "notes": "Pages 1-11 inspected individually. All content is legible and within page bounds. Page8 grid was additionally checked by author at full resolution against template/XML/PDF vector edges; all rules are present, so no formatting change was needed.",
+  "docx_sha256": "b6029a28ecbadd9454fd3631b983c5db7e5d8c5276a742cd03bfab4d2afbe8de",
+  "pdf_sha256": "dccf9ce49e84c46ad6d603a6b07cb23e5c9cb24c7aae17dfe620b8e5ba3fcac2"
+}

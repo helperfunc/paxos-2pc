@@ -1,0 +1,19 @@
+{
+  "method": "Read-only report QA deriving balances directly from REPL stdout.\n\nCommands.json associates an input with each prompt response; no author parser or\nexpected-cell output is used. Writes only this reviewer's own scratch evidence.\n",
+  "raw_observed_node_balances": 788,
+  "checks": [
+    {
+      "tables": 12,
+      "balance_cells_compared_directly_to_raw": 1100,
+      "cross_language_difference_groups": 5,
+      "case_headings": 15
+    },
+    {
+      "direct_raw_quotes_compared_to_docx": 63,
+      "completed_benchmark_repetitions": 36
+    }
+  ],
+  "errors": [],
+  "passed": true,
+  "docx_sha256": "b6029a28ecbadd9454fd3631b983c5db7e5d8c5276a742cd03bfab4d2afbe8de"
+}

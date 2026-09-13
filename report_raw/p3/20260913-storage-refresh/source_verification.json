@@ -1,0 +1,784 @@
+{
+  "go": {
+    "build_manifest": "C:\\Users\\huixu3\\code\\distributed_systems\\report_raw\\p3\\20260913-storage-refresh\\go_provenance.json",
+    "all_match": true,
+    "checks": [
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\cmd\\bank\\main_test.go",
+        "expected_sha256": "e379f68cf34c6bf27d81911bb8a983cbd3f2f416ec0db075a90133bc70d87718",
+        "actual_sha256": "e379f68cf34c6bf27d81911bb8a983cbd3f2f416ec0db075a90133bc70d87718",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\cmd\\bank\\main.go",
+        "expected_sha256": "7deaac63345eb9842fd405789c22570affe1780f0208953437679163866834d1",
+        "actual_sha256": "7deaac63345eb9842fd405789c22570affe1780f0208953437679163866834d1",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\docs\\spec.txt",
+        "expected_sha256": "6b60901bdad5161f81c40f9677dc96eec15bf3d1d6a01f1b9461e7d2347c6d62",
+        "actual_sha256": "6b60901bdad5161f81c40f9677dc96eec15bf3d1d6a01f1b9461e7d2347c6d62",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\go.mod",
+        "expected_sha256": "1ecbfd67d1790a89bfb62b583ad53da88f520a1d490bd285ec56f325831690bf",
+        "actual_sha256": "1ecbfd67d1790a89bfb62b583ad53da88f520a1d490bd285ec56f325831690bf",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\go.sum",
+        "expected_sha256": "9ba80c736ee3c3b6f7884a32a3bd2c478a1e69fb37def6d2f4c67985f11030b3",
+        "actual_sha256": "9ba80c736ee3c3b6f7884a32a3bd2c478a1e69fb37def6d2f4c67985f11030b3",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\bench\\bench_test.go",
+        "expected_sha256": "a1e5311bc7514b5f26b79b4f5009fc8ea5316d4ae9e7af8bbb73d6a071215010",
+        "actual_sha256": "a1e5311bc7514b5f26b79b4f5009fc8ea5316d4ae9e7af8bbb73d6a071215010",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\bench\\bench.go",
+        "expected_sha256": "2f377736bf0d8b049e0308e1352ec43b210e740759b86a375f0512adbbb014f5",
+        "actual_sha256": "2f377736bf0d8b049e0308e1352ec43b210e740759b86a375f0512adbbb014f5",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\bench\\bounds_test.go",
+        "expected_sha256": "d432852fe7edb750aa6948be3fd0f120d343f0e4c16525a8267e840f47168188",
+        "actual_sha256": "d432852fe7edb750aa6948be3fd0f120d343f0e4c16525a8267e840f47168188",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\client\\audit_regression_test.go",
+        "expected_sha256": "388a2f590b6250740fce5d4ce7e2fa8b3cdd1fec3a5345ca80ea47de80d82aea",
+        "actual_sha256": "388a2f590b6250740fce5d4ce7e2fa8b3cdd1fec3a5345ca80ea47de80d82aea",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\client\\client_test.go",
+        "expected_sha256": "9cbf625c44198fe7fcdf7d355f56e7752d735b6fc6e654070d6b0d397f73fc50",
+        "actual_sha256": "9cbf625c44198fe7fcdf7d355f56e7752d735b6fc6e654070d6b0d397f73fc50",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\client\\client.go",
+        "expected_sha256": "c1db6b070f500674dd99a36923193e40102dcdcedada14227cc1b12db48a4b40",
+        "actual_sha256": "c1db6b070f500674dd99a36923193e40102dcdcedada14227cc1b12db48a4b40",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\baseline_test.go",
+        "expected_sha256": "58dc7d5e8ccd64f1919bc36c4c943604f3c350ca0de7586f2d55dd5ded5e668c",
+        "actual_sha256": "58dc7d5e8ccd64f1919bc36c4c943604f3c350ca0de7586f2d55dd5ded5e668c",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\catchup_test.go",
+        "expected_sha256": "bb2f4b3a5f42e3f12e7905540af10339d9a4ced66ccf1a5ca50debd090017b6d",
+        "actual_sha256": "bb2f4b3a5f42e3f12e7905540af10339d9a4ced66ccf1a5ca50debd090017b6d",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\consistency_test.go",
+        "expected_sha256": "09d287308fc01857b0b39bcdd3c647282ba818878c659cac97f7ca8d03238e78",
+        "actual_sha256": "09d287308fc01857b0b39bcdd3c647282ba818878c659cac97f7ca8d03238e78",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\driver.go",
+        "expected_sha256": "325e44635aa60a058f0b86ee51e93ff713bcf97eb44e0503da054c1c591a3af5",
+        "actual_sha256": "325e44635aa60a058f0b86ee51e93ff713bcf97eb44e0503da054c1c591a3af5",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\epoch_test.go",
+        "expected_sha256": "e09afa24ee80ca6283fa66c6e8faa4fea5980795854385c0bd4764e203d5e031",
+        "actual_sha256": "e09afa24ee80ca6283fa66c6e8faa4fea5980795854385c0bd4764e203d5e031",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\fleet.go",
+        "expected_sha256": "8a92091c8a3cfa3508a22eba50c06d7d48dd04944e3412e2bc1bb2d84e522103",
+        "actual_sha256": "8a92091c8a3cfa3508a22eba50c06d7d48dd04944e3412e2bc1bb2d84e522103",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\indoubt_test.go",
+        "expected_sha256": "b1cb4835f3472356e1dd027c1d2f287d87fbc21e67f5048e27cad21ea1baa233",
+        "actual_sha256": "b1cb4835f3472356e1dd027c1d2f287d87fbc21e67f5048e27cad21ea1baa233",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\inproc.go",
+        "expected_sha256": "7101280a0808301614481d202710cfbd11c62626e3af1a1751cfc600bba627fb",
+        "actual_sha256": "7101280a0808301614481d202710cfbd11c62626e3af1a1751cfc600bba627fb",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\move_test.go",
+        "expected_sha256": "37e75faa9401c08d3432c19490afefb1b186d2c9ffbbb975305aa74ce472bc25",
+        "actual_sha256": "37e75faa9401c08d3432c19490afefb1b186d2c9ffbbb975305aa74ce472bc25",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\move.go",
+        "expected_sha256": "338694ec1b639e83df49174894a2675693c51a52241964f0a72dca109c28b9db",
+        "actual_sha256": "338694ec1b639e83df49174894a2675693c51a52241964f0a72dca109c28b9db",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\recovery_test.go",
+        "expected_sha256": "3c9be288cb8bfd09e6887b3fdd656e67fd51ad0b307260736f9a6326741d742e",
+        "actual_sha256": "3c9be288cb8bfd09e6887b3fdd656e67fd51ad0b307260736f9a6326741d742e",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\repl.go",
+        "expected_sha256": "46a385b69b8a8a762c91495693cc6c042d5830c07973c28c9b1ab9cc2ba527dc",
+        "actual_sha256": "46a385b69b8a8a762c91495693cc6c042d5830c07973c28c9b1ab9cc2ba527dc",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\report_test.go",
+        "expected_sha256": "becbcf70c7bf4cec2e121c5d18ac960951df17a52725ccaf47d2cd9ac0e34bff",
+        "actual_sha256": "becbcf70c7bf4cec2e121c5d18ac960951df17a52725ccaf47d2cd9ac0e34bff",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\resume_test.go",
+        "expected_sha256": "9f6ee892aebdbf6838edfaa21f4eda298bdae825aaac9ff4eb88b23a3867a4a8",
+        "actual_sha256": "9f6ee892aebdbf6838edfaa21f4eda298bdae825aaac9ff4eb88b23a3867a4a8",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\resume.go",
+        "expected_sha256": "f38b2a445929c1bf511911ece4be26f709d5d0422b53ed66bc0a4afefa66cd30",
+        "actual_sha256": "f38b2a445929c1bf511911ece4be26f709d5d0422b53ed66bc0a4afefa66cd30",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\settle_regression_test.go",
+        "expected_sha256": "a085f680053d064f0572ac4a81ab0fa89cbab95bd2be91c25cd6480507647778",
+        "actual_sha256": "a085f680053d064f0572ac4a81ab0fa89cbab95bd2be91c25cd6480507647778",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\storage_failure_test.go",
+        "expected_sha256": "391013fa31f1f3bad6354de9c20966202d10fe611e3e96d266d60210f8a0bd67",
+        "actual_sha256": "391013fa31f1f3bad6354de9c20966202d10fe611e3e96d266d60210f8a0bd67",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\system_test.go",
+        "expected_sha256": "3309a0aff5dce3e7e9549dc0e29707467e794f2fd6ca1a13ab255fa453778ef5",
+        "actual_sha256": "3309a0aff5dce3e7e9549dc0e29707467e794f2fd6ca1a13ab255fa453778ef5",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\driver\\tcp_test.go",
+        "expected_sha256": "1374f0c4c382b0272b93d5d8048aaf4885a9ac6da7eb539abc1815b9dce179d0",
+        "actual_sha256": "1374f0c4c382b0272b93d5d8048aaf4885a9ac6da7eb539abc1815b9dce179d0",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\msg\\msg_test.go",
+        "expected_sha256": "f5da760aa95fd449f2d0f02b01631cc5afe6f3ca9adaace22f83d86c03bffa54",
+        "actual_sha256": "f5da760aa95fd449f2d0f02b01631cc5afe6f3ca9adaace22f83d86c03bffa54",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\msg\\msg.go",
+        "expected_sha256": "5edc4df3eb351f9969d9821a55879248ed0ac8bd1a4c6a4d749330fe384dd217",
+        "actual_sha256": "5edc4df3eb351f9969d9821a55879248ed0ac8bd1a4c6a4d749330fe384dd217",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\node\\astra_regression_test.go",
+        "expected_sha256": "197ff6f66ad5f7451fbc8267c0d6d5d9bedd80c2ec231a6879341632a2355493",
+        "actual_sha256": "197ff6f66ad5f7451fbc8267c0d6d5d9bedd80c2ec231a6879341632a2355493",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\node\\audit_regression_test.go",
+        "expected_sha256": "e40b261700005cdf166b4a9e4b6a81c6ffff5e5982d769dac2b9c3946a6d1f41",
+        "actual_sha256": "e40b261700005cdf166b4a9e4b6a81c6ffff5e5982d769dac2b9c3946a6d1f41",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\node\\durable_process_test.go",
+        "expected_sha256": "2d8e6c7bb2356acf80b829af1795f572853aa8d0400d2c4da490dbcea213a90a",
+        "actual_sha256": "2d8e6c7bb2356acf80b829af1795f572853aa8d0400d2c4da490dbcea213a90a",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\node\\durable_test.go",
+        "expected_sha256": "c3f834d05a849e80b6dbd953e4c74b0f5dbe3ef89c60b5160cb24dc35620cf12",
+        "actual_sha256": "c3f834d05a849e80b6dbd953e4c74b0f5dbe3ef89c60b5160cb24dc35620cf12",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\node\\durable.go",
+        "expected_sha256": "98b313322c8179f2a68d64d587ceb3b45613ea7b950ce87aa2ba27b5fa68fe13",
+        "actual_sha256": "98b313322c8179f2a68d64d587ceb3b45613ea7b950ce87aa2ba27b5fa68fe13",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\node\\election_progress_test.go",
+        "expected_sha256": "280a2e8df7aa1ca5b5d275f7bac1da14f3cea89783253a121ee07280b5da6e88",
+        "actual_sha256": "280a2e8df7aa1ca5b5d275f7bac1da14f3cea89783253a121ee07280b5da6e88",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\node\\exec.go",
+        "expected_sha256": "43537c7744f587ccd4e17590db11ae76874bb1e91f04a4815efd61aef1aaa096",
+        "actual_sha256": "43537c7744f587ccd4e17590db11ae76874bb1e91f04a4815efd61aef1aaa096",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\node\\node_internal_test.go",
+        "expected_sha256": "714e9ddf40aa4acaae963d927533a2dbd30715f160feb7a770c840ca65d4f4fc",
+        "actual_sha256": "714e9ddf40aa4acaae963d927533a2dbd30715f160feb7a770c840ca65d4f4fc",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\node\\node.go",
+        "expected_sha256": "341231f6c2df728df1dc6cb8b55a08207c1827dfc4d7ead3aed78f79cd5b78a8",
+        "actual_sha256": "341231f6c2df728df1dc6cb8b55a08207c1827dfc4d7ead3aed78f79cd5b78a8",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\node\\paxos.go",
+        "expected_sha256": "8301de72a0f41186e7437dc8ee6e165eeb029f5bd04ce63cd5f1c5b5d0268831",
+        "actual_sha256": "8301de72a0f41186e7437dc8ee6e165eeb029f5bd04ce63cd5f1c5b5d0268831",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\node\\storage_failure_test.go",
+        "expected_sha256": "8a09fa31838d46f8b728959f47111cf72b53aff33a52c858e947dddd823af039",
+        "actual_sha256": "8a09fa31838d46f8b728959f47111cf72b53aff33a52c858e947dddd823af039",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\node\\twopc.go",
+        "expected_sha256": "de858fead105e0f0b791d2d6522c1bcae6019c3540231c9bd0de586a507e7539",
+        "actual_sha256": "de858fead105e0f0b791d2d6522c1bcae6019c3540231c9bd0de586a507e7539",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\reshard\\reshard_test.go",
+        "expected_sha256": "0406f085478342c1a00e554e6ed7116b787678b989c3dc9bcfd4ded43b27cdda",
+        "actual_sha256": "0406f085478342c1a00e554e6ed7116b787678b989c3dc9bcfd4ded43b27cdda",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\reshard\\reshard.go",
+        "expected_sha256": "ecf1c743fe6739804d60fe1ee51ef0f594afbd50a436699d46059f19eb6be569",
+        "actual_sha256": "ecf1c743fe6739804d60fe1ee51ef0f594afbd50a436699d46059f19eb6be569",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\store\\durable_test.go",
+        "expected_sha256": "5bde70d759e9911ea2ec2cd773d5a81219f47ada327c3aeb34f4fedb0ea8cae0",
+        "actual_sha256": "5bde70d759e9911ea2ec2cd773d5a81219f47ada327c3aeb34f4fedb0ea8cae0",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\store\\durable.go",
+        "expected_sha256": "e7a677b2aee2b8c59121163d998b14f4e0c322a7ac70bca65bb896f857ac62bd",
+        "actual_sha256": "e7a677b2aee2b8c59121163d998b14f4e0c322a7ac70bca65bb896f857ac62bd",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\store\\storage_failure_test.go",
+        "expected_sha256": "22bcebdf08c866d075204fef0b63b6ab8370b7919ad4c5dc604aae79427ade98",
+        "actual_sha256": "22bcebdf08c866d075204fef0b63b6ab8370b7919ad4c5dc604aae79427ade98",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\store\\store_test.go",
+        "expected_sha256": "50562c8c3318bf4980c3541c2412ec7f70c27a0fa0eb52e2fb65857cbc25e811",
+        "actual_sha256": "50562c8c3318bf4980c3541c2412ec7f70c27a0fa0eb52e2fb65857cbc25e811",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\store\\store.go",
+        "expected_sha256": "c5f52e60dad94e235abaedea735968c64c2e1b6cff4970ffa3b68e209eba0abc",
+        "actual_sha256": "c5f52e60dad94e235abaedea735968c64c2e1b6cff4970ffa3b68e209eba0abc",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\testcase\\testcase_test.go",
+        "expected_sha256": "a79e3b1d723650d2717f86f7bd17b11c86d811d71fc0a00769b5b0ebe2192c34",
+        "actual_sha256": "a79e3b1d723650d2717f86f7bd17b11c86d811d71fc0a00769b5b0ebe2192c34",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\testcase\\testcase.go",
+        "expected_sha256": "15e47d693f506096c0660d95a365e7e449c98c299ba83db523a9163493e61939",
+        "actual_sha256": "15e47d693f506096c0660d95a365e7e449c98c299ba83db523a9163493e61939",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\transport\\transport_test.go",
+        "expected_sha256": "4ea29cec060ed25566d47b9fe51fe3f6949e20e8ab4a88a166046519a1ee6f01",
+        "actual_sha256": "4ea29cec060ed25566d47b9fe51fe3f6949e20e8ab4a88a166046519a1ee6f01",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\internal\\transport\\transport.go",
+        "expected_sha256": "1404632561afc0c00121217ba2294af28170ac9ee74501fb64c162091b055888",
+        "actual_sha256": "1404632561afc0c00121217ba2294af28170ac9ee74501fb64c162091b055888",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\README.md",
+        "expected_sha256": "9c137127d1ddff45ab5385479d697d9e61d565c1c3aa49c137fd27e3294648ab",
+        "actual_sha256": "9c137127d1ddff45ab5385479d697d9e61d565c1c3aa49c137fd27e3294648ab",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\tests\\baseline\\demo_serial.txt",
+        "expected_sha256": "62f021c5d477aee8dd33a3acd65e280ec23cf07980b66e4c83afe1de1711fe86",
+        "actual_sha256": "62f021c5d477aee8dd33a3acd65e280ec23cf07980b66e4c83afe1de1711fe86",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\tests\\baseline\\demo.txt",
+        "expected_sha256": "30bb3bbc6e5073572ce62e5bfa7007c3128af6a28a102c6338ee5f6129622509",
+        "actual_sha256": "30bb3bbc6e5073572ce62e5bfa7007c3128af6a28a102c6338ee5f6129622509",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\tests\\baseline\\testcases_new_serial.txt",
+        "expected_sha256": "e2b9e3841894b60b09d28dca270e12d25e25052240b8aa371707fe884e364227",
+        "actual_sha256": "e2b9e3841894b60b09d28dca270e12d25e25052240b8aa371707fe884e364227",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\tests\\baseline\\testcases_new.txt",
+        "expected_sha256": "adf7e79d4278da6f5a3176c18a29b2b852013e51b190836f242e93644e6566cf",
+        "actual_sha256": "adf7e79d4278da6f5a3176c18a29b2b852013e51b190836f242e93644e6566cf",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\tests\\baseline\\testcases_serial.txt",
+        "expected_sha256": "4899a57cec3725c48b2cf6a17e8eab065568d421675eaf335f66e20f336f822d",
+        "actual_sha256": "4899a57cec3725c48b2cf6a17e8eab065568d421675eaf335f66e20f336f822d",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\tests\\baseline\\testcases.txt",
+        "expected_sha256": "1e071b0ed8814f3b879ec351c212ea995867498f771be7171c9d5bfe6e9dfdbe",
+        "actual_sha256": "1e071b0ed8814f3b879ec351c212ea995867498f771be7171c9d5bfe6e9dfdbe",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\tests\\demo.csv",
+        "expected_sha256": "44ed5210c658927014398ad68c4d98a20fb226e9dc93fc165607ae87359d0d64",
+        "actual_sha256": "44ed5210c658927014398ad68c4d98a20fb226e9dc93fc165607ae87359d0d64",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\tests\\testcases_new.csv",
+        "expected_sha256": "28e151c17be921108556a65b20c0c55232b4ad47d64951c6dfbcd610dcb20b3b",
+        "actual_sha256": "28e151c17be921108556a65b20c0c55232b4ad47d64951c6dfbcd610dcb20b3b",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\project3\\tests\\testcases.csv",
+        "expected_sha256": "a6dde84d33a21c01076db6ad15bdd1675a3d6c2448832151d29d7049f9e86b0a",
+        "actual_sha256": "a6dde84d33a21c01076db6ad15bdd1675a3d6c2448832151d29d7049f9e86b0a",
+        "match": true
+      }
+    ],
+    "binary_match": true
+  },
+  "cpp": {
+    "build_manifest": "C:\\Users\\huixu3\\code\\distributed_systems\\report_raw\\p3\\20260913-storage-refresh\\cpp_provenance.json",
+    "all_match": true,
+    "checks": [
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\main.cpp",
+        "expected_sha256": "3a96c45ecf9d5df8d01be28343fc807a752a00afde1909f42f88a4c50814ca14",
+        "actual_sha256": "3a96c45ecf9d5df8d01be28343fc807a752a00afde1909f42f88a4c50814ca14",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\helpers.hpp",
+        "expected_sha256": "80feb46ddf7ff0abd5aa28ab0163bb8d6a4f5080e3ef81d1fd953c5268a4f86f",
+        "actual_sha256": "80feb46ddf7ff0abd5aa28ab0163bb8d6a4f5080e3ef81d1fd953c5268a4f86f",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_baseline.cpp",
+        "expected_sha256": "b0f333e33c6c71c2a66d4d5dbe7897fc67d141b7ab7421d4a2d5c477be18ad7b",
+        "actual_sha256": "b0f333e33c6c71c2a66d4d5dbe7897fc67d141b7ab7421d4a2d5c477be18ad7b",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_bench.cpp",
+        "expected_sha256": "1203f12bc8a600e538c8e08af3b02bc8498e88b52867ad1227a429f24c870005",
+        "actual_sha256": "1203f12bc8a600e538c8e08af3b02bc8498e88b52867ad1227a429f24c870005",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_bench_bounds.cpp",
+        "expected_sha256": "94380bdd256f4dbb016c960cdf7e94cc3bfa0555fac9a266467039b24aa554c0",
+        "actual_sha256": "94380bdd256f4dbb016c960cdf7e94cc3bfa0555fac9a266467039b24aa554c0",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_catchup.cpp",
+        "expected_sha256": "17b1f258cbb05efc34d1fbab2178a87868037ecd5bfd21864eaafec8f6b7aa93",
+        "actual_sha256": "17b1f258cbb05efc34d1fbab2178a87868037ecd5bfd21864eaafec8f6b7aa93",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_codec.cpp",
+        "expected_sha256": "521dffba4a3c9f7d732f436799343c47bf558fd21381339ffecdc9b61a8559e2",
+        "actual_sha256": "521dffba4a3c9f7d732f436799343c47bf558fd21381339ffecdc9b61a8559e2",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_consistency.cpp",
+        "expected_sha256": "a921fbb058969988ea4e77e328f15d58f5973bb2d97a42d6d38de6091ef73eea",
+        "actual_sha256": "a921fbb058969988ea4e77e328f15d58f5973bb2d97a42d6d38de6091ef73eea",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_durable.cpp",
+        "expected_sha256": "62418795a70d8ffbca57cb844441595500416096dec1aa2382a53a108e27d65c",
+        "actual_sha256": "62418795a70d8ffbca57cb844441595500416096dec1aa2382a53a108e27d65c",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_indoubt.cpp",
+        "expected_sha256": "e90c73e170fb71767ac3853c5b8950990aba6ea95585d36d1c785382cdc4e5c6",
+        "actual_sha256": "e90c73e170fb71767ac3853c5b8950990aba6ea95585d36d1c785382cdc4e5c6",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_main.cpp",
+        "expected_sha256": "b0c62b867492e50a1ee27db6336f6e185718a21c28c6f333eeb61496a344d4d5",
+        "actual_sha256": "b0c62b867492e50a1ee27db6336f6e185718a21c28c6f333eeb61496a344d4d5",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_move.cpp",
+        "expected_sha256": "6bd98e757a8a6ca35f829ef230101851ee49889398e19dfefe9fb591b21d275b",
+        "actual_sha256": "6bd98e757a8a6ca35f829ef230101851ee49889398e19dfefe9fb591b21d275b",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_msg.cpp",
+        "expected_sha256": "59c886914b8134c069b698a2ce664d0d29967fb9c1ad6e596c4b00b590822a71",
+        "actual_sha256": "59c886914b8134c069b698a2ce664d0d29967fb9c1ad6e596c4b00b590822a71",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_node.cpp",
+        "expected_sha256": "202a526c187854632f3fed4b8d0b094284abe60698358c2107d61a4ea5dc2941",
+        "actual_sha256": "202a526c187854632f3fed4b8d0b094284abe60698358c2107d61a4ea5dc2941",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_process.cpp",
+        "expected_sha256": "0cfd8c83bf6f56e2025ed06835cd96ba9d9ebd417d6ece6f5700d7de82bed067",
+        "actual_sha256": "0cfd8c83bf6f56e2025ed06835cd96ba9d9ebd417d6ece6f5700d7de82bed067",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_protocol_regression.cpp",
+        "expected_sha256": "3d16c086deb3fd24a8531f3889670bc13bb3ef31f95758bf126cd0f9a8a0511b",
+        "actual_sha256": "3d16c086deb3fd24a8531f3889670bc13bb3ef31f95758bf126cd0f9a8a0511b",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_recovery.cpp",
+        "expected_sha256": "d3f453d844f8c0132c22f951fbec268e2eae69d38863ff1af42850a1cad4bc82",
+        "actual_sha256": "d3f453d844f8c0132c22f951fbec268e2eae69d38863ff1af42850a1cad4bc82",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_report.cpp",
+        "expected_sha256": "7bfe25d801353da5bdda3d682cb4a39c3b8a1f6ac88e94e7b1ffef0182ae766b",
+        "actual_sha256": "7bfe25d801353da5bdda3d682cb4a39c3b8a1f6ac88e94e7b1ffef0182ae766b",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_report_catchup.cpp",
+        "expected_sha256": "13d7b412542d117fc65265b31904eb22d17850a671daef90a10c2f03aa3cd16d",
+        "actual_sha256": "13d7b412542d117fc65265b31904eb22d17850a671daef90a10c2f03aa3cd16d",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_reshard.cpp",
+        "expected_sha256": "7e7c82fbb1271948d5b169297054c096bccb2b41332fa349956d6e4f2787bebd",
+        "actual_sha256": "7e7c82fbb1271948d5b169297054c096bccb2b41332fa349956d6e4f2787bebd",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_storage_fault.cpp",
+        "expected_sha256": "df96ef2660bf5cd3f670a3ad4e85f9cfa112c09363647a4d65393df3c378afe5",
+        "actual_sha256": "df96ef2660bf5cd3f670a3ad4e85f9cfa112c09363647a4d65393df3c378afe5",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_store.cpp",
+        "expected_sha256": "ce69dfa6afa7619e12e3b922d897279279be6011dacb5d0c4bfbc9a342106b9b",
+        "actual_sha256": "ce69dfa6afa7619e12e3b922d897279279be6011dacb5d0c4bfbc9a342106b9b",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_system.cpp",
+        "expected_sha256": "77625bb964887e1408c7af0e4c1c4ab25833c87ed43d38bb6395c77d0dfc80d6",
+        "actual_sha256": "77625bb964887e1408c7af0e4c1c4ab25833c87ed43d38bb6395c77d0dfc80d6",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_testcase.cpp",
+        "expected_sha256": "62e75feea9387ad2a78ce26a448840f599fd19bef6b8310a2bdaebd76f9988b0",
+        "actual_sha256": "62e75feea9387ad2a78ce26a448840f599fd19bef6b8310a2bdaebd76f9988b0",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\test\\test_transport.cpp",
+        "expected_sha256": "8581bd3fe4e648e02e1bcbd92ab328c9952cbc64b7ebabc35eadb35987b43d83",
+        "actual_sha256": "8581bd3fe4e648e02e1bcbd92ab328c9952cbc64b7ebabc35eadb35987b43d83",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\build\\CMakeFiles\\4.4.2\\CompilerIdC\\CMakeCCompilerId.c",
+        "expected_sha256": "6b712b317574a51d1d4f3a69f0722d9ef310910570fd191501cdd45655e061d3",
+        "actual_sha256": "6b712b317574a51d1d4f3a69f0722d9ef310910570fd191501cdd45655e061d3",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\build\\CMakeFiles\\4.4.2\\CompilerIdCXX\\CMakeCXXCompilerId.cpp",
+        "expected_sha256": "c260f5f6368fe636da54c24d6abd310ac6fcc3acdc4bdc674d9b7223569a85eb",
+        "actual_sha256": "c260f5f6368fe636da54c24d6abd310ac6fcc3acdc4bdc674d9b7223569a85eb",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\bench\\bench.cpp",
+        "expected_sha256": "cd19e5a3830b49ed79ef733fd4fa996ec3e68a114cc48f50aa5fa21b87239f84",
+        "actual_sha256": "cd19e5a3830b49ed79ef733fd4fa996ec3e68a114cc48f50aa5fa21b87239f84",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\bench\\bench.hpp",
+        "expected_sha256": "4c4015034c80407e7f546d8b026195785e2681d3916c95607094b18906104c13",
+        "actual_sha256": "4c4015034c80407e7f546d8b026195785e2681d3916c95607094b18906104c13",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\client\\client.cpp",
+        "expected_sha256": "d84ca42ce885e61f87589f774a553650f447e1a34f23d8cb0458609906689a8b",
+        "actual_sha256": "d84ca42ce885e61f87589f774a553650f447e1a34f23d8cb0458609906689a8b",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\client\\client.hpp",
+        "expected_sha256": "d25d3f8f305c18d6d1d488bee2a19b2656afc6f6aa860519444da8465e2dfbce",
+        "actual_sha256": "d25d3f8f305c18d6d1d488bee2a19b2656afc6f6aa860519444da8465e2dfbce",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\common\\codec.hpp",
+        "expected_sha256": "5ad5e7ce7603eb50065922dcba6024766691350e209274625584f19276e15e5b",
+        "actual_sha256": "5ad5e7ce7603eb50065922dcba6024766691350e209274625584f19276e15e5b",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\common\\eventloop.hpp",
+        "expected_sha256": "cfee75154db803bc55d9edb805010af6bc87c621e3d99c60ff4c09bdd9898a75",
+        "actual_sha256": "cfee75154db803bc55d9edb805010af6bc87c621e3d99c60ff4c09bdd9898a75",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\common\\net.cpp",
+        "expected_sha256": "b3ac9d902785cd785adecec2e9ae71538771b62cab575fb8540544f847b97c2f",
+        "actual_sha256": "b3ac9d902785cd785adecec2e9ae71538771b62cab575fb8540544f847b97c2f",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\common\\net.hpp",
+        "expected_sha256": "d5ecb0e3c9347252aac3822c53228130fbfb12e9822be2344c8f1a84c110e0eb",
+        "actual_sha256": "d5ecb0e3c9347252aac3822c53228130fbfb12e9822be2344c8f1a84c110e0eb",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\common\\pool.hpp",
+        "expected_sha256": "2211c5ef725c55a9e38622ac446b08aefd13aba81b07ca12ac0730dc8b141978",
+        "actual_sha256": "2211c5ef725c55a9e38622ac446b08aefd13aba81b07ca12ac0730dc8b141978",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\common\\proc.cpp",
+        "expected_sha256": "7ff1880a55723bd45ca2e9253bc0ba32610611158400057f6cab7d55557604be",
+        "actual_sha256": "7ff1880a55723bd45ca2e9253bc0ba32610611158400057f6cab7d55557604be",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\common\\proc.hpp",
+        "expected_sha256": "ba3b5e15700155358aae7f08f19a97fec51c8e0f35e38d6b74a6bee2a637c908",
+        "actual_sha256": "ba3b5e15700155358aae7f08f19a97fec51c8e0f35e38d6b74a6bee2a637c908",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\driver\\driver.cpp",
+        "expected_sha256": "ef7ec66ca8e5f2cb579b6134d2c2bf8383170f9c203b51d285c465ef9c74909e",
+        "actual_sha256": "ef7ec66ca8e5f2cb579b6134d2c2bf8383170f9c203b51d285c465ef9c74909e",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\driver\\driver.hpp",
+        "expected_sha256": "0b29ae8ca21954d80788d9d1603642b9f3487432e0e7513e8b67f94b16f0cca5",
+        "actual_sha256": "0b29ae8ca21954d80788d9d1603642b9f3487432e0e7513e8b67f94b16f0cca5",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\driver\\inproc.cpp",
+        "expected_sha256": "9521b7f4b521fe12a9417f0cd5a996aee2a1af22a00f07b8aa57a470473cb173",
+        "actual_sha256": "9521b7f4b521fe12a9417f0cd5a996aee2a1af22a00f07b8aa57a470473cb173",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\driver\\inproc.hpp",
+        "expected_sha256": "3de79e28e6f44a88b05831551d43199d4d5062a8db2c75d27fc86f1b353faf9e",
+        "actual_sha256": "3de79e28e6f44a88b05831551d43199d4d5062a8db2c75d27fc86f1b353faf9e",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\driver\\move.cpp",
+        "expected_sha256": "36b31c3968e3d7f85ca6da9f72cb257314d2290dd5ac9b2a7b469adb8fd71934",
+        "actual_sha256": "36b31c3968e3d7f85ca6da9f72cb257314d2290dd5ac9b2a7b469adb8fd71934",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\driver\\repl.cpp",
+        "expected_sha256": "a347110ff34f47c2aae1febb2b5452d884e5135bafa815733afd10ffd2e1b5fb",
+        "actual_sha256": "a347110ff34f47c2aae1febb2b5452d884e5135bafa815733afd10ffd2e1b5fb",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\msg\\msg.cpp",
+        "expected_sha256": "622003f234a6ba2bfdf4bb554b3e90d0a1920fff9d90de9af09e2d8f81b6b346",
+        "actual_sha256": "622003f234a6ba2bfdf4bb554b3e90d0a1920fff9d90de9af09e2d8f81b6b346",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\msg\\msg.hpp",
+        "expected_sha256": "d02f3e6a0c0fbff95822504bdef6cf83a306b42a655abb9ae2d4e0350c3830a8",
+        "actual_sha256": "d02f3e6a0c0fbff95822504bdef6cf83a306b42a655abb9ae2d4e0350c3830a8",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\node\\durable.cpp",
+        "expected_sha256": "a5253474bb92153c8b4d2624236982b9ea2b7aa788e4d4cee8f122dff8e227c4",
+        "actual_sha256": "a5253474bb92153c8b4d2624236982b9ea2b7aa788e4d4cee8f122dff8e227c4",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\node\\exec.cpp",
+        "expected_sha256": "4d702ad6c258a3229900a32c0e0149246e42e83ad867091491d8d98d95e32883",
+        "actual_sha256": "4d702ad6c258a3229900a32c0e0149246e42e83ad867091491d8d98d95e32883",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\node\\node.cpp",
+        "expected_sha256": "4773f279e7ad0f05cdb0fc3df96e87a6a4c7a5b93f0cbc4487fc3ceeee9a368e",
+        "actual_sha256": "4773f279e7ad0f05cdb0fc3df96e87a6a4c7a5b93f0cbc4487fc3ceeee9a368e",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\node\\node.hpp",
+        "expected_sha256": "05e8e69184c9394f2e7209296db99c5a1fa9b4630572f50f5c60d27a1871ab14",
+        "actual_sha256": "05e8e69184c9394f2e7209296db99c5a1fa9b4630572f50f5c60d27a1871ab14",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\node\\paxos.cpp",
+        "expected_sha256": "10196516862b38f52273270309a3ac849976d1a4ffbe70ce4fcd60fb38973d04",
+        "actual_sha256": "10196516862b38f52273270309a3ac849976d1a4ffbe70ce4fcd60fb38973d04",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\node\\twopc.cpp",
+        "expected_sha256": "738305168222f84ae3934d316994af8aca1a254001382ae0ef7b904e91e0e5e7",
+        "actual_sha256": "738305168222f84ae3934d316994af8aca1a254001382ae0ef7b904e91e0e5e7",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\reshard\\reshard.cpp",
+        "expected_sha256": "511862768893db9eeba06747bdee518c5ebd618a40510245ac8d4ade890afe96",
+        "actual_sha256": "511862768893db9eeba06747bdee518c5ebd618a40510245ac8d4ade890afe96",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\reshard\\reshard.hpp",
+        "expected_sha256": "55c79f756b4b8ad789555e00ea0c06ce5020c767b9ad7055123c04f150d54ff7",
+        "actual_sha256": "55c79f756b4b8ad789555e00ea0c06ce5020c767b9ad7055123c04f150d54ff7",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\store\\store.cpp",
+        "expected_sha256": "5789d8f63b1736cb046b6125c225beb1d4f4009c85702f0181e7b830202eeeaf",
+        "actual_sha256": "5789d8f63b1736cb046b6125c225beb1d4f4009c85702f0181e7b830202eeeaf",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\store\\store.hpp",
+        "expected_sha256": "4b20db86d7281912c38b03ae9e727eba3cf31c8694288479b86d469425a1f1a3",
+        "actual_sha256": "4b20db86d7281912c38b03ae9e727eba3cf31c8694288479b86d469425a1f1a3",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\testcase\\testcase.cpp",
+        "expected_sha256": "ae5cccc77fd2bbff1c40fab2550f8d8eb8ad0d70e75c65ad1ff024200d2412b5",
+        "actual_sha256": "ae5cccc77fd2bbff1c40fab2550f8d8eb8ad0d70e75c65ad1ff024200d2412b5",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\testcase\\testcase.hpp",
+        "expected_sha256": "a68ef3bab4ae0074c582e815fa1ca4c287e790b8fbf6472738241f8a36793f5d",
+        "actual_sha256": "a68ef3bab4ae0074c582e815fa1ca4c287e790b8fbf6472738241f8a36793f5d",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\transport\\transport.cpp",
+        "expected_sha256": "8a0e6d2d0a07b6710bc7f909437c557f27d0f40a8dc6a044249f880728b64c74",
+        "actual_sha256": "8a0e6d2d0a07b6710bc7f909437c557f27d0f40a8dc6a044249f880728b64c74",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\src\\transport\\transport.hpp",
+        "expected_sha256": "31c4a0c3806e031afcf02a783b898453518674c950b8a063ea8e249f2a6969eb",
+        "actual_sha256": "31c4a0c3806e031afcf02a783b898453518674c950b8a063ea8e249f2a6969eb",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\third_party\\doctest\\doctest.h",
+        "expected_sha256": "94029a7d32da24a56249658147dbd2b33ff0b9ed665295cbbaf19aafff5b0ced",
+        "actual_sha256": "94029a7d32da24a56249658147dbd2b33ff0b9ed665295cbbaf19aafff5b0ced",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\third_party\\sqlite\\sqlite3.c",
+        "expected_sha256": "e3f5d6901e7492af4a1fc8c4d745cae84c264942524c3fbfc02b82a5ca8818c8",
+        "actual_sha256": "e3f5d6901e7492af4a1fc8c4d745cae84c264942524c3fbfc02b82a5ca8818c8",
+        "match": true
+      },
+      {
+        "path": "C:\\Users\\huixu3\\code\\distributed_systems\\cpp\\project3\\third_party\\sqlite\\sqlite3.h",
+        "expected_sha256": "abd1514e0351f79393d1be882830afdb40a8099e8257f311f0bfdf8486f11bea",
+        "actual_sha256": "abd1514e0351f79393d1be882830afdb40a8099e8257f311f0bfdf8486f11bea",
+        "match": true
+      }
+    ],
+    "binary_match": true
+  }
+}

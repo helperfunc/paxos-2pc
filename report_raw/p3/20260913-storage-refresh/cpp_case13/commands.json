@@ -1,0 +1,34 @@
+[
+  {
+    "case": 13,
+    "command": "bench --n 2000 --read 10 --cross 20 --skew 0.99 --window 64 --seed 20250906",
+    "repeat": 1,
+    "consistency": "unspecified"
+  },
+  {
+    "case": 13,
+    "command": "bench --n 2000 --read 10 --cross 20 --skew 0.99 --window 64 --seed 20250906",
+    "repeat": 2,
+    "consistency": "unspecified"
+  },
+  {
+    "case": 13,
+    "command": "bench --n 2000 --read 10 --cross 20 --skew 0.99 --window 64 --seed 20250906",
+    "repeat": 3,
+    "consistency": "unspecified"
+  },
+  {
+    "case": 13,
+    "command": "printreshard",
+    "phase": "after-third-benchmark"
+  },
+  {
+    "case": 13,
+    "command": "verify",
+    "phase": "after-benchmarks"
+  },
+  {
+    "case": null,
+    "command": "quit"
+  }
+]

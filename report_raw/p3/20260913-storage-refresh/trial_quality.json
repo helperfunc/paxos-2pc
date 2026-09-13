@@ -1,0 +1,37 @@
+{
+  "trials": [
+    {
+      "run": "go_case15",
+      "final_build_trial": true,
+      "all_25_statuses": true,
+      "queried_balance_count": 100,
+      "balances_follow_successful_transfers": true,
+      "balance_mismatches": [],
+      "outcomes": {
+        "transfer": {
+          "success": 10
+        },
+        "read": {}
+      },
+      "parser_warnings": []
+    },
+    {
+      "run": "cpp_case15",
+      "final_build_trial": true,
+      "all_25_statuses": true,
+      "queried_balance_count": 100,
+      "balances_follow_successful_transfers": true,
+      "balance_mismatches": [],
+      "outcomes": {
+        "transfer": {
+          "success": 10
+        },
+        "read": {}
+      },
+      "parser_warnings": []
+    }
+  ],
+  "final_trial_plan_complete": true,
+  "all_balance_checks_pass": true,
+  "all_final_trials_commit_ten": true
+}

@@ -1,0 +1,828 @@
+{
+  "generated_utc": "2026-09-13T20:19:07.937692+00:00",
+  "report": "C:\\Users\\huixu3\\code\\distributed_systems\\tmp\\pdfs\\p3-storage-refresh-20260913\\CSE535-F25-Project-3-Report-filled.docx",
+  "report_sha256": "b6029a28ecbadd9454fd3631b983c5db7e5d8c5276a742cd03bfab4d2afbe8de",
+  "all_mechanical_checks_pass": true,
+  "scope": "Read-only semantic checking; PDF rendering and visual layout are owned by root.",
+  "case_headings": [
+    "Test case 1",
+    "Test case 2",
+    "Test case 3",
+    "Test case 4",
+    "Test case 5",
+    "Test case 6",
+    "Test case 7",
+    "Test case 8",
+    "Test case 9",
+    "Test case 10",
+    "Test case 11",
+    "Test case 12",
+    "Test case 13",
+    "Test case 14",
+    "Test case 15"
+  ],
+  "table_checks": [
+    {
+      "case": 1,
+      "table_index": 0,
+      "checked_balance_cells": 54,
+      "rows": 10,
+      "pass": true,
+      "errors": []
+    },
+    {
+      "case": 2,
+      "table_index": 1,
+      "checked_balance_cells": 54,
+      "rows": 10,
+      "pass": true,
+      "errors": []
+    },
+    {
+      "case": 3,
+      "table_index": 2,
+      "checked_balance_cells": 42,
+      "rows": 4,
+      "pass": true,
+      "errors": []
+    },
+    {
+      "case": 4,
+      "table_index": 3,
+      "checked_balance_cells": 18,
+      "rows": 4,
+      "pass": true,
+      "errors": []
+    },
+    {
+      "case": 5,
+      "table_index": 4,
+      "checked_balance_cells": 108,
+      "rows": 10,
+      "pass": true,
+      "errors": []
+    },
+    {
+      "case": 6,
+      "table_index": 5,
+      "checked_balance_cells": 24,
+      "rows": 4,
+      "pass": true,
+      "errors": []
+    },
+    {
+      "case": 6,
+      "table_index": 6,
+      "checked_balance_cells": 24,
+      "rows": 4,
+      "pass": true,
+      "errors": []
+    },
+    {
+      "case": 6,
+      "table_index": 7,
+      "checked_balance_cells": 24,
+      "rows": 4,
+      "pass": true,
+      "errors": []
+    },
+    {
+      "case": 7,
+      "table_index": 8,
+      "checked_balance_cells": 108,
+      "rows": 10,
+      "pass": true,
+      "errors": []
+    },
+    {
+      "case": 8,
+      "table_index": 9,
+      "checked_balance_cells": 108,
+      "rows": 10,
+      "pass": true,
+      "errors": []
+    },
+    {
+      "case": 9,
+      "table_index": 10,
+      "checked_balance_cells": 36,
+      "rows": 7,
+      "pass": true,
+      "errors": []
+    },
+    {
+      "case": 15,
+      "table_index": 11,
+      "checked_balance_cells": 500,
+      "rows": 26,
+      "pass": true,
+      "errors": []
+    }
+  ],
+  "output_block_count": 63,
+  "benchmark_repetition_count": 36,
+  "output_block_checks": [
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_functional/stdout.txt",
+      "category": "functional",
+      "case": 1,
+      "language": "go",
+      "block_index": 0,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_functional/stdout.txt",
+      "category": "functional",
+      "case": 2,
+      "language": "go",
+      "block_index": 1,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_functional/stdout.txt",
+      "category": "functional",
+      "case": 3,
+      "language": "go",
+      "block_index": 2,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_functional/stdout.txt",
+      "category": "functional",
+      "case": 4,
+      "language": "go",
+      "block_index": 3,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_functional/stdout.txt",
+      "category": "functional",
+      "case": 5,
+      "language": "go",
+      "block_index": 4,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_functional/stdout.txt",
+      "category": "functional",
+      "case": 6,
+      "language": "go",
+      "block_index": 5,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_functional/stdout.txt",
+      "category": "functional",
+      "case": 7,
+      "language": "go",
+      "block_index": 6,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_functional/stdout.txt",
+      "category": "functional",
+      "case": 8,
+      "language": "go",
+      "block_index": 7,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_functional/stdout.txt",
+      "category": "functional",
+      "case": 9,
+      "language": "go",
+      "block_index": 8,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case15/stdout.txt",
+      "category": "functional",
+      "case": 15,
+      "language": "go",
+      "block_index": 9,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_functional/stdout.txt",
+      "category": "functional",
+      "case": 4,
+      "language": "cpp",
+      "block_index": 10,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_functional/stdout.txt",
+      "category": "functional",
+      "case": 7,
+      "language": "cpp",
+      "block_index": 11,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case15/stdout.txt",
+      "category": "functional",
+      "case": 15,
+      "language": "cpp",
+      "block_index": 12,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_functional/stdout.txt",
+      "category": "new_view",
+      "case": 3,
+      "language": "go",
+      "block_index": 13,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_functional/stdout.txt",
+      "category": "new_view",
+      "case": 3,
+      "language": "cpp",
+      "block_index": 14,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_functional/stdout.txt",
+      "category": "new_view",
+      "case": 7,
+      "language": "go",
+      "block_index": 15,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_functional/stdout.txt",
+      "category": "new_view",
+      "case": 7,
+      "language": "cpp",
+      "block_index": 16,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_functional/stdout.txt",
+      "category": "new_view",
+      "case": 8,
+      "language": "go",
+      "block_index": 17,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_functional/stdout.txt",
+      "category": "new_view",
+      "case": 8,
+      "language": "cpp",
+      "block_index": 18,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_functional/stdout.txt",
+      "category": "reshard",
+      "case": 9,
+      "language": "go",
+      "block_index": 19,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_functional/stdout.txt",
+      "category": "after_reshard_balance",
+      "case": 9,
+      "language": "go",
+      "block_index": 20,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_functional/stdout.txt",
+      "category": "performance",
+      "case": 10,
+      "language": "go",
+      "block_index": 21,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_functional/stdout.txt",
+      "category": "reshard",
+      "case": 9,
+      "language": "cpp",
+      "block_index": 22,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_functional/stdout.txt",
+      "category": "after_reshard_balance",
+      "case": 9,
+      "language": "cpp",
+      "block_index": 23,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_functional/stdout.txt",
+      "category": "performance",
+      "case": 10,
+      "language": "cpp",
+      "block_index": 24,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case11/stdout.txt",
+      "category": "benchmark",
+      "case": 11,
+      "language": "go",
+      "consistency": "unspecified",
+      "repeat": 1,
+      "block_index": 25,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case11/stdout.txt",
+      "category": "benchmark",
+      "case": 11,
+      "language": "go",
+      "consistency": "unspecified",
+      "repeat": 2,
+      "block_index": 26,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case11/stdout.txt",
+      "category": "benchmark",
+      "case": 11,
+      "language": "go",
+      "consistency": "unspecified",
+      "repeat": 3,
+      "block_index": 27,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case11/stdout.txt",
+      "category": "benchmark",
+      "case": 11,
+      "language": "cpp",
+      "consistency": "unspecified",
+      "repeat": 1,
+      "block_index": 28,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case11/stdout.txt",
+      "category": "benchmark",
+      "case": 11,
+      "language": "cpp",
+      "consistency": "unspecified",
+      "repeat": 2,
+      "block_index": 29,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case11/stdout.txt",
+      "category": "benchmark",
+      "case": 11,
+      "language": "cpp",
+      "consistency": "unspecified",
+      "repeat": 3,
+      "block_index": 30,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "go",
+      "consistency": "linearizable",
+      "repeat": 1,
+      "block_index": 31,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "go",
+      "consistency": "linearizable",
+      "repeat": 2,
+      "block_index": 32,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "go",
+      "consistency": "linearizable",
+      "repeat": 3,
+      "block_index": 33,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "go",
+      "consistency": "sequential",
+      "repeat": 1,
+      "block_index": 34,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "go",
+      "consistency": "sequential",
+      "repeat": 2,
+      "block_index": 35,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "go",
+      "consistency": "sequential",
+      "repeat": 3,
+      "block_index": 36,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "go",
+      "consistency": "eventual",
+      "repeat": 1,
+      "block_index": 37,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "go",
+      "consistency": "eventual",
+      "repeat": 2,
+      "block_index": 38,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "go",
+      "consistency": "eventual",
+      "repeat": 3,
+      "block_index": 39,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "cpp",
+      "consistency": "linearizable",
+      "repeat": 1,
+      "block_index": 40,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "cpp",
+      "consistency": "linearizable",
+      "repeat": 2,
+      "block_index": 41,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "cpp",
+      "consistency": "linearizable",
+      "repeat": 3,
+      "block_index": 42,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "cpp",
+      "consistency": "sequential",
+      "repeat": 1,
+      "block_index": 43,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "cpp",
+      "consistency": "sequential",
+      "repeat": 2,
+      "block_index": 44,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "cpp",
+      "consistency": "sequential",
+      "repeat": 3,
+      "block_index": 45,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "cpp",
+      "consistency": "eventual",
+      "repeat": 1,
+      "block_index": 46,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "cpp",
+      "consistency": "eventual",
+      "repeat": 2,
+      "block_index": 47,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case12/stdout.txt",
+      "category": "benchmark",
+      "case": 12,
+      "language": "cpp",
+      "consistency": "eventual",
+      "repeat": 3,
+      "block_index": 48,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case13/stdout.txt",
+      "category": "benchmark",
+      "case": 13,
+      "language": "go",
+      "consistency": "unspecified",
+      "repeat": 1,
+      "block_index": 49,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case13/stdout.txt",
+      "category": "benchmark",
+      "case": 13,
+      "language": "go",
+      "consistency": "unspecified",
+      "repeat": 2,
+      "block_index": 50,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case13/stdout.txt",
+      "category": "benchmark",
+      "case": 13,
+      "language": "go",
+      "consistency": "unspecified",
+      "repeat": 3,
+      "block_index": 51,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case13/stdout.txt",
+      "category": "reshard",
+      "case": 13,
+      "language": "go",
+      "block_index": 52,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case13/stdout.txt",
+      "category": "benchmark",
+      "case": 13,
+      "language": "cpp",
+      "consistency": "unspecified",
+      "repeat": 1,
+      "block_index": 53,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case13/stdout.txt",
+      "category": "benchmark",
+      "case": 13,
+      "language": "cpp",
+      "consistency": "unspecified",
+      "repeat": 2,
+      "block_index": 54,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case13/stdout.txt",
+      "category": "benchmark",
+      "case": 13,
+      "language": "cpp",
+      "consistency": "unspecified",
+      "repeat": 3,
+      "block_index": 55,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case13/stdout.txt",
+      "category": "reshard",
+      "case": 13,
+      "language": "cpp",
+      "block_index": 56,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case14/stdout.txt",
+      "category": "benchmark",
+      "case": 14,
+      "language": "go",
+      "consistency": "unspecified",
+      "repeat": 1,
+      "block_index": 57,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case14/stdout.txt",
+      "category": "benchmark",
+      "case": 14,
+      "language": "go",
+      "consistency": "unspecified",
+      "repeat": 2,
+      "block_index": 58,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/go_case14/stdout.txt",
+      "category": "benchmark",
+      "case": 14,
+      "language": "go",
+      "consistency": "unspecified",
+      "repeat": 3,
+      "block_index": 59,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case14/stdout.txt",
+      "category": "benchmark",
+      "case": 14,
+      "language": "cpp",
+      "consistency": "unspecified",
+      "repeat": 1,
+      "block_index": 60,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case14/stdout.txt",
+      "category": "benchmark",
+      "case": 14,
+      "language": "cpp",
+      "consistency": "unspecified",
+      "repeat": 2,
+      "block_index": 61,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    },
+    {
+      "source": "report_raw/p3/20260913-storage-refresh/cpp_case14/stdout.txt",
+      "category": "benchmark",
+      "case": 14,
+      "language": "cpp",
+      "consistency": "unspecified",
+      "repeat": 3,
+      "block_index": 62,
+      "matches_primary_raw": true,
+      "present_in_docx": true
+    }
+  ],
+  "explicit_cpp_differences": [
+    {
+      "case": 4,
+      "item": "3001",
+      "nodes": [
+        "n4",
+        "n5",
+        "n6"
+      ],
+      "go": 0,
+      "cpp": 9,
+      "present": true
+    },
+    {
+      "case": 4,
+      "item": "3002",
+      "nodes": [
+        "n4",
+        "n5",
+        "n6"
+      ],
+      "go": 10,
+      "cpp": 11,
+      "present": true
+    },
+    {
+      "case": 4,
+      "item": "3003",
+      "nodes": [
+        "n4",
+        "n5",
+        "n6"
+      ],
+      "go": 20,
+      "cpp": 10,
+      "present": true
+    },
+    {
+      "case": 7,
+      "item": "1",
+      "nodes": [
+        "n1",
+        "n2",
+        "n3"
+      ],
+      "go": 10,
+      "cpp": 9,
+      "present": true
+    },
+    {
+      "case": 7,
+      "item": "2",
+      "nodes": [
+        "n1",
+        "n2",
+        "n3"
+      ],
+      "go": 9,
+      "cpp": 10,
+      "present": true
+    }
+  ],
+  "errors": []
+}

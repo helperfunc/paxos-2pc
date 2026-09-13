@@ -1,0 +1,11 @@
+bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency linearizable
+bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency linearizable
+bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency linearizable
+bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency sequential
+bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency sequential
+bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency sequential
+bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency eventual
+bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency eventual
+bench --n 2000 --read 70 --cross 20 --skew 0.5 --window 64 --seed 20250906 --consistency eventual
+verify
+quit

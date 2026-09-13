@@ -1,0 +1,153 @@
+shardbank: 5 clusters x 5 nodes, 9000 data items, window 16
+
+[next: set 15, 10 commands] > 
+=== set 15 ===
+live nodes: n1, n2, n3, n6, n7, n8, n11, n12, n13, n16, n17, n18, n21, n22, n23
+  (1, 1801, 1)           -> success (154ms, n1)
+  (2, 3601, 1)           -> success (146ms, n1)
+  (3, 5401, 1)           -> success (161ms, n1)
+  (4, 7201, 1)           -> success (815ms, n1)
+  (1802, 3602, 1)        -> success (158ms, n6)
+  (1803, 5402, 1)        -> success (169ms, n6)
+  (1804, 7202, 1)        -> success (818ms, n6)
+  (3603, 5403, 1)        -> success (149ms, n11)
+  (3604, 7203, 1)        -> success (811ms, n11)
+  (5404, 7204, 1)        -> success (814ms, n16)
+  set wall time 0.823s, 10/10 committed
+
+[no sets left] > 
+=== set 15 ===
+live nodes: n1, n2, n3, n6, n7, n8, n11, n12, n13, n16, n17, n18, n21, n22, n23
+  (1, 1801, 1)           -> success (154ms, n1)
+  (2, 3601, 1)           -> success (146ms, n1)
+  (3, 5401, 1)           -> success (161ms, n1)
+  (4, 7201, 1)           -> success (815ms, n1)
+  (1802, 3602, 1)        -> success (158ms, n6)
+  (1803, 5402, 1)        -> success (169ms, n6)
+  (1804, 7202, 1)        -> success (818ms, n6)
+  (3603, 5403, 1)        -> success (149ms, n11)
+  (3604, 7203, 1)        -> success (811ms, n11)
+  (5404, 7204, 1)        -> success (814ms, n16)
+  set wall time 0.823s, 10/10 committed
+
+PrintDB: 20 modified item(s)
+  n1: 1: 9, 2: 9, 3: 9, 4: 9
+  n2: 1: 9, 2: 9, 3: 9, 4: 9
+  n3: 1: 9, 2: 9, 3: 9, 4: 9
+  n4: 1: unchanged, 2: unchanged, 3: unchanged, 4: unchanged
+  n5: 1: unchanged, 2: unchanged, 3: unchanged, 4: unchanged
+  n6: 1801: 11, 1802: 9, 1803: 9, 1804: 9
+  n7: 1801: 11, 1802: 9, 1803: 9, 1804: 9
+  n8: 1801: 11, 1802: 9, 1803: 9, 1804: 9
+  n9: 1801: unchanged, 1802: unchanged, 1803: unchanged, 1804: unchanged
+  n10: 1801: unchanged, 1802: unchanged, 1803: unchanged, 1804: unchanged
+  n11: 3601: 11, 3602: 11, 3603: 9, 3604: 9
+  n12: 3601: 11, 3602: 11, 3603: 9, 3604: 9
+  n13: 3601: 11, 3602: 11, 3603: 9, 3604: 9
+  n14: 3601: unchanged, 3602: unchanged, 3603: unchanged, 3604: unchanged
+  n15: 3601: unchanged, 3602: unchanged, 3603: unchanged, 3604: unchanged
+  n16: 5401: 11, 5402: 11, 5403: 11, 5404: 9
+  n17: 5401: 11, 5402: 11, 5403: 11, 5404: 9
+  n18: 5401: 11, 5402: 11, 5403: 11, 5404: 9
+  n19: 5401: unchanged, 5402: unchanged, 5403: unchanged, 5404: unchanged
+  n20: 5401: unchanged, 5402: unchanged, 5403: unchanged, 5404: unchanged
+  n21: 7201: 11, 7202: 11, 7203: 11, 7204: 11
+  n22: 7201: 11, 7202: 11, 7203: 11, 7204: 11
+  n23: 7201: 11, 7202: 11, 7203: 11, 7204: 11
+  n24: 7201: unchanged, 7202: unchanged, 7203: unchanged, 7204: unchanged
+  n25: 7201: unchanged, 7202: unchanged, 7203: unchanged, 7204: unchanged
+  shard totals from the most up-to-date replica of each cluster: c1=17996 c2=17998 c3=18000 c4=18002 c5=18004
+  system total: 90000 (expected 90000)
+
+PrintView: 5 new-view message(s)
+  <NEW-VIEW, ballot=(1,1), cluster=c1, leader=n1, entries=0> received by n2,n3
+      commit-upto=0
+  <NEW-VIEW, ballot=(1,6), cluster=c2, leader=n6, entries=0> received by n7,n8
+      commit-upto=0
+  <NEW-VIEW, ballot=(1,11), cluster=c3, leader=n11, entries=0> received by n12,n13
+      commit-upto=0
+  <NEW-VIEW, ballot=(1,16), cluster=c4, leader=n16, entries=0> received by n17,n18
+      commit-upto=0
+  <NEW-VIEW, ballot=(2,22), cluster=c5, leader=n22, entries=0> received by n21,n23
+      commit-upto=0
+
+Performance (measured at the client, send -> reply)
+  transactions submitted : 10
+  replies received       : 10
+  committed              : 10
+  wall time              : 0.823 s
+  throughput             : 12.2 committed txn/s
+  latency  mean/median   : 419.48 ms / 168.52 ms
+  latency  p99/max       : 818.03 ms / 818.03 ms
+
+  invariant: total balance preserved
+
+[no sets left] > n1: 9, n2: 9, n3: 9, n4: 10, n5: 10
+
+[no sets left] > n1: 9, n2: 9, n3: 9, n4: 10, n5: 10
+
+[no sets left] > n1: 9, n2: 9, n3: 9, n4: 10, n5: 10
+
+[no sets left] > n1: 9, n2: 9, n3: 9, n4: 10, n5: 10
+
+[no sets left] > n6: 11, n7: 11, n8: 11, n9: 10, n10: 10
+
+[no sets left] > n6: 9, n7: 9, n8: 9, n9: 10, n10: 10
+
+[no sets left] > n6: 9, n7: 9, n8: 9, n9: 10, n10: 10
+
+[no sets left] > n6: 9, n7: 9, n8: 9, n9: 10, n10: 10
+
+[no sets left] > n11: 11, n12: 11, n13: 11, n14: 10, n15: 10
+
+[no sets left] > n11: 11, n12: 11, n13: 11, n14: 10, n15: 10
+
+[no sets left] > n11: 9, n12: 9, n13: 9, n14: 10, n15: 10
+
+[no sets left] > n11: 9, n12: 9, n13: 9, n14: 10, n15: 10
+
+[no sets left] > n16: 11, n17: 11, n18: 11, n19: 10, n20: 10
+
+[no sets left] > n16: 11, n17: 11, n18: 11, n19: 10, n20: 10
+
+[no sets left] > n16: 11, n17: 11, n18: 11, n19: 10, n20: 10
+
+[no sets left] > n16: 9, n17: 9, n18: 9, n19: 10, n20: 10
+
+[no sets left] > n21: 11, n22: 11, n23: 11, n24: 10, n25: 10
+
+[no sets left] > n21: 11, n22: 11, n23: 11, n24: 10, n25: 10
+
+[no sets left] > n21: 11, n22: 11, n23: 11, n24: 10, n25: 10
+
+[no sets left] > n21: 11, n22: 11, n23: 11, n24: 10, n25: 10
+
+[no sets left] >   invariant: total balance preserved
+
+[no sets left] >   n1: failed=false leader=true ballot=(1,1) lastExec=4 maxSeq=4 locks=[]
+  n2: failed=false leader=false ballot=(1,1) lastExec=4 maxSeq=4 locks=[]
+  n3: failed=false leader=false ballot=(1,1) lastExec=4 maxSeq=4 locks=[]
+  n4: failed=true leader=false ballot=(0,0) lastExec=0 maxSeq=0 locks=[]
+  n5: failed=true leader=false ballot=(0,0) lastExec=0 maxSeq=0 locks=[]
+  n6: failed=false leader=true ballot=(1,6) lastExec=4 maxSeq=4 locks=[]
+  n7: failed=false leader=false ballot=(1,6) lastExec=4 maxSeq=4 locks=[]
+  n8: failed=false leader=false ballot=(1,6) lastExec=4 maxSeq=4 locks=[]
+  n9: failed=true leader=false ballot=(0,0) lastExec=0 maxSeq=0 locks=[]
+  n10: failed=true leader=false ballot=(0,0) lastExec=0 maxSeq=0 locks=[]
+  n11: failed=false leader=true ballot=(1,11) lastExec=4 maxSeq=4 locks=[]
+  n12: failed=false leader=false ballot=(1,11) lastExec=4 maxSeq=4 locks=[]
+  n13: failed=false leader=false ballot=(1,11) lastExec=4 maxSeq=4 locks=[]
+  n14: failed=true leader=false ballot=(0,0) lastExec=0 maxSeq=0 locks=[]
+  n15: failed=true leader=false ballot=(0,0) lastExec=0 maxSeq=0 locks=[]
+  n16: failed=false leader=true ballot=(1,16) lastExec=4 maxSeq=4 locks=[]
+  n17: failed=false leader=false ballot=(1,16) lastExec=4 maxSeq=4 locks=[]
+  n18: failed=false leader=false ballot=(1,16) lastExec=4 maxSeq=4 locks=[]
+  n19: failed=true leader=false ballot=(0,0) lastExec=0 maxSeq=0 locks=[]
+  n20: failed=true leader=false ballot=(0,0) lastExec=0 maxSeq=0 locks=[]
+  n21: failed=false leader=false ballot=(2,22) lastExec=4 maxSeq=4 locks=[]
+  n22: failed=false leader=true ballot=(2,22) lastExec=4 maxSeq=4 locks=[]
+  n23: failed=false leader=false ballot=(2,22) lastExec=4 maxSeq=4 locks=[]
+  n24: failed=true leader=false ballot=(0,0) lastExec=0 maxSeq=0 locks=[]
+  n25: failed=true leader=false ballot=(0,0) lastExec=0 maxSeq=0 locks=[]
+
+[no sets left] > 
