@@ -1,6 +1,7 @@
 package node
 
 import (
+	"fmt"
 	"sort"
 	"time"
 
@@ -11,6 +12,15 @@ import (
 
 // startElection begins phase 1 of Multi-Paxos with a fresh ballot.
 func (n *Node) startElection() {
+	now := time.Now()
+	quiet := n.tm.ElectDelay
+	if quiet <= 0 {
+		quiet = n.tm.Tick
+	}
+	if !n.lastPrepare.IsZero() && now.Sub(n.lastPrepare) < quiet {
+		n.electAt = n.lastPrepare.Add(quiet)
+		return
+	}
 	r := n.promised.Round
 	if n.ballot.Round > r {
 		r = n.ballot.Round
@@ -20,6 +30,7 @@ func (n *Node) startElection() {
 	n.candidate = true
 	n.isLeader = false
 	n.leader = ""
+	n.lastLeader = now
 	n.promises = map[string][]msg.Entry{n.id: n.snapshotEntries()}
 	n.vlog("election: ballot=(%d,%d)", b.Round, b.Node)
 	n.broadcast(&msg.Message{Kind: msg.Prepare, Ballot: b, CommitUpto: n.lastExec})
@@ -44,14 +55,35 @@ func (n *Node) snapshotEntries() []msg.Entry {
 }
 
 func (n *Node) onPrepare(m *msg.Message) {
+	now := time.Now()
+	n.lastPrepare = now
 	if !n.promised.Less(m.Ballot) && !n.promised.Zero() {
 		return // we already promised an equal or higher ballot
 	}
+	if !n.leaderTimerExpired(now) {
+		if n.pendingPrepare == nil || n.pendingPrepare.Ballot.Less(m.Ballot) {
+			c := *m
+			n.pendingPrepare = &c
+		}
+		return
+	}
+	if n.pendingPrepare != nil && m.Ballot.Less(n.pendingPrepare.Ballot) {
+		m = n.pendingPrepare
+	}
+	n.pendingPrepare = nil
+	n.promisePrepare(m, now)
+}
+
+func (n *Node) leaderTimerExpired(now time.Time) bool {
+	return n.lastLeader.IsZero() || now.Sub(n.lastLeader) >= n.tm.Election
+}
+
+func (n *Node) promisePrepare(m *msg.Message, now time.Time) {
 	n.promised = m.Ballot
 	n.candidate = false
 	n.isLeader = false
 	n.leader = m.From
-	n.lastLeader = time.Now()
+	n.lastLeader = now
 	n.send(m.From, &msg.Message{
 		Kind:       msg.Promise,
 		Ballot:     m.Ballot,
@@ -68,7 +100,6 @@ func (n *Node) onPromise(m *msg.Message) {
 		n.promises = map[string][]msg.Entry{}
 	}
 	n.promises[m.From] = m.Entries
-	n.noteAck(m.From)
 	n.checkPromises(m.Ballot)
 }
 
@@ -149,8 +180,9 @@ func (n *Node) checkPromises(b msg.Ballot) {
 	n.maxSeq = maxSeq
 	n.nextSeq = maxSeq + 1
 	n.promises = nil
+	n.rebuildPendingRequests()
 
-	n.recordView(n.id, b, entries, noops)
+	n.recordView(n.id, b, entries, noops, n.lastExec)
 	n.broadcast(&msg.Message{Kind: msg.NewView, Ballot: b, Entries: entries, CommitUpto: n.lastExec})
 	n.vlog("new-view: ballot=(%d,%d) entries=%d noops=%d", b.Round, b.Node, len(entries), len(noops))
 
@@ -163,23 +195,32 @@ func (n *Node) checkPromises(b msg.Ballot) {
 		n.votes[k] = map[string]bool{n.id: true}
 		n.sent[k] = time.Now()
 		c := e
-		n.broadcast(&msg.Message{Kind: msg.Accept, Ballot: b, Seq: e.Seq, Phase: e.Phase, Second: e.Second, Entries: []msg.Entry{c}})
+		n.broadcast(&msg.Message{Kind: msg.Accept, Ballot: b, Seq: e.Seq, Phase: e.Phase, Second: e.Second, Txn: e.Txn, Entries: []msg.Entry{c}})
 		n.checkAcceptQuorum(k)
+		if n.storageErr != nil {
+			return
+		}
 	}
 	n.advance()
+	n.applyRecoveredDecisions()
+	if n.storageErr != nil {
+		return
+	}
 	n.recoverInDoubt()
 	n.replayPending()
 }
 
-func (n *Node) recordView(leader string, b msg.Ballot, entries []msg.Entry, noops []int) {
+func (n *Node) recordView(leader string, b msg.Ballot, entries []msg.Entry, noops []int, commitUpto int) {
 	rec := msg.NewViewRecord{
-		Node:    n.id,
-		Cluster: n.cl,
-		Ballot:  b,
-		Leader:  leader,
-		Entries: len(entries),
-		Noops:   noops,
-		At:      time.Now().UnixNano(),
+		Node:       n.id,
+		Cluster:    n.cl,
+		Ballot:     b,
+		Leader:     leader,
+		Entries:    len(entries),
+		Noops:      noops,
+		At:         time.Now().UnixNano(),
+		Log:        append([]msg.Entry(nil), entries...),
+		CommitUpto: commitUpto,
 	}
 	for _, e := range entries {
 		rec.Seqs = append(rec.Seqs, e.Seq)
@@ -210,9 +251,13 @@ func (n *Node) onNewView(m *msg.Message) {
 			noops = append(noops, e.Seq)
 		}
 		n.storeEntry(&e)
+		n.send(m.From, &msg.Message{Kind: msg.Accepted, Ballot: m.Ballot,
+			Seq: e.Seq, Phase: e.Phase, Second: e.Second, Txn: e.Txn})
 	}
-	n.recordView(m.From, m.Ballot, m.Entries, noops)
+	n.recordView(m.From, m.Ballot, m.Entries, noops, m.CommitUpto)
+	n.rebuildPendingRequests()
 	n.advance()
+	n.applyRecoveredDecisions()
 }
 
 func (n *Node) onHeartbeat(m *msg.Message) {
@@ -225,59 +270,31 @@ func (n *Node) onHeartbeat(m *msg.Message) {
 	n.candidate = false
 	n.isLeader = m.From == n.id
 	n.lastLeader = time.Now()
-	// Answering says "I have promised nothing above your ballot", which is the
-	// half of the leader's lease it cannot see for itself.
-	n.send(m.From, &msg.Message{Kind: msg.HeartbeatAck, Ballot: m.Ballot})
+	// The echoed request ID binds this acknowledgement to a fresh read probe.
+	// A delayed response cannot authorize a different read.
+	n.send(m.From, &msg.Message{Kind: msg.HeartbeatAck, Ballot: m.Ballot, ReqID: m.ReqID})
 	n.syncIfBehind(m.CommitUpto)
 }
 
-// onHeartbeatAck refreshes the lease entry for one peer.
+// onHeartbeatAck counts only replies to this read's own quorum probe. Delayed
+// heartbeats from before the read cannot establish current leadership.
 func (n *Node) onHeartbeatAck(m *msg.Message) {
-	if !n.isLeader || m.Ballot != n.ballot {
+	if !n.canPropose() || m.Ballot != n.ballot || m.ReqID == 0 {
 		return
 	}
-	n.noteAck(m.From)
-}
-
-// noteAck records that a peer has just recognised our ballot.
-func (n *Node) noteAck(from string) {
-	if from == "" || from == n.id {
-		return
-	}
-	if n.acks == nil {
-		n.acks = map[string]time.Time{}
-	}
-	n.acks[from] = time.Now()
-}
-
-// leaseOK reports whether a majority of this cluster has recognised our ballot
-// within the last heartbeat period, counting ourselves.  Any message a follower
-// only sends while it has promised nothing higher counts: a PROMISE, an
-// ACCEPTED for the current ballot, or a HEARTBEAT-ACK.  Under load the pipeline
-// keeps the entries fresh on its own and the check is free; when a cluster is
-// idle it is the heartbeat that refreshes them.
-func (n *Node) leaseOK(now time.Time) bool {
-	if !n.isLeader {
-		return false
-	}
-	live := 1 // ourselves
+	peer := false
 	for _, p := range n.peers {
-		if p == n.id {
-			continue
-		}
-		if at, ok := n.acks[p]; ok && now.Sub(at) <= n.tm.Heartbeat {
-			live++
+		peer = peer || p == m.From
+	}
+	if !peer {
+		return
+	}
+	for _, r := range n.reads {
+		if r.probeID == m.ReqID && r.ballot == m.Ballot {
+			r.votes[m.From] = true
 		}
 	}
-	return live >= n.quor
-}
-
-// probeLease sends an out-of-turn heartbeat round so that a leader which has
-// not heard from a majority recently can confirm its leadership now instead of
-// waiting for the next scheduled beat.
-func (n *Node) probeLease(now time.Time) {
-	n.lastBeat = now
-	n.broadcast(&msg.Message{Kind: msg.Heartbeat, Ballot: n.ballot, CommitUpto: n.lastExec})
+	n.tickReads(time.Now())
 }
 
 // ------------------------------------------------------------ replication --
@@ -286,10 +303,8 @@ func (n *Node) storeEntry(e *msg.Entry) {
 	c := *e
 	if e.Second {
 		n.caLog[e.Seq] = &c
-		// A second-round entry reuses the sequence number of its prepare
-		// entry, so it moves no commit point: the only way to notice that its
-		// COMMIT went missing is to remember since when we have been holding
-		// it undecided.  See syncMissingDecisions.
+		// A second round does not advance the prepare sequence. Track both
+		// accepted decisions and executed prepares with no decision yet.
 		if c.Committed {
 			delete(n.caUndec, e.Seq)
 		} else if _, ok := n.caUndec[e.Seq]; !ok {
@@ -305,13 +320,16 @@ func (n *Node) storeEntry(e *msg.Entry) {
 
 // propose assigns the entry to the current ballot and drives phase 2.
 func (n *Node) propose(e msg.Entry) {
+	if !n.canPropose() {
+		return
+	}
 	e.Ballot = n.ballot
 	n.storeEntry(&e)
 	k := msg.Key{Seq: e.Seq, Phase: e.Phase, Second: e.Second}
 	n.votes[k] = map[string]bool{n.id: true}
 	n.sent[k] = time.Now()
 	n.vlog("propose seq=%d phase=%v second=%v txn=%s", e.Seq, e.Phase, e.Second, e.Txn.ID)
-	n.broadcast(&msg.Message{Kind: msg.Accept, Ballot: n.ballot, Seq: e.Seq, Phase: e.Phase, Second: e.Second, Entries: []msg.Entry{e}})
+	n.broadcast(&msg.Message{Kind: msg.Accept, Ballot: n.ballot, Seq: e.Seq, Phase: e.Phase, Second: e.Second, Txn: e.Txn, Entries: []msg.Entry{e}})
 	n.checkAcceptQuorum(k)
 }
 
@@ -337,7 +355,7 @@ func (n *Node) onAccept(m *msg.Message) {
 		}
 		n.storeEntry(&e)
 	}
-	n.send(m.From, &msg.Message{Kind: msg.Accepted, Ballot: m.Ballot, Seq: m.Seq, Phase: m.Phase, Second: m.Second})
+	n.send(m.From, &msg.Message{Kind: msg.Accepted, Ballot: m.Ballot, Seq: m.Seq, Phase: m.Phase, Second: m.Second, Txn: m.Txn})
 }
 
 func (n *Node) lookup(seq int, second bool) *msg.Entry {
@@ -351,7 +369,6 @@ func (n *Node) onAccepted(m *msg.Message) {
 	if !n.isLeader || m.Ballot != n.ballot {
 		return
 	}
-	n.noteAck(m.From)
 	k := msg.Key{Seq: m.Seq, Phase: m.Phase, Second: m.Second}
 	v := n.votes[k]
 	if v == nil {
@@ -362,11 +379,11 @@ func (n *Node) onAccepted(m *msg.Message) {
 }
 
 func (n *Node) checkAcceptQuorum(k msg.Key) {
-	if len(n.votes[k]) < n.quor {
+	if !n.canPropose() || len(n.votes[k]) < n.quor {
 		return
 	}
 	e := n.lookup(k.Seq, k.Second)
-	if e == nil || e.Committed {
+	if e == nil || e.Committed || e.Ballot != n.ballot || e.Phase != k.Phase {
 		return
 	}
 	e.Committed = true
@@ -377,8 +394,101 @@ func (n *Node) checkAcceptQuorum(k msg.Key) {
 		delete(n.caUndec, k.Seq)
 	}
 	c := *e
-	n.broadcast(&msg.Message{Kind: msg.Commit, Ballot: n.ballot, Seq: k.Seq, Phase: k.Phase, Second: k.Second, Entries: []msg.Entry{c}, CommitUpto: n.lastExec})
+	n.broadcast(&msg.Message{Kind: msg.Commit, Ballot: n.ballot, Seq: k.Seq, Phase: k.Phase, Second: k.Second, Txn: c.Txn, Entries: []msg.Entry{c}, CommitUpto: n.lastExec})
 	n.commitEntry(&c)
+}
+
+// Only the elected owner of the ballot can create or finish proposals.
+func (n *Node) canPropose() bool {
+	return n.storageErr == nil && n.isLeader && n.ballot.Node == n.idx && n.ballot == n.promised
+}
+
+// A recovered C/A can follow a P that this replica executed before the view
+// change. It therefore cannot rely on advance executing that P again.
+func (n *Node) applyRecoveredDecisions() {
+	seqs := make([]int, 0, len(n.caLog))
+	for seq, e := range n.caLog {
+		if e.Committed && seq <= n.lastExec && !n.caDone[seq] {
+			seqs = append(seqs, seq)
+		}
+	}
+	sort.Ints(seqs)
+	for _, seq := range seqs {
+		n.commitEntry(n.caLog[seq])
+	}
+}
+
+// Reconstruct in-flight transactions and locks from the elected log. A retry
+// of an inherited request must not be assigned another sequence number.
+func (n *Node) rebuildPendingRequests() {
+	n.live = map[string]bool{}
+	n.locks = map[int]string{}
+	for id, deltas := range n.wal {
+		for item := range deltas {
+			n.lock(item, id)
+		}
+	}
+	for seq := 1; seq <= n.maxSeq; seq++ {
+		e := n.seqLog[seq]
+		if e == nil || e.Phase == msg.Noop {
+			continue
+		}
+		if n.executedTxn[e.Txn.ID] && (e.Phase != msg.Prep || n.caDone[seq]) {
+			continue
+		}
+		if !n.executedTxn[e.Txn.ID] {
+			// A local skip/insufficient-funds response is not a chosen log
+			// execution and cannot suppress the value this view selected.
+			delete(n.done, e.Txn.ID)
+		}
+		if seq <= n.lastExec && e.Phase != msg.Prep {
+			continue
+		}
+		if n.cfg.ClusterOf(e.Txn.Sender) == n.cl {
+			n.live[e.Txn.ID] = true
+		}
+		if e.Phase == msg.Intra || e.Phase == msg.Prep {
+			n.lock(e.Txn.Sender, e.Txn.ID)
+			n.lock(e.Txn.Receiver, e.Txn.ID)
+		}
+		ca := n.caLog[seq]
+		if e.Phase == msg.Prep && seq <= n.lastExec {
+			n.trackMissingDecision(seq)
+		}
+		if e.Phase == msg.Prep && n.cfg.ClusterOf(e.Txn.Sender) == n.cl {
+			c := n.coords[e.Txn.ID]
+			if c == nil {
+				c = &coordState{txn: e.Txn, seq: seq, part: n.cfg.ClusterOf(e.Txn.Receiver), deadline: time.Now()}
+				n.coords[e.Txn.ID] = c
+			}
+			c.seq, c.proposed = seq, ca != nil
+			c.ownDone = seq <= n.lastExec
+			c.ownOK = n.prep[e.Txn.ID]
+		}
+		if n.cfg.ClusterOf(e.Txn.Receiver) == n.cl &&
+			(e.Phase == msg.Prep || e.AbortVote) {
+			p := n.parts[e.Txn.ID]
+			if p == nil {
+				p = &partState{txn: e.Txn, seq: seq}
+				n.parts[e.Txn.ID] = p
+			}
+			p.seq, p.proposed = seq, ca != nil
+			p.voteAbort = e.AbortVote
+			p.prepared = e.Phase == msg.Prep && seq <= n.lastExec
+		}
+	}
+	for id, c := range n.coords {
+		e := n.seqLog[c.seq]
+		if e == nil || e.Phase != msg.Prep || e.Txn.ID != id {
+			delete(n.coords, id)
+		}
+	}
+	for id, p := range n.parts {
+		e := n.seqLog[p.seq]
+		if e == nil || e.Txn.ID != id {
+			delete(n.parts, id)
+		}
+	}
 }
 
 func (n *Node) onCommit(m *msg.Message) {
@@ -390,22 +500,33 @@ func (n *Node) onCommit(m *msg.Message) {
 		n.ballot = m.Ballot
 	}
 	n.leader = m.From
+	n.isLeader = m.From == n.id && m.Ballot.Node == n.idx
+	n.candidate = false
 	n.lastLeader = time.Now()
 	for i := range m.Entries {
 		e := m.Entries[i]
 		e.Committed = true
 		n.storeEntry(&e)
 		n.commitEntry(&e)
+		if n.storageErr != nil {
+			return
+		}
 	}
 	n.syncIfBehind(m.CommitUpto)
 }
 
 // commitEntry runs the execution rules for a newly decided entry.
 func (n *Node) commitEntry(e *msg.Entry) {
+	if n.storageErr != nil {
+		return
+	}
 	if e.Second {
 		if e.Seq <= n.lastExec && !n.caDone[e.Seq] {
+			if err := n.execCA(e); err != nil {
+				n.storageFault(fmt.Errorf("finalize seq=%d phase=%s txn=%s: %w", e.Seq, e.Phase, e.Txn.ID, err))
+				return
+			}
 			n.caDone[e.Seq] = true
-			n.execCA(e)
 		}
 		return
 	}
@@ -416,16 +537,18 @@ func (n *Node) commitEntry(e *msg.Entry) {
 // predecessors have all executed, plus any second-round entry that was waiting
 // for its prepare entry.
 func (n *Node) advance() {
-	for {
+	for n.storageErr == nil {
 		e, ok := n.seqLog[n.lastExec+1]
 		if !ok || !e.Committed {
 			return
 		}
+		if err := n.execSeq(e); err != nil {
+			n.storageFault(fmt.Errorf("execute seq=%d phase=%s txn=%s: %w", e.Seq, e.Phase, e.Txn.ID, err))
+			return
+		}
 		n.lastExec++
-		n.execSeq(e)
 		if ca, ok := n.caLog[n.lastExec]; ok && ca.Committed && !n.caDone[n.lastExec] {
-			n.caDone[n.lastExec] = true
-			n.execCA(ca)
+			n.commitEntry(ca)
 		}
 	}
 }
@@ -442,7 +565,7 @@ func (n *Node) retransmit(now time.Time) {
 		}
 		n.sent[k] = now
 		c := *e
-		n.broadcast(&msg.Message{Kind: msg.Accept, Ballot: n.ballot, Seq: k.Seq, Phase: k.Phase, Second: k.Second, Entries: []msg.Entry{c}})
+		n.broadcast(&msg.Message{Kind: msg.Accept, Ballot: n.ballot, Seq: k.Seq, Phase: k.Phase, Second: k.Second, Txn: c.Txn, Entries: []msg.Entry{c}})
 	}
 }
 
@@ -486,17 +609,25 @@ func (n *Node) syncIfBehind(commitUpto int) {
 	n.requestSync()
 }
 
-// syncMissingDecisions is the same repair for the second round of a
-// cross-shard transaction.  A C/A entry shares the sequence number of its
-// prepare entry, so it never moves the commit point and syncIfBehind cannot
-// see it: a follower that loses its COMMIT would credit or debit nothing back
-// and hold the record's lock for the rest of the set.
-//
-// The leader retransmits an ACCEPT it has not committed every Retransmit
-// period; a follower that has held an accepted decision entry for that long
-// without being told the outcome asks for it, at the same one-per-heartbeat
-// rate.  In a healthy pipeline a decision entry is undecided for microseconds,
-// so nothing is sent.
+// trackMissingDecision also covers loss of the entire C/A round: there need
+// not be an accepted decision in caLog to leave an executed P unresolved.
+func (n *Node) trackMissingDecision(seq int) {
+	if n.caDone[seq] {
+		return
+	}
+	if ca := n.caLog[seq]; ca != nil && ca.Committed {
+		return
+	}
+	if _, tracked := n.caUndec[seq]; !tracked {
+		n.caUndec[seq] = time.Now()
+	}
+}
+
+// syncMissingDecisions repairs a missing second round without advancing the
+// first-round commit point. After an unresolved P or accepted C/A has stalled
+// for Retransmit, ask the leader for committed entries, at most once per
+// heartbeat period. A response without a decision leaves the request pending;
+// it never authorizes a local abort or releases the WAL/lock.
 func (n *Node) syncMissingDecisions(now time.Time) {
 	if n.leader == "" || n.leader == n.id {
 		return
@@ -551,11 +682,6 @@ func (n *Node) onSyncRep(m *msg.Message) {
 		n.storeEntry(&e)
 	}
 	n.advance()
-	for seq, ca := range n.caLog {
-		if ca.Committed && seq <= n.lastExec && !n.caDone[seq] {
-			n.caDone[seq] = true
-			n.execCA(ca)
-		}
-	}
+	n.applyRecoveredDecisions()
 	n.vlog("sync complete: lastExec=%d maxSeq=%d", n.lastExec, n.maxSeq)
 }

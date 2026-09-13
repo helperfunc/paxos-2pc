@@ -41,16 +41,16 @@ Performance (measured at the client, send -> reply)
 === set 2 ===
 live nodes: n1, n2, n4, n5, n7, n8
   note: locks still held after the set: n1[1005 1006] n4[3003 3004]
-  (1001, 1002, 1)        -> success (14ms, n1)
-  (1003, 1004, 1)        -> success (14ms, n1)
+  (1001, 1002, 1)        -> success (17ms, n1)
+  (1003, 1004, 1)        -> success (17ms, n1)
   -- fail n2 --
-  (1005, 1006, 1)        -> noreply (4003ms, -)
-  (3001, 3002, 1)        -> success (11ms, n4)
+  (1005, 1006, 1)        -> noreply (4002ms, -)
+  (3001, 3002, 1)        -> success (17ms, n4)
   -- fail n5 --
-  (3003, 3004, 1)        -> noreply (4001ms, -)
-  (3004)                 -> 10
-  (1005)                 -> 10
-  set wall time 9.952s, 3/7 committed
+  (3003, 3004, 1)        -> noreply (4343ms, -)
+  (3004)                 -> noreply
+  (1005)                 -> noreply
+  set wall time 16.712s, 3/7 committed
 
 PrintDB: 6 modified item(s)
   n1: 1001: 9, 1002: 11, 1003: 9, 1004: 11
@@ -67,16 +67,18 @@ PrintDB: 6 modified item(s)
 
 PrintView: 2 new-view message(s)
   <NEW-VIEW, ballot=(1,1), cluster=c1, leader=n1, entries=0> received by n2
+      commit-upto=0
   <NEW-VIEW, ballot=(1,4), cluster=c2, leader=n4, entries=0> received by n5
+      commit-upto=0
 
 Performance (measured at the client, send -> reply)
   transactions submitted : 7
-  replies received       : 5
+  replies received       : 3
   committed              : 3
-  wall time              : 9.952 s
-  throughput             : 0.3 committed txn/s
-  latency  mean/median   : 334.39 ms / 13.83 ms
-  latency  p99/max       : 817.38 ms / 817.38 ms
+  wall time              : 16.712 s
+  throughput             : 0.2 committed txn/s
+  latency  mean/median   : 17.02 ms / 17.04 ms
+  latency  p99/max       : 17.04 ms / 17.04 ms
 
   invariant: total balance preserved
 
@@ -256,16 +258,16 @@ Performance (measured at the client, send -> reply)
 === set 7 ===
 live nodes: n1, n2, n3, n4, n5, n7, n8
   note: locks still held after the set: n4[3001] n5[3001]
-  (1, 3001, 1)           -> success (26ms, n1, 1 retry)
-  (2, 3001, 1)           -> success (17ms, n1)
+  (1, 3001, 1)           -> success (32ms, n1, 1 retry)
+  (2, 3001, 1)           -> success (22ms, n1)
   -- fail n4 --
-  (3, 3003, 1)           -> aborted (2017ms, n1)
-  (4, 6001, 1)           -> success (21ms, n1)
+  (3, 3003, 1)           -> aborted (2011ms, n1)
+  (4, 6001, 1)           -> success (3ms, n1)
   -- fail n7 --
   -- fail n1 --
-  (5, 6002, 1)           -> noreply (4002ms, -)
-  (3004, 6003, 1)        -> noreply (4002ms, -)
-  set wall time 6.497s, 3/6 committed
+  (5, 6002, 1)           -> aborted (3014ms, n2)
+  (3004, 6003, 1)        -> noreply (4004ms, -)
+  set wall time 6.498s, 3/6 committed
 
 PrintDB: 7 modified item(s)
   n1: 1: 9, 2: 9, 3: 10, 4: 9, 5: unchanged
@@ -282,38 +284,52 @@ PrintDB: 7 modified item(s)
 
 PrintView: 4 new-view message(s)
   <NEW-VIEW, ballot=(1,1), cluster=c1, leader=n1, entries=0> received by n2,n3
+      commit-upto=0
   <NEW-VIEW, ballot=(2,2), cluster=c1, leader=n2, entries=10> received by n3
       log: 1:P 1:C 2:P 2:A 3:P 3:C 4:P 4:C 5:P 5:A
+      commit-upto=5
+      ACCEPT ballot=(2,2) seq=1 phase=P second=false committed=true abort-vote=false req=client:52 client=client ts=52 txn=(2,3001,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,2) seq=1 phase=C second=true committed=true abort-vote=false req=client:52 client=client ts=52 txn=(2,3001,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,2) seq=2 phase=P second=false committed=true abort-vote=false req=client:53 client=client ts=53 txn=(1,3001,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,2) seq=2 phase=A second=true committed=true abort-vote=false req=client:53 client=client ts=53 txn=(1,3001,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,2) seq=3 phase=P second=false committed=true abort-vote=false req=client:54 client=client ts=54 txn=(1,3001,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,2) seq=3 phase=C second=true committed=true abort-vote=false req=client:54 client=client ts=54 txn=(1,3001,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,2) seq=4 phase=P second=false committed=true abort-vote=false req=client:55 client=client ts=55 txn=(4,6001,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,2) seq=4 phase=C second=true committed=true abort-vote=false req=client:55 client=client ts=55 txn=(4,6001,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,2) seq=5 phase=P second=false committed=true abort-vote=false req=client:56 client=client ts=56 txn=(3,3003,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,2) seq=5 phase=A second=true committed=true abort-vote=false req=client:56 client=client ts=56 txn=(3,3003,1) read-only=false level=unspecified
   <NEW-VIEW, ballot=(1,4), cluster=c2, leader=n4, entries=0> received by n5
+      commit-upto=0
   <NEW-VIEW, ballot=(1,7), cluster=c3, leader=n7, entries=0> received by n8
+      commit-upto=0
 
 Performance (measured at the client, send -> reply)
   transactions submitted : 6
-  replies received       : 4
+  replies received       : 5
   committed              : 3
-  wall time              : 6.497 s
+  wall time              : 6.498 s
   throughput             : 0.5 committed txn/s
-  latency  mean/median   : 520.39 ms / 25.73 ms
-  latency  p99/max       : 2017.41 ms / 2017.41 ms
+  latency  mean/median   : 1016.45 ms / 32.48 ms
+  latency  p99/max       : 3014.17 ms / 3014.17 ms
 
   invariant: total balance preserved
 
 === set 8 ===
 live nodes: n1, n3, n4, n5, n6, n7, n8, n9
-  note: locks still held after the set: n4[3002] n7[6001]
-  (1, 2, 1)              -> success (11ms, n1)
-  (3, 3001, 1)           -> success (32ms, n1, 1 retry)
+  note: locks still held after the set: n4[3002]
+  (1, 2, 1)              -> success (15ms, n1)
+  (3, 3001, 1)           -> success (30ms, n1, 1 retry)
   (3001, 3, 1)           -> success (24ms, n4, 1 retry)
   -- recover n2 --
   -- fail n1 --
-  (4, 3002, 1)           -> success (1097ms, n3)
-  (3003, 3004, 1)        -> success (1ms, n4)
+  (4, 3002, 1)           -> success (1001ms, n2)
+  (3003, 3004, 1)        -> success (0ms, n4)
   -- fail n4 --
-  (3005, 6001, 1)        -> success (1007ms, n5)
-  (6002, 6003, 1)        -> success (12ms, n7)
+  (3005, 6001, 1)        -> success (1001ms, n5)
+  (6002, 6003, 1)        -> success (4ms, n7)
   -- fail n7 --
   (6001)                 -> 11
-  set wall time 3.741s, 7/8 committed
+  set wall time 3.635s, 7/8 committed
 
 PrintDB: 12 modified item(s)
   n1: 1: 9, 2: 11, 3: 10, 4: unchanged
@@ -330,23 +346,50 @@ PrintDB: 12 modified item(s)
 
 PrintView: 6 new-view message(s)
   <NEW-VIEW, ballot=(1,1), cluster=c1, leader=n1, entries=0> received by n3
-  <NEW-VIEW, ballot=(2,3), cluster=c1, leader=n3, entries=8> received by n2
-      log: 1:I 2:P 2:A 3:A 4:P 4:C 5:P 5:C
+      commit-upto=0
+  <NEW-VIEW, ballot=(2,2), cluster=c1, leader=n2, entries=8> received by n3
+      log: 1:P 1:A 2:I 3:A 4:P 4:C 5:P 5:C
+      commit-upto=5
+      ACCEPT ballot=(2,2) seq=1 phase=P second=false committed=true abort-vote=false req=client:60 client=client ts=60 txn=(3,3001,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,2) seq=1 phase=A second=true committed=true abort-vote=false req=client:60 client=client ts=60 txn=(3,3001,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,2) seq=2 phase=I second=false committed=true abort-vote=false req=client:61 client=client ts=61 txn=(1,2,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,2) seq=3 phase=A second=false committed=true abort-vote=true req=client:59 client=client ts=59 txn=(3001,3,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,2) seq=4 phase=P second=false committed=true abort-vote=false req=client:62 client=client ts=62 txn=(3001,3,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,2) seq=4 phase=C second=true committed=true abort-vote=false req=client:62 client=client ts=62 txn=(3001,3,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,2) seq=5 phase=P second=false committed=true abort-vote=false req=client:63 client=client ts=63 txn=(3,3001,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,2) seq=5 phase=C second=true committed=true abort-vote=false req=client:63 client=client ts=63 txn=(3,3001,1) read-only=false level=unspecified
   <NEW-VIEW, ballot=(1,4), cluster=c2, leader=n4, entries=0> received by n5,n6
+      commit-upto=0
   <NEW-VIEW, ballot=(2,5), cluster=c2, leader=n5, entries=10> received by n6
       log: 1:P 1:A 2:A 3:P 3:C 4:P 4:C 5:I 6:P 6:C
+      commit-upto=6
+      ACCEPT ballot=(2,5) seq=1 phase=P second=false committed=true abort-vote=false req=client:59 client=client ts=59 txn=(3001,3,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,5) seq=1 phase=A second=true committed=true abort-vote=false req=client:59 client=client ts=59 txn=(3001,3,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,5) seq=2 phase=A second=false committed=true abort-vote=true req=client:60 client=client ts=60 txn=(3,3001,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,5) seq=3 phase=P second=false committed=true abort-vote=false req=client:62 client=client ts=62 txn=(3001,3,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,5) seq=3 phase=C second=true committed=true abort-vote=false req=client:62 client=client ts=62 txn=(3001,3,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,5) seq=4 phase=P second=false committed=true abort-vote=false req=client:63 client=client ts=63 txn=(3,3001,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,5) seq=4 phase=C second=true committed=true abort-vote=false req=client:63 client=client ts=63 txn=(3,3001,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,5) seq=5 phase=I second=false committed=true abort-vote=false req=client:64 client=client ts=64 txn=(3003,3004,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,5) seq=6 phase=P second=false committed=true abort-vote=false req=client:65 client=client ts=65 txn=(4,3002,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,5) seq=6 phase=C second=true committed=false abort-vote=false req=client:65 client=client ts=65 txn=(4,3002,1) read-only=false level=unspecified
   <NEW-VIEW, ballot=(1,7), cluster=c3, leader=n7, entries=0> received by n8,n9
+      commit-upto=0
   <NEW-VIEW, ballot=(2,8), cluster=c3, leader=n8, entries=3> received by n9
       log: 1:I 2:P 2:C
+      commit-upto=2
+      ACCEPT ballot=(2,8) seq=1 phase=I second=false committed=true abort-vote=false req=client:66 client=client ts=66 txn=(6002,6003,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,8) seq=2 phase=P second=false committed=true abort-vote=false req=client:67 client=client ts=67 txn=(3005,6001,1) read-only=false level=unspecified
+      ACCEPT ballot=(2,8) seq=2 phase=C second=true committed=true abort-vote=false req=client:67 client=client ts=67 txn=(3005,6001,1) read-only=false level=unspecified
 
 Performance (measured at the client, send -> reply)
   transactions submitted : 8
   replies received       : 8
   committed              : 7
-  wall time              : 3.741 s
+  wall time              : 3.635 s
   throughput             : 1.9 committed txn/s
-  latency  mean/median   : 398.10 ms / 31.62 ms
-  latency  p99/max       : 1097.22 ms / 1097.22 ms
+  latency  mean/median   : 384.44 ms / 30.41 ms
+  latency  p99/max       : 1000.70 ms / 1000.70 ms
 
   invariant: total balance preserved
 

@@ -125,7 +125,7 @@ func runDriver(args []string) error {
 	setList := fs.String("sets", "", "comma separated list of set numbers to run")
 	window := fs.Int("window", 16, "maximum transactions in flight at the client")
 	serial := fs.Bool("serial", false, "closed-loop client: one transaction at a time")
-	retryLocked := fs.Int("retry-locked", 8,
+	retryLocked := fs.Int("retry-locked", 0,
 		"re-submissions of a transfer that was skipped or aborted on a lock (0 disables)")
 	verbose := fs.Bool("verbose", false, "log protocol events on the nodes")
 	dataDir := fs.String("data", "data", "directory for the bbolt databases")

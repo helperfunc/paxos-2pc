@@ -69,10 +69,13 @@ type result struct {
 }
 
 type pendingRead struct {
-	txn      msg.Txn
-	waitSeq  int
-	deadline time.Time
-	probed   bool // a heartbeat round has been sent to confirm leadership
+	txn       msg.Txn
+	waitSeq   int
+	deadline  time.Time
+	probeID   int64
+	ballot    msg.Ballot
+	votes     map[string]bool
+	lastProbe time.Time
 }
 
 // Node is one replica.
@@ -93,25 +96,23 @@ type Node struct {
 	epoch int64 // flush epoch: messages of any other epoch are not ours
 	stale int   // protocol messages dropped because their epoch was foreign
 
-	db     *store.Store
-	failed bool
+	db         *store.Store
+	failed     bool
+	storageErr error // latched until an explicit FLUSH successfully resets storage
 
 	// --- Multi-Paxos ---
-	promised   msg.Ballot // highest ballot promised
-	ballot     msg.Ballot // ballot of the current view
-	isLeader   bool
-	leader     string
-	lastLeader time.Time
-	candidate  bool
-	promises   map[string][]msg.Entry
-	electAt    time.Time // zero when no election is scheduled
+	promised       msg.Ballot // highest ballot promised
+	ballot         msg.Ballot // ballot of the current view
+	isLeader       bool
+	leader         string
+	lastLeader     time.Time
+	candidate      bool
+	promises       map[string][]msg.Entry
+	electAt        time.Time    // zero when no election is scheduled
+	pendingPrepare *msg.Message // highest PREPARE awaiting local timer expiry
+	lastPrepare    time.Time
 
-	// acks records, per peer, when it last confirmed this replica's current
-	// ballot -- through a PROMISE, an ACCEPTED or a HEARTBEAT-ACK.  A peer
-	// only sends any of those while it has promised nothing higher, so a
-	// majority of recent entries is proof that no other replica can have been
-	// elected in the meantime.  It is the lease a linearizable read needs.
-	acks map[string]time.Time
+	readProbe int64 // fresh request correlation within this flush epoch
 
 	seqLog map[int]*msg.Entry // Noop / Intra / Prep / standalone abort vote
 	caLog  map[int]*msg.Entry // second-round Cmt / Abrt of a cross-shard txn
@@ -123,18 +124,18 @@ type Node struct {
 	nextSeq  int // next sequence number this leader will hand out
 	caDone   map[int]bool
 
-	// Catch-up bookkeeping.  caUndec records when a second-round entry was
-	// first stored undecided, so that a follower can notice a COMMIT it never
-	// received; lastSync rate-limits the SYNC that discovery triggers.
+	// Catch-up bookkeeping. caUndec tracks unresolved executed prepares and
+	// accepted second rounds; lastSync rate-limits their recovery requests.
 	caUndec  map[int]time.Time
 	lastSync time.Time
 
 	// --- application state ---
-	locks map[int]string           // item -> owning transaction id
-	wal   map[string]map[int]int64 // txn id -> applied deltas, negate to undo
-	prep  map[string]bool          // txn id -> the prepare phase actually moved money
-	done  map[string]result        // txn id -> reply already produced
-	live  map[string]bool          // txn ids currently being processed
+	locks       map[int]string           // item -> owning transaction id
+	wal         map[string]map[int]int64 // txn id -> applied deltas, negate to undo
+	prep        map[string]bool          // txn id -> the prepare phase actually moved money
+	done        map[string]result        // txn id -> reply already produced
+	executedTxn map[string]bool          // request IDs applied from chosen log entries
+	live        map[string]bool          // txn ids currently being processed
 
 	// --- two-phase commit ---
 	coords map[string]*coordState
@@ -174,7 +175,10 @@ func New(o Options) (*Node, error) {
 	if n.tm.Tick == 0 {
 		n.tm = DefaultTimers()
 	}
-	n.reset(o.Config)
+	if err := n.reset(o.Config); err != nil {
+		_ = db.Close()
+		return nil, err
+	}
 	return n, nil
 }
 
@@ -228,21 +232,26 @@ func (n *Node) vlog(f string, a ...any) {
 // reset re-initialises every piece of per-test-set state.  It is the FLUSH
 // operation: databases are recreated, logs, locks, the WAL, views, leadership
 // and the client reply cache are all dropped.
-func (n *Node) reset(cfg msg.Config) {
+func (n *Node) reset(cfg msg.Config) error {
+	if cfg.PerCluster <= 0 {
+		cfg.PerCluster = 3
+	}
+	if cfg.Clusters <= 0 {
+		cfg.Clusters = 3
+	}
+	if cfg.Items <= 0 {
+		cfg.Items = 9000
+	}
+	if cfg.Start == 0 {
+		cfg.Start = 10
+	}
+	cl := msg.ClusterOfNode(n.idx, cfg.PerCluster)
+	if err := n.db.Reset(cfg.Items, cfg.Start, func(id int) bool { return cfg.ClusterOf(id) == cl }); err != nil {
+		return fmt.Errorf("flush database: %w", err)
+	}
+	// Only a completed DB reset may discard the previous set's protocol state.
 	n.cfg = cfg
-	if n.cfg.PerCluster <= 0 {
-		n.cfg.PerCluster = 3
-	}
-	if n.cfg.Clusters <= 0 {
-		n.cfg.Clusters = 3
-	}
-	if n.cfg.Items <= 0 {
-		n.cfg.Items = 9000
-	}
-	if n.cfg.Start == 0 {
-		n.cfg.Start = 10
-	}
-	n.cl = msg.ClusterOfNode(n.idx, n.cfg.PerCluster)
+	n.cl = cl
 	n.peers = msg.NodesOf(n.cl, n.cfg.PerCluster)
 	n.quor = n.cfg.PerCluster/2 + 1
 	n.epoch = n.cfg.Epoch
@@ -252,10 +261,14 @@ func (n *Node) reset(cfg msg.Config) {
 	n.ballot = msg.Ballot{}
 	n.isLeader = false
 	n.leader = ""
+	n.lastLeader = time.Time{}
+	n.lastBeat = time.Time{}
 	n.candidate = false
 	n.promises = nil
 	n.electAt = time.Time{}
-	n.acks = map[string]time.Time{}
+	n.pendingPrepare = nil
+	n.lastPrepare = time.Time{}
+	n.readProbe = 0
 	n.seqLog = map[int]*msg.Entry{}
 	n.caLog = map[int]*msg.Entry{}
 	n.votes = map[msg.Key]map[string]bool{}
@@ -268,6 +281,7 @@ func (n *Node) reset(cfg msg.Config) {
 	n.wal = map[string]map[int]int64{}
 	n.prep = map[string]bool{}
 	n.done = map[string]result{}
+	n.executedTxn = map[string]bool{}
 	n.live = map[string]bool{}
 	n.coords = map[string]*coordState{}
 	n.parts = map[string]*partState{}
@@ -278,7 +292,22 @@ func (n *Node) reset(cfg msg.Config) {
 	if cfg.Live != nil {
 		n.failed = !cfg.Live[n.id]
 	}
-	_ = n.db.Reset(n.cfg.Items, n.cfg.Start, n.owns)
+	n.storageErr = nil
+	return nil
+}
+
+// storageFault pauses the replica without converting a chosen transaction to
+// ABORT. Its log, locks, undo WAL and execution markers remain available for
+// inspection. R only reconnects simulated failures; it cannot repair storage.
+func (n *Node) storageFault(err error) {
+	if err == nil || n.storageErr != nil {
+		return
+	}
+	n.storageErr = err
+	n.isLeader = false
+	n.candidate = false
+	n.electAt = time.Time{}
+	n.logger.Printf("storage fault; protocol paused until successful FLUSH: %v", err)
 }
 
 // owns reports whether this node's cluster holds the item under the current
@@ -286,7 +315,7 @@ func (n *Node) reset(cfg msg.Config) {
 func (n *Node) owns(id int) bool { return n.cfg.ClusterOf(id) == n.cl }
 
 func (n *Node) send(to string, m *msg.Message) {
-	if n.failed || n.tr == nil {
+	if n.failed || n.storageErr != nil || n.tr == nil {
 		return
 	}
 	m.From = n.id
@@ -342,11 +371,8 @@ func (n *Node) Handle(m *msg.Message) {
 		n.vlog("stale %v from %s: epoch %d, ours is %d", m.Kind, m.From, m.Epoch, n.epoch)
 		return
 	}
-	if n.failed {
+	if n.failed || n.storageErr != nil {
 		return // a disconnected node logs nothing and answers nothing
-	}
-	if m.From != "" && m.From == n.leader {
-		n.lastLeader = time.Now()
 	}
 	switch m.Kind {
 	case msg.Prepare:
@@ -382,32 +408,40 @@ func (n *Node) Handle(m *msg.Message) {
 func (n *Node) tick() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	if n.failed {
+	if n.failed || n.storageErr != nil {
 		// Timers of a failed node are stopped so its ballot cannot grow while
 		// it is disconnected.
 		return
 	}
 	now := time.Now()
+	if n.pendingPrepare != nil && n.leaderTimerExpired(now) {
+		m := n.pendingPrepare
+		n.pendingPrepare = nil
+		if n.promised.Less(m.Ballot) {
+			n.promisePrepare(m, now)
+		}
+	}
 	if !n.electAt.IsZero() && now.After(n.electAt) {
 		n.electAt = time.Time{}
-		if !n.isLeader && (n.leader == "" || now.Sub(n.lastLeader) > n.tm.Election) {
+		if !n.isLeader && !n.candidate && (n.leader == "" || now.Sub(n.lastLeader) > n.tm.Election) {
 			n.startElection()
-		} else {
+		} else if !n.candidate {
 			n.replayPending()
 		}
 	}
+	if n.storageErr != nil {
+		return
+	}
 	if !n.isLeader && n.leader != "" && n.leader != n.id && now.Sub(n.lastLeader) > n.tm.Election {
 		n.leader = ""
-		// Elections are demand-driven: a cluster with nothing to do does not
-		// elect a leader just because the old one went quiet.  Buffered client
-		// or 2PC work is one demand; an in-doubt participant entry is the
-		// other, and it is a demand no message will ever create, because the
-		// transaction that raised it is already in this replica's log.  Without
-		// this the termination protocol would stop dead the moment the
-		// participant's own leader failed.
-		if len(n.pending) > 0 || n.inDoubtParticipant() {
-			n.scheduleElection()
-		}
+		// The selected leader-silence timer expires even for an idle cluster.
+		n.scheduleElection()
+	}
+	if n.candidate && n.leaderTimerExpired(now) {
+		// Only the phase-one deadline may retire this candidacy. Work that
+		// arrives while its promises are in flight must keep the same ballot.
+		n.candidate = false
+		n.scheduleElection() // retry a lost PREPARE/PROMISE round without new work
 	}
 	if n.isLeader {
 		if now.Sub(n.lastBeat) >= n.tm.Heartbeat {
@@ -419,12 +453,18 @@ func (n *Node) tick() {
 	} else {
 		n.syncMissingDecisions(now)
 	}
+	if n.storageErr != nil {
+		return
+	}
 	n.tickParticipants(now)
+	if n.storageErr != nil {
+		return
+	}
 	n.tickReads(now)
 }
 
 func (n *Node) scheduleElection() {
-	if n.isLeader || !n.electAt.IsZero() {
+	if n.isLeader || n.candidate || !n.electAt.IsZero() {
 		return
 	}
 	first := (n.cl-1)*n.cfg.PerCluster + 1
@@ -435,12 +475,16 @@ func (n *Node) scheduleElection() {
 // replayPending re-delivers buffered client and 2PC messages once leadership
 // is settled.
 func (n *Node) replayPending() {
-	if len(n.pending) == 0 {
+	if len(n.pending) == 0 || n.storageErr != nil {
 		return
 	}
 	p := n.pending
 	n.pending = nil
-	for _, m := range p {
+	for i, m := range p {
+		if n.storageErr != nil {
+			n.pending = append(n.pending, p[i:]...)
+			return
+		}
 		switch m.Kind {
 		case msg.Request:
 			n.onRequest(m)
@@ -462,9 +506,16 @@ func (n *Node) buffer(m *msg.Message) {
 
 func (n *Node) handleAdmin(m *msg.Message) {
 	rep := &msg.Message{Kind: msg.AdminReply, ReqID: m.ReqID, OK: true}
+	var err error
+	if n.storageErr != nil && (m.Kind == msg.AdminRecover || m.Kind == msg.AdminImport ||
+		m.Kind == msg.AdminDelete || m.Kind == msg.AdminSetMapping) {
+		rep.OK, rep.Status, rep.Text = false, "storage_error", n.storageErr.Error()
+		n.sendAdmin(m.From, rep)
+		return
+	}
 	switch m.Kind {
 	case msg.AdminFlush:
-		n.reset(m.Config)
+		err = n.reset(m.Config)
 		rep.Text = "flushed"
 	case msg.AdminFail:
 		n.failed = true
@@ -485,37 +536,71 @@ func (n *Node) handleAdmin(m *msg.Message) {
 		if len(m.Items) > 0 {
 			id = m.Items[0]
 		}
-		v, ok := n.db.Get(id)
+		var v int64
+		var ok bool
+		v, ok, err = n.db.Read(id)
 		rep.OK = ok
 		rep.Balance = v
 		rep.Items = []int{id}
 		rep.Values = []int64{v}
 	case msg.AdminPrintDB:
+		var snapshot map[int]int64
+		snapshot, err = n.db.SnapshotDB()
+		if err != nil {
+			break
+		}
 		ids := n.db.Modified()
 		vals := make([]int64, len(ids))
 		for i, id := range ids {
-			vals[i], _ = n.db.Get(id)
+			var found bool
+			vals[i], found = snapshot[id]
+			if !found {
+				err = fmt.Errorf("modified item %d is missing from database", id)
+				break
+			}
 		}
 		rep.Items = ids
 		rep.Values = vals
-		rep.Balance = n.db.Total()
+		for _, balance := range snapshot {
+			rep.Balance += balance
+		}
 	case msg.AdminPrintView:
 		rep.Views = append([]msg.NewViewRecord(nil), n.views...)
 	case msg.AdminStatus:
 		rep.Leader = n.leader
 		rep.Ballot = n.ballot
 		rep.Seq = n.lastExec
+		rep.CommitUpto = n.maxSeq
+		rep.Status = "ready"
+		if n.failed {
+			rep.Status = "failed"
+		} else if len(n.pending) > 0 || len(n.reads) > 0 || n.candidate || len(n.locks) > 0 || n.lastExec != n.maxSeq {
+			rep.Status = "busy"
+		}
 		rep.OK = n.isLeader
-		rep.Balance = n.db.Total()
+		var snapshot map[int]int64
+		snapshot, err = n.db.SnapshotDB()
+		for _, balance := range snapshot {
+			rep.Balance += balance
+		}
 		rep.Items = n.lockedItems()
 		rep.Text = fmt.Sprintf("failed=%v leader=%v ballot=(%d,%d) lastExec=%d maxSeq=%d epoch=%d stale=%d locks=%v",
 			n.failed, n.isLeader, n.ballot.Round, n.ballot.Node, n.lastExec, n.maxSeq,
 			n.epoch, n.stale, n.locks)
+		if n.storageErr != nil {
+			rep.OK, rep.Status = false, "storage_error"
+			rep.Text += " storage_error=" + n.storageErr.Error()
+		}
 	case msg.AdminExport:
+		var snapshot map[int]int64
+		snapshot, err = n.db.SnapshotDB()
+		if err != nil {
+			break
+		}
 		vals := make([]int64, 0, len(m.Items))
 		items := make([]int, 0, len(m.Items))
 		for _, id := range m.Items {
-			if v, ok := n.db.Get(id); ok {
+			if v, ok := snapshot[id]; ok {
 				items = append(items, id)
 				vals = append(vals, v)
 			}
@@ -529,9 +614,9 @@ func (n *Node) handleAdmin(m *msg.Message) {
 				vals[id] = m.Values[i]
 			}
 		}
-		rep.OK = n.db.Put(vals) == nil
+		err = n.db.Put(vals)
 	case msg.AdminDelete:
-		rep.OK = n.db.Delete(m.Items) == nil
+		err = n.db.Delete(m.Items)
 	case msg.AdminOutcome:
 		// What became of transactions the client was only told "accepted" for.
 		// The answer is the reply this replica would give a duplicate request:
@@ -558,6 +643,17 @@ func (n *Node) handleAdmin(m *msg.Message) {
 		n.sendAdmin(m.From, rep)
 		go func() { time.Sleep(100 * time.Millisecond); os.Exit(0) }()
 		return
+	}
+	if err != nil {
+		n.storageFault(err)
+		rep.OK, rep.Status = false, "storage_error"
+		if m.Kind == msg.AdminStatus {
+			rep.Text += fmt.Sprintf(" storage_error=%v", err)
+		} else {
+			rep.Text = fmt.Sprintf("storage error: %v", err)
+			rep.Items, rep.Values = nil, nil
+		}
+		rep.Balance = 0 // invalid whenever Status is storage_error
 	}
 	n.sendAdmin(m.From, rep)
 }

@@ -82,11 +82,10 @@ type Client struct {
 
 	mu      sync.Mutex
 	cfg     msg.Config
-	epoch   int64           // flush epoch, taken from the config the driver installs
-	stale   int64           // replies dropped because they belong to another set
-	live    map[string]bool // nodes connected for this set, nil means all
-	leaders map[int]string  // cluster -> believed leader
-	rr      map[int]int     // cluster -> round-robin cursor for retries
+	epoch   int64          // flush epoch, taken from the config the driver installs
+	stale   int64          // replies dropped because they belong to another set
+	leaders map[int]string // cluster -> believed leader
+	rr      map[int]int    // cluster -> round-robin cursor for retries
 	pends   map[string]*pend
 	admins  map[int64]chan *msg.Message
 
@@ -216,40 +215,10 @@ func (c *Client) AddOverrides(ov map[int]int) {
 	}
 }
 
-// SetLive records which nodes are connected for the current test set.  The
-// Live Nodes column of the test file is public knowledge, so the client does
-// not waste retries on nodes that were never connected.  Nodes that fail
-// mid-set through F(ni) are *not* recorded here: discovering those is the
-// retry mechanism's job.
-func (c *Client) SetLive(live map[string]bool) {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if live == nil {
-		c.live = nil
-		return
-	}
-	c.live = make(map[string]bool, len(live))
-	for k, v := range live {
-		c.live[k] = v
-	}
-}
-
 // candidates lists the nodes of a cluster the client is willing to talk to.
 func (c *Client) candidates(cl int) []string {
-	all := msg.NodesOf(cl, c.cfg.PerCluster)
-	if c.live == nil {
-		return all
-	}
-	out := all[:0:0]
-	for _, n := range all {
-		if c.live[n] {
-			out = append(out, n)
-		}
-	}
-	if len(out) == 0 {
-		return all
-	}
-	return out
+	// Failure discovery belongs to the retry protocol, not the CSV live list.
+	return msg.NodesOf(cl, c.cfg.PerCluster)
 }
 
 // resetLeaders points every cluster back at its first node, which is where the
@@ -294,7 +263,7 @@ func (c *Client) Handle(m *msg.Message) {
 			c.mu.Unlock()
 			return
 		}
-		// A sequential or eventual read is answered by whichever replica was
+		// An eventual read is answered by whichever replica was
 		// asked, so its sender says nothing about who leads.  Learning a
 		// leader from it would point every later write at a follower.
 		if !m.Txn.Stale() {
@@ -421,7 +390,7 @@ func (c *Client) attempt(t msg.Txn) Result {
 	first := msg.NodeID((cl-1)*c.cfg.PerCluster + 1)
 	target := c.leaders[cl]
 	if t.Stale() {
-		// A sequential or eventual read goes to any replica of the cluster,
+		// An eventual read goes to any replica of the cluster,
 		// picked round robin so the load spreads and so that consecutive reads
 		// of a set genuinely visit different replicas.
 		c.rr[cl]++
@@ -440,12 +409,22 @@ func (c *Client) attempt(t msg.Txn) Result {
 	res := Result{Txn: t, Sent: start, Status: "noreply"}
 	budget := c.opts.Retries
 	hints := 0
+	broadcast := false
 	for attempt := 0; attempt < budget; {
 		if target == "" {
 			target = first
 		}
-		c.transport().Send(target,
-			&msg.Message{Kind: msg.Request, From: Endpoint, To: target, Txn: t, Epoch: epoch})
+		targets := []string{target}
+		if broadcast {
+			c.mu.Lock()
+			targets = c.candidates(cl)
+			c.mu.Unlock()
+			broadcast = false
+		}
+		for _, to := range targets {
+			c.transport().Send(to,
+				&msg.Message{Kind: msg.Request, From: Endpoint, To: to, Txn: t, Epoch: epoch})
+		}
 		select {
 		case m := <-p.ch:
 			res.Status = m.Status
@@ -468,6 +447,7 @@ func (c *Client) attempt(t msg.Txn) Result {
 			c.mu.Unlock()
 		case <-time.After(c.opts.Timeout):
 			attempt++
+			broadcast = !t.ReadOnly
 			c.mu.Lock()
 			c.rr[cl]++
 			nodes := c.candidates(cl)

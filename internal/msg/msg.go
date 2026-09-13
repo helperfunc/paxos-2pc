@@ -158,32 +158,14 @@ func (p Phase) String() string {
 // sequence-number order.
 func (p Phase) Sequenced() bool { return p == Noop || p == Intra || p == Prep }
 
-// The three consistency levels a client may ask for, one per transaction, and
-// the unnamed level a transaction that asks for nothing runs at.  Section 7 of
-// the README spells out what each of them promises.
+// The default implements the assignment's linearizable operations. Sequential
+// conservatively uses the same strong path; eventual permits finalized replica
+// reads and provisional write receipts.
 const (
-	// Unspecified is what a transaction that named no level gets: the
-	// behaviour the project specification asks for and the only one the
-	// supplied test files ever exercise.  A read is answered by the leader of
-	// the cluster out of its own committed state, with no consensus round and
-	// no leadership check; a write replies once it has committed and executed.
-	// It is never spelled in a test file -- leaving the field out is how a row
-	// asks for it -- and it is the default of --default-consistency, so the
-	// bonus levels below cannot change what a plain run prints.
-	Unspecified = "unspecified"
-	// Linearizable is Unspecified plus the part the specification leaves out:
-	// the leader confirms that it still leads before it answers a read, and a
-	// leader that cannot confirm it answers nothing at all.
+	Unspecified  = "unspecified"
 	Linearizable = "linearizable"
-	// Sequential lets any replica serve a read out of its own executed state.
-	// That state is always a prefix of the one total order the cluster agrees
-	// on, so the answer may be stale but never inconsistent.  Writes are as
-	// under Linearizable.
-	Sequential = "sequential"
-	// Eventual is Sequential plus asynchronous writes: the leader answers
-	// "accepted" as soon as it has appended the entry and broadcast ACCEPT,
-	// and consensus and execution run behind the reply.
-	Eventual = "eventual"
+	Sequential   = "sequential"
+	Eventual     = "eventual"
 )
 
 // NormLevel maps a level name -- possibly empty, possibly unknown -- onto one
@@ -224,17 +206,16 @@ type Txn struct {
 	Level string
 }
 
-// Stale reports whether this transaction may be served by a replica that is
-// not the leader, out of whatever it has executed so far.
+// Stale identifies eventual reads served from a replica's finalized state.
+// Sequential reads conservatively share the strong leader read path.
 func (t Txn) Stale() bool {
 	l := NormLevel(t.Level)
-	return t.ReadOnly && (l == Sequential || l == Eventual)
+	return t.ReadOnly && l == Eventual
 }
 
-// Leased reports whether this read may only be answered while the leader can
-// still prove it leads.  Only the explicit Linearizable level asks for that; a
-// read that named no level gets the specification's leader-local answer.
-func (t Txn) Leased() bool { return t.ReadOnly && NormLevel(t.Level) == Linearizable }
+// Leased is the legacy name for reads requiring the strong leader path.
+// Leadership is now established by a fresh quorum probe, not a timed lease.
+func (t Txn) Leased() bool { return t.ReadOnly && !t.Stale() }
 
 // Key identifies a log entry.  Second distinguishes the two consensus rounds
 // of a cross-shard transaction, which share a sequence number.
@@ -266,15 +247,17 @@ type Entry struct {
 
 // NewViewRecord is what PrintView reports.
 type NewViewRecord struct {
-	Node    string
-	Cluster int
-	Ballot  Ballot
-	Leader  string
-	Entries int // number of entries carried in the new-view message
-	Seqs    []int
-	Phases  []string
-	Noops   []int
-	At      int64 // unix nanos
+	Node       string
+	Cluster    int
+	Ballot     Ballot
+	Leader     string
+	Entries    int // number of entries carried in the new-view message
+	Seqs       []int
+	Phases     []string
+	Noops      []int
+	At         int64   // unix nanos
+	Log        []Entry // full NEW-VIEW entry payload for PrintView
+	CommitUpto int
 }
 
 // Status codes carried in a Reply.
@@ -285,10 +268,8 @@ const (
 	StatusNotLeader = "notleader" // hint only, client retargets
 	StatusReadOK    = "read"
 
-	// StatusAccepted answers an eventual-consistency write: the leader has
-	// appended the entry and broadcast ACCEPT, and the transfer will go on to
-	// succeed or fail behind the reply.  A later read observes the outcome,
-	// and the driver reports it at the end of the set.
+	// StatusAccepted is a provisional receipt, before a consensus quorum.
+	// It is not a successful transaction or a promise of survival after failover.
 	StatusAccepted = "accepted"
 )
 

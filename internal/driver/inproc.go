@@ -39,9 +39,9 @@ type InProcOptions struct {
 	RetryLocked int
 
 	// AdminWait bounds an administrative round trip.  It is worth raising well
-	// above the client's default in tests: a flush recreates every replica's
-	// bbolt file and fsyncs it, so the first flush of a deployment is nine
-	// parallel fsyncs, which on a busy machine takes far longer than any
+	// above the client's default in tests: a flush reseeds every replica's
+	// bbolt database, so the first flush of a deployment performs nine
+	// parallel database resets, which on a busy machine can take longer than a
 	// protocol step and has nothing to do with what the test is measuring.
 	AdminWait time.Duration
 

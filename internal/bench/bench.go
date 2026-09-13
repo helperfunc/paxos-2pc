@@ -8,6 +8,7 @@
 package bench
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 
@@ -52,7 +53,7 @@ func NewZipf(n int, theta float64, rnd *rand.Rand) *Zipf {
 	if n < 1 {
 		n = 1
 	}
-	if theta < 0 {
+	if theta < 0 || math.IsNaN(theta) {
 		theta = 0
 	}
 	if theta > 0.999 {
@@ -76,6 +77,9 @@ func zeta(n int, theta float64) float64 {
 
 // Next draws one value in [0, n).
 func (z *Zipf) Next() int {
+	if z.n == 1 {
+		return 0
+	}
 	if z.theta == 0 {
 		return z.rnd.Intn(z.n)
 	}
@@ -105,60 +109,132 @@ type Generator struct {
 	// this keeps the intra/cross ratio exactly as configured while still
 	// creating hot keys.
 	perCluster []*Zipf
-	size       int
+	first      []int
+	shards     []int
+	intra      []int
+	err        error
 }
 
-// New builds a generator.
+// New builds a generator. Err reports an impossible or invalid workload;
+// Next and All return no work in that case.
 func New(p Params) *Generator {
-	if p.Items <= 0 {
+	if p.Items == 0 {
 		p.Items = 9000
 	}
-	if p.Clusters <= 0 {
+	if p.Clusters == 0 {
 		p.Clusters = 3
 	}
-	if p.Amount <= 0 {
+	if p.Amount == 0 {
 		p.Amount = 1
 	}
 	if p.Seed == 0 {
 		p.Seed = 1
 	}
 	rnd := rand.New(rand.NewSource(p.Seed))
-	g := &Generator{p: p, rnd: rnd, size: p.Items / p.Clusters}
-	for i := 0; i < p.Clusters; i++ {
-		g.perCluster = append(g.perCluster, NewZipf(g.size, p.Skew, rnd))
+	g := &Generator{p: p, rnd: rnd}
+	if p.Items < 1 || p.Clusters < 1 || p.N < 0 || p.Amount < 1 {
+		g.err = fmt.Errorf("benchmark: items, clusters and amount must be positive; transaction count must be nonnegative")
+		return g
+	}
+	if p.ReadPct < 0 || p.ReadPct > 100 || p.CrossPct < 0 || p.CrossPct > 100 ||
+		math.IsNaN(p.Skew) || math.IsInf(p.Skew, 0) || p.Skew < 0 || p.Skew >= 1 {
+		g.err = fmt.Errorf("benchmark: read and cross percentages must be in [0,100] and skew in [0,1)")
+		return g
+	}
+	sizes := make([]int, p.Clusters)
+	g.first = make([]int, p.Clusters)
+	for id := 1; id <= p.Items; id++ {
+		cl := msg.RangeClusterOf(id, p.Items, p.Clusters) - 1
+		if sizes[cl] == 0 {
+			g.first[cl] = id
+		}
+		sizes[cl]++
+	}
+	for cl, size := range sizes {
+		g.perCluster = append(g.perCluster, NewZipf(size, p.Skew, rnd))
+		if size > 0 {
+			g.shards = append(g.shards, cl+1)
+		}
+		if size > 1 {
+			g.intra = append(g.intra, cl+1)
+		}
+	}
+	if p.ReadPct < 100 && p.CrossPct > 0 && len(g.shards) < 2 {
+		g.err = fmt.Errorf("benchmark: cross-shard transfers require two nonempty shards")
+	}
+	if p.ReadPct < 100 && p.CrossPct < 100 && len(g.intra) == 0 {
+		g.err = fmt.Errorf("benchmark: intra-shard transfers require a shard with two distinct items")
 	}
 	return g
 }
 
+// Err reports why this generator cannot produce its requested workload.
+func (g *Generator) Err() error { return g.err }
+
 // item draws an item id from cluster cl (1-based).
 func (g *Generator) item(cl int) int {
-	off := (cl - 1) * g.size
-	return off + g.perCluster[cl-1].Next() + 1
+	return g.first[cl-1] + g.perCluster[cl-1].Next()
+}
+
+// shard weights every eligible shard by its actual item population. Uniform
+// item draws then stay uniform even when shard sizes differ. Skew continues
+// to control the Zipf stream within the selected shard.
+func (g *Generator) shard(eligible []int, exclude int) int {
+	total := 0
+	for _, cl := range eligible {
+		if cl != exclude {
+			total += g.perCluster[cl-1].n
+		}
+	}
+	draw := g.rnd.Intn(total)
+	for _, cl := range eligible {
+		if cl == exclude {
+			continue
+		}
+		draw -= g.perCluster[cl-1].n
+		if draw < 0 {
+			return cl
+		}
+	}
+	panic("benchmark: no eligible shard")
 }
 
 // Next produces the next transaction of the workload.
 func (g *Generator) Next() Op {
-	cl := g.rnd.Intn(g.p.Clusters) + 1
-	s := g.item(cl)
-	if g.rnd.Intn(100) < g.p.ReadPct {
-		return Op{Sender: s, ReadOnly: true}
+	if g.err != nil {
+		return Op{}
 	}
-	cross := g.p.Clusters > 1 && g.rnd.Intn(100) < g.p.CrossPct
+	if g.rnd.Intn(100) < g.p.ReadPct {
+		return Op{Sender: g.item(g.shard(g.shards, 0)), ReadOnly: true}
+	}
+	cross := g.rnd.Intn(100) < g.p.CrossPct
+	eligible := g.intra
+	if cross {
+		eligible = g.shards
+	}
+	cl := g.shard(eligible, 0)
+	s := g.item(cl)
 	rc := cl
 	if cross {
-		for rc == cl {
-			rc = g.rnd.Intn(g.p.Clusters) + 1
-		}
+		rc = g.shard(g.shards, cl)
 	}
 	r := g.item(rc)
-	for r == s {
+	for attempts := 0; r == s && attempts < 32; attempts++ {
 		r = g.item(rc)
+	}
+	if r == s {
+		// Bound rejection sampling even at extreme skew. The next item is
+		// guaranteed to exist in an eligible intra-shard range.
+		r = g.first[cl-1] + (s-g.first[cl-1]+1)%g.perCluster[cl-1].n
 	}
 	return Op{Sender: s, Receiver: r, Amount: g.p.Amount, Cross: cross}
 }
 
 // All materialises the whole workload.
 func (g *Generator) All() []Op {
+	if g.err != nil {
+		return nil
+	}
 	out := make([]Op, 0, g.p.N)
 	for i := 0; i < g.p.N; i++ {
 		out = append(out, g.Next())

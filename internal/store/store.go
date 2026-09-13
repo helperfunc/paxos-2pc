@@ -5,6 +5,7 @@ package store
 
 import (
 	"encoding/binary"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
@@ -17,13 +18,13 @@ var bucket = []byte("balances")
 
 // Store holds one node's shard.  Writes go through bbolt with NoSync enabled:
 // we trade crash durability (an OS crash may lose the tail of the log) for the
-// throughput the project asks for.  The failure model of the assignment is
-// fail-stop with in-memory recovery, so this is safe for our purposes.
+// throughput the project asks for. Assignment F/R disconnects a running node
+// and retains its memory; this store does not provide process-restart recovery.
 type Store struct {
 	mu       sync.RWMutex
 	db       *bolt.DB
 	path     string
-	cache    map[int]int64 // authoritative in-memory image, flushed to bbolt
+	cache    map[int]int64 // image of successfully committed database writes
 	modified map[int]bool  // items written since the last flush
 }
 
@@ -34,7 +35,9 @@ func Open(dir, id string) (*Store, error) {
 		return nil, err
 	}
 	path := filepath.Join(dir, id+".db")
-	_ = os.Remove(path)
+	if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
+		return nil, err
+	}
 	db, err := bolt.Open(path, 0o600, &bolt.Options{NoSync: true, NoFreelistSync: true})
 	if err != nil {
 		return nil, err
@@ -55,8 +58,7 @@ func Open(dir, id string) (*Store, error) {
 func (s *Store) Reset(items int, start int64, owned func(int) bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.cache = make(map[int]int64, items)
-	s.modified = make(map[int]bool)
+	next := make(map[int]int64, items)
 	if err := s.db.Update(func(tx *bolt.Tx) error {
 		if tx.Bucket(bucket) != nil {
 			if err := tx.DeleteBucket(bucket); err != nil {
@@ -70,13 +72,14 @@ func (s *Store) Reset(items int, start int64, owned func(int) bool) error {
 		b.FillPercent = 0.9
 		var k [8]byte
 		var v [8]byte
+		// Every seed uses this immutable value; Put copies each reused key.
+		binary.BigEndian.PutUint64(v[:], uint64(start))
 		for i := 1; i <= items; i++ {
 			if owned != nil && !owned(i) {
 				continue
 			}
-			s.cache[i] = start
+			next[i] = start
 			binary.BigEndian.PutUint64(k[:], uint64(i))
-			binary.BigEndian.PutUint64(v[:], uint64(start))
 			if err := b.Put(k[:], v[:]); err != nil {
 				return err
 			}
@@ -85,7 +88,9 @@ func (s *Store) Reset(items int, start int64, owned func(int) bool) error {
 	}); err != nil {
 		return err
 	}
-	return s.db.Sync()
+	s.cache = next
+	s.modified = make(map[int]bool)
+	return nil
 }
 
 // Get returns the balance of an item and whether this node holds it.
@@ -102,42 +107,53 @@ func (s *Store) Get(id int) (int64, bool) {
 func (s *Store) Apply(deltas map[int]int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for id, d := range deltas {
-		s.cache[id] += d
-		s.modified[id] = true
-	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	next := make(map[int]int64, len(deltas))
+	if err := s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucket)
 		if b == nil {
-			return nil
+			return fmt.Errorf("store: balances bucket is missing")
 		}
-		var k, v [8]byte
-		for id := range deltas {
+		for id, delta := range deltas {
+			// bbolt retains Put's value slice until the transaction ends.
+			// Each item therefore needs its own encoding buffer.
+			var k, v [8]byte
 			binary.BigEndian.PutUint64(k[:], uint64(id))
-			binary.BigEndian.PutUint64(v[:], uint64(s.cache[id]))
+			old := b.Get(k[:])
+			var balance int64
+			if old != nil {
+				if len(old) != 8 {
+					return fmt.Errorf("store: invalid balance for item %d", id)
+				}
+				balance = int64(binary.BigEndian.Uint64(old))
+			}
+			next[id] = balance + delta
+			binary.BigEndian.PutUint64(v[:], uint64(next[id]))
 			if err := b.Put(k[:], v[:]); err != nil {
 				return err
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	for id, balance := range next {
+		s.cache[id] = balance
+		s.modified[id] = true
+	}
+	return nil
 }
 
 // Put overwrites balances outright; used by the resharding import path.
 func (s *Store) Put(vals map[int]int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for id, v := range vals {
-		s.cache[id] = v
-		s.modified[id] = true
-	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	if err := s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucket)
 		if b == nil {
-			return nil
+			return fmt.Errorf("store: balances bucket is missing")
 		}
-		var k, v [8]byte
 		for id, val := range vals {
+			var k, v [8]byte
 			binary.BigEndian.PutUint64(k[:], uint64(id))
 			binary.BigEndian.PutUint64(v[:], uint64(val))
 			if err := b.Put(k[:], v[:]); err != nil {
@@ -145,21 +161,24 @@ func (s *Store) Put(vals map[int]int64) error {
 			}
 		}
 		return nil
-	})
+	}); err != nil {
+		return err
+	}
+	for id, v := range vals {
+		s.cache[id] = v
+		s.modified[id] = true
+	}
+	return nil
 }
 
 // Delete removes items from this node's shard (resharding export path).
 func (s *Store) Delete(ids []int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, id := range ids {
-		delete(s.cache, id)
-		delete(s.modified, id)
-	}
-	return s.db.Update(func(tx *bolt.Tx) error {
+	if err := s.db.Update(func(tx *bolt.Tx) error {
 		b := tx.Bucket(bucket)
 		if b == nil {
-			return nil
+			return fmt.Errorf("store: balances bucket is missing")
 		}
 		var k [8]byte
 		for _, id := range ids {
@@ -169,7 +188,65 @@ func (s *Store) Delete(ids []int) error {
 			}
 		}
 		return nil
+	}); err != nil {
+		return err
+	}
+	for _, id := range ids {
+		delete(s.cache, id)
+		delete(s.modified, id)
+	}
+	return nil
+}
+
+// Read queries bbolt directly, distinguishing an absent item from a DB error.
+// Administrative balance reports must inspect the database, not the cache.
+func (s *Store) Read(id int) (int64, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var balance int64
+	var found bool
+	err := s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucket)
+		if b == nil {
+			return fmt.Errorf("store: balances bucket is missing")
+		}
+		var key [8]byte
+		binary.BigEndian.PutUint64(key[:], uint64(id))
+		value := b.Get(key[:])
+		if value == nil {
+			return nil
+		}
+		if len(value) != 8 {
+			return fmt.Errorf("store: invalid balance for item %d", id)
+		}
+		balance, found = int64(binary.BigEndian.Uint64(value)), true
+		return nil
 	})
+	return balance, found, err
+}
+
+// SnapshotDB reads every stored balance in one database read transaction.
+func (s *Store) SnapshotDB() (map[int]int64, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make(map[int]int64)
+	err := s.db.View(func(tx *bolt.Tx) error {
+		b := tx.Bucket(bucket)
+		if b == nil {
+			return fmt.Errorf("store: balances bucket is missing")
+		}
+		return b.ForEach(func(k, v []byte) error {
+			if len(k) != 8 || len(v) != 8 {
+				return fmt.Errorf("store: invalid balance record")
+			}
+			out[int(binary.BigEndian.Uint64(k))] = int64(binary.BigEndian.Uint64(v))
+			return nil
+		})
+	})
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 // Modified lists the ids written since the last Reset, sorted.
@@ -210,6 +287,10 @@ func (s *Store) Total() int64 {
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	_ = s.db.Sync()
-	return s.db.Close()
+	syncErr := s.db.Sync()
+	closeErr := s.db.Close()
+	if syncErr != nil {
+		return syncErr
+	}
+	return closeErr
 }

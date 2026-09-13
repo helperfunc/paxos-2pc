@@ -1,6 +1,7 @@
 package node
 
 import (
+	"fmt"
 	"time"
 
 	"shardbank/internal/msg"
@@ -61,7 +62,7 @@ func (n *Node) onRequest(m *msg.Message) {
 		n.reply(t, r.status, r.reason, r.balance) // exactly-once: replay the cached reply
 		return
 	}
-	// A sequential or eventual read is answered by whichever replica the client
+	// An eventual read is answered by whichever replica the client
 	// happened to pick, out of that replica's own executed state.  It never
 	// goes to the leader, never waits for the log to drain and never waits for
 	// a lock, which is precisely what makes it cheap -- and possibly stale.
@@ -136,17 +137,13 @@ func (n *Node) replyAccepted(t msg.Txn) {
 
 // --------------------------------------------------------------- read-only --
 
-// replicaRead answers a sequential or eventual read from this replica's own
-// state.  Whatever it has executed is a prefix of the cluster's single total
-// order, so the answer can be behind the leader's but never disagrees with it
-// about the order things happened in.
-//
-// A locked record is read as it stands.  The lock means a prepare entry has
-// committed and executed here and its decision has not, so the value on show is
-// the prepared one -- already part of the agreed prefix, not a half-written
-// state.
+// replicaRead serves an eventual read from the finalized version. The WAL
+// identifies tentative P-phase changes, which must not leak if 2PC aborts.
 func (n *Node) replicaRead(t msg.Txn) {
 	v, ok := n.db.Get(t.Sender)
+	for _, undo := range n.wal {
+		v -= undo[t.Sender]
+	}
 	st := msg.StatusReadOK
 	if !ok {
 		st = msg.StatusNotLeader // this replica does not hold the item
@@ -156,73 +153,51 @@ func (n *Node) replicaRead(t msg.Txn) {
 }
 
 func (n *Node) startRead(t msg.Txn) {
-	n.reads = append(n.reads, &pendingRead{
-		txn:      t,
-		waitSeq:  n.nextSeq - 1,
-		deadline: time.Now().Add(n.tm.ReadWait),
-	})
+	if !n.canPropose() {
+		return
+	}
+	for _, r := range n.reads {
+		if r.txn.ID == t.ID {
+			return
+		}
+	}
+	n.readProbe++
+	r := &pendingRead{txn: t, waitSeq: n.nextSeq - 1,
+		deadline: time.Now().Add(n.tm.ReadWait), probeID: n.readProbe,
+		ballot: n.ballot, votes: map[string]bool{n.id: true}}
+	n.reads = append(n.reads, r)
+	n.sendReadProbe(r, time.Now())
 	n.tickReads(time.Now())
 }
 
-// tickReads answers the read-only requests the leader serves itself.  Two
-// things have to be true of every one of them first:
-//
-//   - the log has drained past every transaction accepted before the read
-//     arrived, so the read cannot miss a transfer the client was already told
-//     about;
-//   - and the record is unlocked, so the read does not observe a half-finished
-//     two-phase commit.
-//
-// That is the whole of the specification's read, and it is what a request that
-// named no consistency level gets: the leader answers from its own committed
-// state, without consensus.
-//
-// A request that explicitly asks for linearizable adds the part the
-// specification leaves out, and it is not free.  A leader that has been
-// partitioned away still believes it leads, and answering out of its own
-// database would let a client read a value a newer leader has already changed.
-// So such a read is served only while the lease holds: a majority of the
-// cluster has recognised this ballot within the last *heartbeat* period,
-// through a PROMISE, an ACCEPTED or a HEARTBEAT-ACK.  One heartbeat is a safe
-// window because an election only starts after a full election timeout of
-// silence from the leader (300 ms against 60 ms), so no rival can have been
-// elected inside it.  If the window has lapsed the read sends one heartbeat
-// round of its own and waits for the answers -- the "quick round trip", well
-// under a millisecond on loopback.
-//
-// A leader that still cannot confirm itself by the deadline answers nothing.
-// Guessing would break the very promise the level makes, and staying silent is
-// what a partitioned leader looks like from outside anyway: the client's
-// timeout moves it on to another replica, and the reply is not cached, so the
-// leader can serve the same read the moment it recovers its majority.
+func (n *Node) sendReadProbe(r *pendingRead, now time.Time) {
+	r.lastProbe = now
+	n.broadcast(&msg.Message{Kind: msg.Heartbeat, Ballot: r.ballot,
+		CommitUpto: n.lastExec, ReqID: r.probeID})
+}
+
+// Reads use a fresh quorum round, without assigning a log sequence. Neither
+// timeout nor cached heartbeat traffic can waive the leadership, execution or
+// lock conditions. Sequential reads deliberately use this stronger path too.
 func (n *Node) tickReads(now time.Time) {
-	if len(n.reads) == 0 {
+	if !n.canPropose() {
+		n.reads = nil
 		return
 	}
-	lease, leaseKnown := false, false
 	keep := n.reads[:0]
-	probe := false
 	for _, r := range n.reads {
-		// Only an explicitly linearizable read pays for the lease check, so
-		// the lease itself is not even computed until one asks for it.
-		held := true
-		if r.txn.Leased() {
-			if !leaseKnown {
-				lease, leaseKnown = n.leaseOK(now), true
-			}
-			held = lease
-			if !held && !r.probed {
-				r.probed = true
-				probe = true
-			}
-		}
-		drained := n.lastExec >= r.waitSeq && !n.locked(r.txn.Sender)
-		if (!drained || !held) && now.Before(r.deadline) {
-			keep = append(keep, r)
+		if r.ballot != n.ballot {
 			continue
 		}
-		if !held {
-			n.vlog("read of %d dropped: cannot confirm leadership", r.txn.Sender)
+		held := len(r.votes) >= n.quor
+		drained := n.lastExec >= r.waitSeq && !n.locked(r.txn.Sender)
+		if !held || !drained {
+			if now.Before(r.deadline) {
+				if !held && now.Sub(r.lastProbe) >= n.tm.Heartbeat {
+					n.sendReadProbe(r, now)
+				}
+				keep = append(keep, r)
+			}
 			continue
 		}
 		v, ok := n.db.Get(r.txn.Sender)
@@ -234,35 +209,53 @@ func (n *Node) tickReads(now time.Time) {
 		n.reply(r.txn, st, "", v)
 	}
 	n.reads = keep
-	if probe {
-		n.probeLease(now)
-	}
 }
 
 // ----------------------------------------------------------- execution ----
 
 // execSeq executes a sequenced entry (no-op, intra-shard transfer, cross-shard
 // prepare, or a participant's standalone abort vote).
-func (n *Node) execSeq(e *msg.Entry) {
+func (n *Node) execSeq(e *msg.Entry) error {
+	if n.storageErr != nil {
+		return n.storageErr
+	}
 	t := e.Txn
+	if n.executedTxn[t.ID] && e.Phase != msg.Noop {
+		return nil
+	}
+	if e.Phase != msg.Noop {
+		delete(n.done, t.ID) // local admission refusals are not chosen outcomes
+	}
 	switch e.Phase {
 	case msg.Noop:
-		return
+		return nil
 	case msg.Intra:
 		bal, ok := n.db.Get(t.Sender)
 		status := msg.StatusFailed
 		if ok && bal >= t.Amount {
-			_ = n.db.Apply(map[int]int64{t.Sender: -t.Amount, t.Receiver: t.Amount})
+			deltas := map[int]int64{t.Sender: -t.Amount}
+			deltas[t.Receiver] += t.Amount
+			if err := n.db.Apply(deltas); err != nil {
+				return err
+			}
 			status = msg.StatusSuccess
 		}
+		n.executedTxn[t.ID] = true
 		n.release(t.ID)
 		n.finish(t, status, "", 0)
 	case msg.Prep:
-		n.execPrepare(e)
+		if _, applied := n.prep[t.ID]; applied {
+			return nil
+		}
+		if err := n.execPrepare(e); err != nil {
+			return err
+		}
+		n.executedTxn[t.ID] = true
 	case msg.Abrt:
 		// Standalone participant abort vote: nothing to undo, the record was
 		// never touched.  The leader reports the vote to the coordinator.
 		if e.AbortVote {
+			n.executedTxn[t.ID] = true
 			p := n.parts[t.ID]
 			if p == nil {
 				p = &partState{txn: t, seq: e.Seq}
@@ -278,12 +271,17 @@ func (n *Node) execSeq(e *msg.Entry) {
 			}
 		}
 	}
+	return nil
 }
 
 // execPrepare applies the prepare phase of a cross-shard transaction: the
 // coordinator cluster debits the sender, the participant cluster credits the
 // receiver, both record an undo entry in the WAL and keep their locks.
-func (n *Node) execPrepare(e *msg.Entry) {
+func (n *Node) execPrepare(e *msg.Entry) error {
+	if n.storageErr != nil {
+		return n.storageErr
+	}
+	n.trackMissingDecision(e.Seq)
 	t := e.Txn
 	sc := n.cfg.ClusterOf(t.Sender)
 	rc := n.cfg.ClusterOf(t.Receiver)
@@ -292,7 +290,9 @@ func (n *Node) execPrepare(e *msg.Entry) {
 		n.lock(t.Sender, t.ID)
 		bal, ok := n.db.Get(t.Sender)
 		if ok && bal >= t.Amount {
-			_ = n.db.Apply(map[int]int64{t.Sender: -t.Amount})
+			if err := n.db.Apply(map[int]int64{t.Sender: -t.Amount}); err != nil {
+				return err
+			}
 			n.wal[t.ID] = map[int]int64{t.Sender: -t.Amount}
 			n.prep[t.ID] = true
 		} else {
@@ -310,7 +310,9 @@ func (n *Node) execPrepare(e *msg.Entry) {
 		}
 	case rc == n.cl: // participant side
 		n.lock(t.Receiver, t.ID)
-		_ = n.db.Apply(map[int]int64{t.Receiver: t.Amount})
+		if err := n.db.Apply(map[int]int64{t.Receiver: t.Amount}); err != nil {
+			return err
+		}
 		n.wal[t.ID] = map[int]int64{t.Receiver: t.Amount}
 		n.prep[t.ID] = true
 		p := n.parts[t.ID]
@@ -331,24 +333,43 @@ func (n *Node) execPrepare(e *msg.Entry) {
 			}
 		}
 	}
+	return nil
 }
 
 // execCA executes the second consensus round of a cross-shard transaction.
-func (n *Node) execCA(e *msg.Entry) {
+func (n *Node) execCA(e *msg.Entry) error {
+	if n.storageErr != nil {
+		return n.storageErr
+	}
 	t := e.Txn
 	sc := n.cfg.ClusterOf(t.Sender)
 	rc := n.cfg.ClusterOf(t.Receiver)
 	commit := e.Phase == msg.Cmt
-	if !commit {
+	if commit {
+		// P already wrote the balances. Check that storage remains readable
+		// before discarding the undo state and publishing the final outcome.
+		item := t.Receiver
+		if sc == n.cl {
+			item = t.Sender
+		}
+		if _, found, err := n.db.Read(item); err != nil {
+			return err
+		} else if !found {
+			return fmt.Errorf("prepared item %d is missing from database", item)
+		}
+	} else {
 		// Undo whatever the prepare phase applied, then release the locks.
 		if u, ok := n.wal[t.ID]; ok {
 			neg := make(map[int]int64, len(u))
 			for id, d := range u {
 				neg[id] = -d
 			}
-			_ = n.db.Apply(neg)
+			if err := n.db.Apply(neg); err != nil {
+				return err
+			}
 		}
 	}
+	delete(n.caUndec, e.Seq)
 	delete(n.wal, t.ID)
 	n.release(t.ID)
 
@@ -370,6 +391,7 @@ func (n *Node) execCA(e *msg.Entry) {
 
 	if sc == n.cl { // coordinator
 		if c := n.coords[t.ID]; c != nil {
+			c.proposed = true
 			c.decided = true
 			c.decision = e.Phase
 		}
@@ -381,6 +403,7 @@ func (n *Node) execCA(e *msg.Entry) {
 				n.coords[t.ID] = c
 			}
 			c.decided = true
+			c.proposed = true
 			c.decision = e.Phase
 			if commit || !c.partAborted {
 				c.sendDecision(n, time.Now())
@@ -388,7 +411,7 @@ func (n *Node) execCA(e *msg.Entry) {
 				c.acked = true
 			}
 		}
-		return
+		return nil
 	}
 	if rc == n.cl { // participant
 		p := n.parts[t.ID]
@@ -402,4 +425,5 @@ func (n *Node) execCA(e *msg.Entry) {
 			n.broadcastCluster(sc, &msg.Message{Kind: msg.TPCAck, Txn: t, Outcome: e.Phase.String()})
 		}
 	}
+	return nil
 }

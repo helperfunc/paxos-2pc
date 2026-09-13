@@ -128,11 +128,17 @@ func (n *Node) onTwoPC(m *msg.Message) {
 		}
 		n.onPrepareRequest(t)
 	case msg.TPCPrepared:
+		if !n.leaderOrDefer(m) {
+			return
+		}
 		if c := n.coords[t.ID]; c != nil {
 			c.prepared = true
 			n.tickCoordinators(time.Now())
 		}
 	case msg.TPCAbortVote:
+		if !n.leaderOrDefer(m) {
+			return
+		}
 		if c := n.coords[t.ID]; c != nil {
 			c.partAborted = true
 			n.tickCoordinators(time.Now())
@@ -187,7 +193,7 @@ func (n *Node) onPrepareRequest(t msg.Txn) {
 		// Duplicate PREPARE: repeat whatever vote we already made.
 		sc := n.cfg.ClusterOf(t.Sender)
 		switch {
-		case p.voteAbort:
+		case p.voteAbort && p.voted:
 			n.broadcastCluster(sc, &msg.Message{Kind: msg.TPCAbortVote, Txn: t})
 		case p.prepared:
 			n.broadcastCluster(sc, &msg.Message{Kind: msg.TPCPrepared, Txn: t})
@@ -223,9 +229,12 @@ func (n *Node) onDecision(m *msg.Message) {
 		n.broadcastCluster(sc, &msg.Message{Kind: msg.TPCAck, Txn: t, Outcome: "unknown"})
 		return
 	}
-	if p.decided || p.voteAbort {
+	if p.decided {
 		n.broadcastCluster(sc, &msg.Message{Kind: msg.TPCAck, Txn: t})
 		return
+	}
+	if p.voteAbort {
+		return // the standalone abort still needs its own acceptance quorum
 	}
 	ph := msg.Abrt
 	if m.Kind == msg.TPCCommit {
@@ -272,16 +281,9 @@ func (n *Node) onDecisionRequest(m *msg.Message) {
 	n.resolveInDoubt(t)
 }
 
-// decisionFor reports the outcome this node has recorded for a transaction, if
-// it has one: either the reply it produced for the client (the checkpointed
-// outcome) or a committed second-round entry that has not executed yet.
+// decisionFor reports a consensus-backed final outcome. A local admission
+// refusal in the reply cache is not a 2PC decision and cannot authorize undo.
 func (n *Node) decisionFor(id string) (string, bool) {
-	if r, ok := n.done[id]; ok {
-		if r.status == msg.StatusSuccess {
-			return "C", true
-		}
-		return "A", true
-	}
 	for _, e := range n.caLog {
 		if e.Committed && e.Txn.ID == id {
 			if e.Phase == msg.Cmt {
@@ -341,7 +343,19 @@ func (n *Node) resolveInDoubt(t msg.Txn) {
 // tickCoordinators applies the coordinator's decision rules and re-sends the
 // outcome until the participant acknowledges it.
 func (n *Node) tickCoordinators(now time.Time) {
+	if !n.canPropose() {
+		return
+	}
 	for _, c := range n.coords {
+		if n.storageErr != nil {
+			return
+		}
+		if c.decided {
+			if !c.acked && now.Sub(c.lastSend) >= n.tm.Resend {
+				c.sendDecision(n, now)
+			}
+			continue
+		}
 		if !c.proposed {
 			switch {
 			case c.prepared && c.ownDone && c.ownOK:
@@ -354,9 +368,6 @@ func (n *Node) tickCoordinators(now time.Time) {
 				n.propose(msg.Entry{Seq: c.seq, Phase: msg.Abrt, Second: true, Txn: c.txn})
 			}
 			continue
-		}
-		if c.decided && !c.acked && c.sends < 20 && now.Sub(c.lastSend) >= n.tm.Resend {
-			c.sendDecision(n, now)
 		}
 	}
 }
@@ -374,6 +385,9 @@ func (n *Node) tickParticipants(now time.Time) {
 		return
 	}
 	for _, p := range n.parts {
+		if n.storageErr != nil {
+			return
+		}
 		if p.decided || p.proposed || !p.prepared {
 			continue
 		}
@@ -406,6 +420,16 @@ func (n *Node) recoverInDoubt() {
 		}
 		ca, hasCA := n.caLog[seq]
 		if hasCA && ca.Committed {
+			// A follower that executed the outcome previously did not own the
+			// coordinator's resend timer. Take it over after election.
+			if n.cfg.ClusterOf(e.Txn.Sender) == n.cl {
+				c := n.coords[e.Txn.ID]
+				if c == nil {
+					c = &coordState{txn: e.Txn, seq: seq, part: n.cfg.ClusterOf(e.Txn.Receiver)}
+					n.coords[e.Txn.ID] = c
+				}
+				c.proposed, c.decided, c.decision = true, true, ca.Phase
+			}
 			continue
 		}
 		t := e.Txn

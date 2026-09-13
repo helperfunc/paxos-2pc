@@ -64,10 +64,9 @@ type SetResult struct {
 	Wall    time.Duration
 	Stats   client.Stats
 
-	// Live is the set of nodes the set ran with and Note the "locks still
-	// held" line the settling wait produced, empty when every lock was
-	// released.  Both are part of the set's report, so that it can be
-	// reprinted afterwards exactly as it was printed.
+	// Live is the set of nodes the set ran with. Note records unresolved locks
+	// or active replicas still catching up when the settling deadline expired.
+	// Both are retained so the report can be reprinted exactly.
 	Live map[string]bool
 	Note string
 
@@ -120,6 +119,11 @@ func (d *Driver) WaitReady(timeout time.Duration) error {
 		reps := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
 			return &msg.Message{Kind: msg.AdminStatus}
 		})
+		for id, r := range reps {
+			if r.Status == "storage_error" {
+				return fmt.Errorf("driver: %s storage error: %s", id, r.Text)
+			}
+		}
 		if len(reps) == len(d.nodes()) {
 			return nil
 		}
@@ -147,8 +151,9 @@ func (d *Driver) Flush(live map[string]bool) error {
 	cfg.Overrides = nil
 	cfg.Live = live
 	cfg.Epoch = d.epoch
-	d.cl.SetConfig(cfg)
-	d.cl.SetLive(live)
+	clientCfg := cfg
+	clientCfg.Live = nil // the driver injects failures; clients discover them by retry
+	d.cl.SetConfig(clientCfg)
 	d.cl.ResetStats()
 	d.cl.ClearHistory()
 	reps := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
@@ -156,6 +161,11 @@ func (d *Driver) Flush(live map[string]bool) error {
 	})
 	if len(reps) != len(d.nodes()) {
 		return fmt.Errorf("driver: flush acknowledged by %d/%d nodes", len(reps), len(d.nodes()))
+	}
+	for _, id := range d.nodes() {
+		if r := reps[id]; !r.OK {
+			return fmt.Errorf("driver: flush rejected by %s: %s", id, r.Text)
+		}
 	}
 	return nil
 }
@@ -199,11 +209,10 @@ func (d *Driver) runSet(s testcase.Set, sec section) (*SetResult, error) {
 	return res, nil
 }
 
-// finalOutcomes asks the replicas what became of the writes the client was only
-// told "accepted" for.  It runs after settle, so every transaction of the set
-// has reached a decision by the time the question is asked.  Any replica of the
-// sender's cluster can answer -- the outcome is in the exactly-once reply cache
-// every replica keeps -- so the first definite answer wins.
+// finalOutcomes asks the replicas what became of writes for which the client
+// only received "accepted". The bounded settle wait may end with transactions
+// unresolved; those remain unknown. The first definite recorded outcome from
+// a replica of the sender's cluster is reported.
 func (d *Driver) finalOutcomes(res []client.Result) map[string]string {
 	var ids []string
 	for _, r := range res {
@@ -241,10 +250,10 @@ func (d *Driver) finalOutcomes(res []client.Result) map[string]string {
 // It also verifies the "no lock is left held" property: every lock is released
 // when the transaction that took it commits or aborts.
 //
-// It returns the note the report prints when the wait times out with locks
-// outstanding, and the empty string when every lock was released.  The note
-// belongs to the set's report rather than to the wait, so that the report can
-// be printed again later with the line in its place.
+// A follower that missed an entire first round has no local lock. Also wait
+// for active replicas to reach the highest executed prefix observed in their
+// own cluster. Failed replicas keep their stale diagnostic state; this wait
+// neither updates them nor requires them to catch up. A timeout is reported.
 func (d *Driver) settle(timeout time.Duration) string {
 	deadline := time.Now().Add(timeout)
 	for {
@@ -252,10 +261,27 @@ func (d *Driver) settle(timeout time.Duration) string {
 			return &msg.Message{Kind: msg.AdminStatus}
 		})
 		held := 0
-		for _, r := range reps {
+		prefix := map[int]int{}
+		for id, r := range reps {
+			if r.Status == "storage_error" {
+				return fmt.Sprintf("  note: %s has a storage error; set could not settle: %s\n", id, r.Text)
+			}
 			held += len(r.Items)
+			if r.Status != "failed" {
+				cl := msg.ClusterOfNode(msg.NodeIndex(id), d.cfg.PerCluster)
+				if r.Seq > prefix[cl] {
+					prefix[cl] = r.Seq
+				}
+			}
 		}
-		if held == 0 {
+		var lagging []string
+		for id, r := range reps {
+			cl := msg.ClusterOfNode(msg.NodeIndex(id), d.cfg.PerCluster)
+			if r.Status != "failed" && r.Seq < prefix[cl] {
+				lagging = append(lagging, fmt.Sprintf("%s(seq=%d,target=%d)", id, r.Seq, prefix[cl]))
+			}
+		}
+		if held == 0 && len(lagging) == 0 {
 			return ""
 		}
 		if time.Now().After(deadline) {
@@ -265,9 +291,16 @@ func (d *Driver) settle(timeout time.Duration) string {
 					stuck = append(stuck, fmt.Sprintf("%s%v", n, r.Items))
 				}
 			}
-			sort.Strings(stuck)
-			return fmt.Sprintf("  note: locks still held after the set: %s\n",
-				strings.Join(stuck, " "))
+			var note string
+			if len(stuck) > 0 {
+				sort.Strings(stuck)
+				note = fmt.Sprintf("  note: locks still held after the set: %s\n", strings.Join(stuck, " "))
+			}
+			if len(lagging) > 0 {
+				sort.Strings(lagging)
+				note += fmt.Sprintf("  note: active replicas still catching up after the set: %s\n", strings.Join(lagging, " "))
+			}
+			return note
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
@@ -320,9 +353,13 @@ func (d *Driver) applyControl(c testcase.Cmd) string {
 		kind = msg.AdminRecover
 		verb = "recover"
 	}
-	if _, err := d.cl.Admin(c.Node, &msg.Message{Kind: kind}); err != nil {
+	rep, err := d.cl.Admin(c.Node, &msg.Message{Kind: kind})
+	if err != nil {
 		return fmt.Sprintf("  %s(%s): no acknowledgment (%v)",
 			strings.ToUpper(verb[:1]), c.Node, err)
+	}
+	if !rep.OK {
+		return fmt.Sprintf("  %s(%s): rejected (%s)", strings.ToUpper(verb[:1]), c.Node, rep.Text)
 	}
 	// Give the cluster a moment to notice the change before the next segment.
 	time.Sleep(150 * time.Millisecond)
@@ -547,6 +584,8 @@ func (d *Driver) PrintBalance(id int) {
 		switch {
 		case !ok:
 			parts = append(parts, n+": ?")
+		case !r.OK && r.Text != "":
+			parts = append(parts, n+": error ("+r.Text+")")
 		case !r.OK:
 			parts = append(parts, n+": -")
 		default:
@@ -563,6 +602,19 @@ func (d *Driver) PrintDB() {
 	reps := d.cl.AdminAll(nodes, func(string) *msg.Message {
 		return &msg.Message{Kind: msg.AdminPrintDB}
 	})
+	var failures []string
+	for _, id := range nodes {
+		r, ok := reps[id]
+		if !ok {
+			failures = append(failures, id+": no reply")
+		} else if !r.OK {
+			failures = append(failures, id+": "+r.Text)
+		}
+	}
+	if len(failures) > 0 {
+		d.printf("PrintDB: database query failed: %s\n", strings.Join(failures, "; "))
+		return
+	}
 	union := map[int]bool{}
 	for _, r := range reps {
 		for _, id := range r.Items {
@@ -611,7 +663,11 @@ func (d *Driver) PrintDB() {
 		}
 		d.printf("  %s: %s\n", n, b.String())
 	}
-	sum, per := d.clusterTotals()
+	sum, per, err := d.clusterTotals()
+	if err != nil {
+		d.printf("  system total unavailable: %v\n", err)
+		return
+	}
 	var parts []string
 	for cl := 1; cl <= cfg.Clusters; cl++ {
 		parts = append(parts, fmt.Sprintf("c%d=%d", cl, per[cl]))
@@ -625,7 +681,7 @@ func (d *Driver) PrintDB() {
 // the answer of the replica that has executed the most log entries.  A
 // disconnected replica is stale by construction, so it must not be used to
 // check the global balance invariant.
-func (d *Driver) clusterTotals() (int64, map[int]int64) {
+func (d *Driver) clusterTotals() (int64, map[int]int64, error) {
 	cfg := d.cl.Config()
 	reps := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
 		return &msg.Message{Kind: msg.AdminStatus}
@@ -634,6 +690,9 @@ func (d *Driver) clusterTotals() (int64, map[int]int64) {
 	best := map[int]int{}
 	seen := map[int]bool{}
 	for n, r := range reps {
+		if r.Status == "storage_error" {
+			return 0, nil, fmt.Errorf("%s: %s", n, r.Text)
+		}
 		cl := msg.ClusterOfNode(msg.NodeIndex(n), cfg.PerCluster)
 		if !seen[cl] || r.Seq > best[cl] || (r.Seq == best[cl] && r.OK) {
 			seen[cl] = true
@@ -643,9 +702,12 @@ func (d *Driver) clusterTotals() (int64, map[int]int64) {
 	}
 	var sum int64
 	for cl := 1; cl <= cfg.Clusters; cl++ {
+		if !seen[cl] {
+			return 0, nil, fmt.Errorf("no database total available for c%d", cl)
+		}
 		sum += per[cl]
 	}
-	return sum, per
+	return sum, per, nil
 }
 
 // PrintView prints every NEW-VIEW message exchanged since the start of the
@@ -702,6 +764,13 @@ func (d *Driver) PrintView() {
 			noopText(v.Noops), receivedText(e.received))
 		if len(v.Seqs) > 0 {
 			d.printf("      log: %s\n", entryList(v.Seqs, v.Phases))
+		}
+		d.printf("      commit-upto=%d\n", v.CommitUpto)
+		for _, entry := range v.Log {
+			d.printf("      ACCEPT ballot=(%d,%d) seq=%d phase=%s second=%t committed=%t abort-vote=%t req=%s client=%s ts=%d txn=(%d,%d,%d) read-only=%t level=%s\n",
+				entry.Ballot.Round, entry.Ballot.Node, entry.Seq, entry.Phase.String(), entry.Second,
+				entry.Committed, entry.AbortVote, entry.Txn.ID, entry.Txn.Client, entry.Txn.TS,
+				entry.Txn.Sender, entry.Txn.Receiver, entry.Txn.Amount, entry.Txn.ReadOnly, entry.Txn.Level)
 		}
 	}
 }
@@ -837,77 +906,6 @@ func shardSizes(cfg msg.Config) []int {
 	return out
 }
 
-// Move carries out the physical relocation of items between clusters: read the
-// balances from the source cluster, write them on every replica of the
-// destination cluster, delete them at the source, and publish the new mapping
-// everywhere.
-func (d *Driver) Move(moves []reshard.Move) error {
-	cfg := d.cl.Config()
-	bySrc := map[int][]int{}
-	dst := map[int]int{}
-	for _, m := range moves {
-		bySrc[m.From] = append(bySrc[m.From], m.Item)
-		dst[m.Item] = m.To
-	}
-	values := map[int]int64{}
-	for src, items := range bySrc {
-		nodes := msg.NodesOf(src, cfg.PerCluster)
-		reps := d.cl.AdminAll(nodes, func(string) *msg.Message {
-			return &msg.Message{Kind: msg.AdminExport, Items: items}
-		})
-		got := false
-		for _, r := range reps {
-			for i, id := range r.Items {
-				if i < len(r.Values) {
-					values[id] = r.Values[i]
-					got = true
-				}
-			}
-			if got {
-				break
-			}
-		}
-		if !got {
-			return fmt.Errorf("driver: could not export items from cluster c%d", src)
-		}
-	}
-	byDst := map[int][]int{}
-	for item, to := range dst {
-		byDst[to] = append(byDst[to], item)
-	}
-	for to, items := range byDst {
-		sort.Ints(items)
-		vals := make([]int64, len(items))
-		for i, id := range items {
-			vals[i] = values[id]
-		}
-		nodes := msg.NodesOf(to, cfg.PerCluster)
-		reps := d.cl.AdminAll(nodes, func(string) *msg.Message {
-			return &msg.Message{Kind: msg.AdminImport, Items: items, Values: vals}
-		})
-		if len(reps) == 0 {
-			return fmt.Errorf("driver: no node of cluster c%d accepted the import", to)
-		}
-	}
-	for src, items := range bySrc {
-		sort.Ints(items)
-		nodes := msg.NodesOf(src, cfg.PerCluster)
-		d.cl.AdminAll(nodes, func(string) *msg.Message {
-			return &msg.Message{Kind: msg.AdminDelete, Items: items}
-		})
-	}
-	ov := map[int]int{}
-	for item, to := range dst {
-		ov[item] = to
-	}
-	d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
-		return &msg.Message{Kind: msg.AdminSetMapping, Config: msg.Config{Overrides: ov}}
-	})
-	d.cl.AddOverrides(ov)
-	d.cfg = d.cl.Config()
-	return nil
-}
-
 // ---------------------------------------------------------------- benchmark
 
 // BenchParams configure a benchmark run.
@@ -945,7 +943,13 @@ func (d *Driver) Benchmark(p BenchParams) {
 		N: p.N, ReadPct: p.ReadPct, CrossPct: p.CrossPct, Skew: p.Skew,
 		Items: cfg.Items, Clusters: cfg.Clusters, Amount: 1, Seed: p.Seed,
 	})
+	if err := g.Err(); err != nil {
+		d.printf("Benchmark failed: %v\n", err)
+		return
+	}
 	ops := g.All()
+	// The benchmark flush below restores the initial range mapping.
+	cfg.Overrides = nil
 	reads, intra, cross := bench.Describe(ops, cfg)
 	d.printf("Benchmark: n=%d read=%d%% cross=%d%% skew=%.2f window=%d consistency=%s\n",
 		p.N, p.ReadPct, p.CrossPct, p.Skew, p.Window, p.Level)
@@ -1036,7 +1040,11 @@ func (d *Driver) warmLeaders() {
 // modified in the set.
 func (d *Driver) Verify() bool {
 	cfg := d.cl.Config()
-	sum, _ := d.clusterTotals()
+	sum, _, err := d.clusterTotals()
+	if err != nil {
+		d.printf("  invariant check unavailable: %v\n", err)
+		return false
+	}
 	want := int64(cfg.Items) * cfg.Start
 	ok := true
 	if sum != want {
@@ -1049,6 +1057,14 @@ func (d *Driver) Verify() bool {
 	dbs := d.cl.AdminAll(d.nodes(), func(string) *msg.Message {
 		return &msg.Message{Kind: msg.AdminPrintDB}
 	})
+	for _, id := range d.nodes() {
+		r, statusOK := reps[id]
+		db, dbOK := dbs[id]
+		if !statusOK || !dbOK || !db.OK || r.Status == "storage_error" {
+			d.printf("  invariant check unavailable: %s database/status query failed\n", id)
+			return false
+		}
+	}
 	best := map[int]int{}
 	for n, r := range reps {
 		cl := msg.ClusterOfNode(msg.NodeIndex(n), cfg.PerCluster)
