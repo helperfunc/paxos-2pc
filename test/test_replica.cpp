@@ -239,6 +239,166 @@ TEST_CASE("an idle replica promises immediately, a defending one buffers") {
     CHECK(acks[0].to == "n3");
 }
 
+TEST_CASE("strategy 2 restarts for the oldest remaining request when its owner executes") {
+    Rig rig("n2");
+    const auto start = TimePoint{} + Millis(1000);
+    const auto owner = req("C", 1, "C", "D", 1);
+    const auto next = req("B", 1, "B", "C", 1);
+    const auto last = req("A", 1, "A", "B", 1);
+    rig.replica.deliver(request_from(msg::kClientID, owner), start);
+    const auto original = rig.replica.deadline();
+    rig.replica.deliver(request_from(msg::kClientID, next), start + Millis(10));
+    rig.replica.deliver(request_from(msg::kClientID, last), start + Millis(20));
+    // Duplicate arrivals do not extend the original request's wait.
+    rig.replica.deliver(request_from(msg::kClientID, owner), start + Millis(30));
+    CHECK(rig.replica.deadline() == original);
+
+    const auto finished = original - Millis(1);
+    rig.replica.set_now(finished);
+    rig.replica.commit_value(msg::Ballot{1, 1}, 1, owner);
+    rig.replica.try_execute();
+    const auto restarted = rig.replica.deadline();
+    REQUIRE(restarted > original);
+    CHECK(restarted >= finished + Millis(300));
+    CHECK(restarted < finished + Millis(500));
+    rig.sent.clear();
+    rig.replica.tick(original);
+    CHECK(rig.of_kind(msg::Kind::Prepare).empty());
+
+    // B arrived before A, even though the pending map sorts A before B.
+    // Completing A must leave B's deadline alone.
+    rig.replica.set_now(original + Millis(1));
+    rig.replica.commit_value(msg::Ballot{1, 1}, 2, last);
+    rig.replica.try_execute();
+    CHECK(rig.replica.deadline() == restarted);
+    rig.replica.deliver(request_from(msg::kClientID, next), original + Millis(2));
+    CHECK(rig.replica.deadline() == restarted);
+    rig.sent.clear();
+    rig.replica.tick(restarted);
+    CHECK(rig.of_kind(msg::Kind::Prepare).size() == 4);
+
+    rig.replica.commit_value(msg::Ballot{1, 1}, 3, next);
+    rig.replica.try_execute();
+    CHECK(rig.replica.status().pending == 0);
+    rig.sent.clear();
+    rig.replica.tick(restarted + Millis(2000));
+    CHECK(rig.of_kind(msg::Kind::Prepare).empty());
+}
+
+TEST_CASE("strategy 2 keeps the owner's deadline when another request executes") {
+    Rig rig("n2");
+    const auto start = TimePoint{} + Millis(1000);
+    const auto owner = req("A", 1, "A", "B", 1);
+    const auto other = req("B", 1, "B", "C", 1);
+    rig.replica.deliver(request_from(msg::kClientID, owner), start);
+    const auto deadline = rig.replica.deadline();
+    rig.replica.deliver(request_from(msg::kClientID, other), start + Millis(10));
+    rig.replica.set_now(deadline - Millis(1));
+    rig.replica.commit_value(msg::Ballot{1, 1}, 1, other);
+    rig.replica.try_execute();
+    CHECK(rig.replica.deadline() == deadline);
+    rig.sent.clear();
+    rig.replica.tick(deadline);
+    CHECK(rig.of_kind(msg::Kind::Prepare).size() == 4);
+}
+
+TEST_CASE("strategy 2 gives a new owner fresh patience after the previous owner stalled") {
+    Rig rig("n2");
+    const auto start = TimePoint{} + Millis(1000);
+    const auto owner = req("A", 1, "A", "B", 1);
+    const auto next = req("B", 1, "B", "C", 1);
+    rig.replica.deliver(request_from(msg::kClientID, owner), start);
+    rig.replica.deliver(request_from(msg::kClientID, next), start + Millis(10));
+    for (int i = 0; i < 8; ++i) rig.replica.tick(rig.replica.deadline());
+    const auto finished = rig.replica.deadline() - Millis(1);
+    rig.replica.set_now(finished);
+    rig.replica.commit_value(msg::Ballot{1, 1}, 1, owner);
+    rig.replica.try_execute();
+    CHECK(rig.replica.deadline() >= finished + Millis(300));
+    CHECK(rig.replica.deadline() < finished + Millis(500));
+
+    // The new owner is defending again, rather than inheriting the expired
+    // owner's stalled flag and immediately answering a competing PREPARE.
+    rig.sent.clear();
+    msg::Envelope prepare;
+    prepare.kind = msg::Kind::Prepare;
+    prepare.from = "n3";
+    prepare.ballot = msg::Ballot{100, 3};
+    rig.replica.deliver(prepare, finished + Millis(1));
+    CHECK(rig.of_kind(msg::Kind::Ack).empty());
+    CHECK(rig.replica.buffered_prepares() == 1);
+    rig.replica.tick(rig.replica.deadline());
+    CHECK(rig.of_kind(msg::Kind::Ack).size() == 1);
+}
+
+TEST_CASE("strategy 2 restarts when state transfer answers its owner") {
+    Rig rig("n2");
+    Rig donor("n1");
+    const auto start = TimePoint{} + Millis(1000);
+    const auto owner = req("A", 1, "A", "B", 1);
+    const auto next = req("B", 1, "B", "C", 1);
+    rig.replica.deliver(request_from(msg::kClientID, owner), start);
+    rig.replica.deliver(request_from(msg::kClientID, next), start + Millis(10));
+    const auto original = rig.replica.deadline();
+    donor.replica.commit_value(msg::Ballot{1, 1}, 1, owner);
+    donor.replica.try_execute();
+    msg::Envelope ask;
+    ask.kind = msg::Kind::StateReq;
+    ask.from = "n2";
+    ask.seq = 1;
+    donor.deliver(ask);
+    const auto responses = donor.of_kind(msg::Kind::StateResp);
+    REQUIRE(responses.size() == 1);
+    rig.replica.deliver(responses.front().e, original - Millis(1));
+    CHECK(rig.replica.last_exec() == 1);
+    CHECK(rig.replica.status().pending == 1);
+    CHECK(rig.replica.deadline() > original);
+}
+
+TEST_CASE("strategy 2 resumes the oldest request on reconnect") {
+    Rig rig("n2");
+    const auto start = TimePoint{} + Millis(1000);
+    const auto owner = req("B", 1, "B", "C", 1);
+    const auto other = req("A", 1, "A", "B", 1);
+    rig.replica.deliver(request_from(msg::kClientID, owner), start);
+    rig.replica.deliver(request_from(msg::kClientID, other), start + Millis(10));
+    const auto original = rig.replica.deadline();
+    rig.replica.set_live(false, start + Millis(20));
+    rig.sent.clear();
+    rig.replica.tick(original + Millis(1000));
+    CHECK(rig.sent.empty());
+    rig.replica.set_live(true, original + Millis(1000));
+    const auto resumed = rig.replica.deadline();
+    CHECK(resumed >= original + Millis(1300));
+    rig.replica.set_now(resumed - Millis(1));
+    rig.replica.commit_value(msg::Ballot{1, 1}, 1, other);
+    rig.replica.try_execute();
+    CHECK(rig.replica.deadline() == resumed);
+    rig.sent.clear();
+    rig.replica.tick(resumed);
+    CHECK(rig.of_kind(msg::Kind::Prepare).size() == 4);
+}
+
+TEST_CASE("strategy 2 restarts after a superseded owner is pruned before proposing") {
+    Rig rig("n2");
+    const auto start = TimePoint{} + Millis(1000);
+    const auto owner = req("A", 1, "A", "B", 1);
+    const auto newer = req("A", 2, "A", "B", 1);
+    const auto next = req("B", 1, "B", "C", 1);
+    rig.replica.deliver(request_from(msg::kClientID, owner), start);
+    rig.replica.deliver(request_from(msg::kClientID, next), start + Millis(10));
+    const auto original = rig.replica.deadline();
+    rig.replica.set_now(original - Millis(1));
+    rig.replica.commit_value(msg::Ballot{1, 1}, 1, newer);
+    rig.replica.try_execute();
+    const std::vector<msg::LogEntry> log = {{msg::Ballot{1, 1}, 1, newer}};
+    rig.replica.set_election(msg::Ballot{2, 2},
+                             {{"n1", {log}}, {"n2", {log}}, {"n3", {log}}});
+    rig.replica.become_leader();
+    CHECK(rig.replica.status().pending == 1);
+    CHECK(rig.replica.deadline() > original);
+}
+
 TEST_CASE("a backup relays the request and redirects the client that sent it") {
     Rig rig("n3");
     rig.replica.set_view(msg::Ballot{4, 2});

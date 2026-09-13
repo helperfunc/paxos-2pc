@@ -89,6 +89,19 @@ help              show the command list
 quit              stop the run and shut the nodes down
 ```
 
+Simulated disconnection and `LF` stop a node's protocol participation, while
+`printdb`, `printlog`, `printstatus`, and `state` can still inspect its retained
+state. Disconnection marks come from the node's reported status; an unavailable
+control query is shown as an error rather than an assumed offline state.
+
+If a control operation fails, automatic mode stops with a nonzero exit status.
+At the prompt, the current set stays pending so it can be inspected and retried
+with `next`. An interrupted `LF` retries the same node and resumes at that row
+without resubmitting earlier transactions. `skip` abandons the remaining rows;
+it does not undo transactions already submitted. A benchmark cannot run while
+a partially executed set is paused, because reconnecting nodes would change
+that set's failure configuration.
+
 ### Starting nodes by hand (multi-machine demo)
 
 The driver just runs the binary with the flags below, so the same replicas can
@@ -306,12 +319,17 @@ These are ported unchanged from the Go implementation.
 
 ### 5.1 Election timer — spec strategy 2
 
-A replica starts its election timer when it is holding a client request it has
-not yet executed — whether the request arrived from the client directly, was
-relayed by another node, or arrived inside an `ACCEPT`/`COMMIT`/`NEW-VIEW`. It
-stops the timer when nothing is outstanding. At startup no leader exists, so n1
-starts an election as soon as it receives the first request and becomes leader
-with ballot `(1, n1)`.
+A replica starts its election timer for the first request it is waiting to
+execute — whether the request arrived from the client directly, was relayed by
+another node, or arrived inside an `ACCEPT`/`COMMIT`/`NEW-VIEW`. The timer belongs
+to that request: duplicate arrivals and completion of other requests leave its
+deadline unchanged. When its request finishes, the replica stops the timer and,
+if requests remain, starts a fresh timer for the oldest pending arrival. The new
+owner starts with zero failed-attempt backoff. State transfer and removal of a
+superseded pending request follow the same rule. A disconnected replica stops
+its timer; reconnecting starts a fresh wait for its oldest pending request. At
+startup no leader exists, so the first request starts a timer and its expiry can
+trigger an election.
 
 On expiry, the replica proposes `PREPARE(highestRoundSeen + 1, self)` — unless
 it has seen a `PREPARE` in the last `tp` ms, in which case it stands down for
@@ -330,10 +348,11 @@ An **idle** replica therefore promises immediately. This is what stops a fresh
 election from deadlocking when nobody's timer is running because nobody is
 holding a request (for example after an `LF` between two transactions).
 
-Once a replica's timer has expired while work is outstanding it stays "stalled"
-until its pending set empties, so it keeps promising to higher ballots rather
-than flip-flopping back into defending the dead leader. A leader that promises
-to a higher ballot steps down.
+Once a replica's timer has expired it remains "stalled" while retrying that
+request, so retries do not immediately make it defend the unresponsive leader
+again. Completion of the timed request clears the stalled state and gives the
+next pending request a fresh wait. Following a new view also clears the stalled
+state. A leader that promises to a higher ballot steps down.
 
 ### 5.3 Duplicate and stale leaders
 

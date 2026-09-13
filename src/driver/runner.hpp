@@ -14,6 +14,7 @@
 #include <iosfwd>
 #include <map>
 #include <memory>
+#include <optional>
 #include <set>
 #include <string>
 #include <vector>
@@ -118,7 +119,8 @@ public:
     ~Runner();
 
     // run executes the selected sets: back to back in --auto mode, otherwise
-    // through the interactive prompt.
+    // through the interactive prompt. Failed control operations throw in auto
+    // mode; the prompt reports the error and retains the current set for retry.
     void run(std::istream& in);
     void run_set(const testcase::Set& s);
 
@@ -158,6 +160,7 @@ private:
     [[nodiscard]] std::vector<testcase::Set> selected() const;
     void repl(std::istream& in, const std::vector<testcase::Set>& sets);
     void fail_leader();
+    void set_live_checked(const std::string& id, bool live, const std::string& context);
     [[nodiscard]] std::string find_leader();
     void wait_converge(Millis limit);
     // snapshot_live returns a fingerprint of the connected replicas plus whether
@@ -184,9 +187,14 @@ private:
     Cluster* cluster_;
     std::ostream* out_;
     std::unique_ptr<client::Hub> hub_;
-    std::map<std::string, bool> live_;
     std::vector<client::Outcome> outcomes_;
     int last_set_ = 0;
+    // A failed LF leaves the set at that row. Retrying must neither resubmit
+    // earlier transactions nor fail a different leader after a lost reply.
+    std::optional<int> active_set_;
+    std::size_t next_step_ = 0;
+    std::chrono::microseconds set_elapsed_{};
+    std::string lf_target_;
     // report_ is the last completed set's report, rendered once when that set
     // completed - in every mode, whatever the mode went on to print of it. It
     // is what printall reprints, so a replay cannot contradict the block the

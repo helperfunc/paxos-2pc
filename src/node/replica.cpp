@@ -74,19 +74,29 @@ Millis Replica::election_timeout() {
     return cfg_.election_timeout + backoff + Millis(jitter(rng_));
 }
 
-// update_timer starts the election timer when work is outstanding and stops it
-// (spec strategy 2) when the replica is no longer waiting to execute anything.
+// Strategy 2 times one request, not the pending set as a whole. Once that
+// request finishes, the oldest remaining arrival receives a fresh timeout.
+// Unrelated completions and duplicate arrivals leave the owner's deadline alone.
 void Replica::update_timer() {
     if (pending_.empty()) {
         timer_running_ = false;
+        timer_request_.reset();
+        deadline_ = TimePoint{};
         stalled_ = false;
         attempts_ = 0;
         return;
     }
-    if (!timer_running_) {
-        timer_running_ = true;
-        deadline_ = now_ + election_timeout();
+    if (timer_running_ && timer_request_.has_value() && pending_.contains(*timer_request_)) {
+        return;
     }
+    const auto oldest = std::ranges::min_element(pending_, [](const auto& a, const auto& b) {
+        return a.second.arrival < b.second.arrival;
+    });
+    timer_request_ = oldest->first;
+    stalled_ = false;
+    attempts_ = 0;
+    timer_running_ = true;
+    deadline_ = now_ + election_timeout();
 }
 
 std::vector<msg::LogEntry> Replica::accept_log() const {
@@ -118,6 +128,8 @@ void Replica::set_live(bool live, TimePoint now) {
     if (!live) {
         vlog("disconnected");
         timer_running_ = false;
+        timer_request_.reset();
+        deadline_ = TimePoint{};
         electing_ = false;
         elect_deadline_.reset();
         buf_prepare_.clear();
@@ -267,8 +279,8 @@ void Replica::on_request(const msg::Envelope& e) {
     }
 }
 
-// note_request records a request the replica is waiting to execute. The
-// election timer runs exactly while this set is non-empty (spec strategy 2).
+// note_request records a request the replica is waiting to execute. An already
+// running strategy-2 timer keeps timing its original request.
 void Replica::note_request(const msg::Request& req) {
     if (req.noop || req.client.empty()) return;
     auto last = last_rep_.find(req.client);
@@ -317,6 +329,7 @@ void Replica::propose_pending() {
         if (seq_of(r.key()) > 0) continue;
         propose(r);
     }
+    update_timer();
 }
 
 // propose assigns the next sequence number to req and broadcasts ACCEPT. The

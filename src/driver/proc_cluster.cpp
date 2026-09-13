@@ -81,7 +81,7 @@ std::optional<node::CtrlReply> ProcCluster::call(const std::string& id,
     if (!raw) return std::nullopt;
     Reader r(*raw);
     auto rep = node::CtrlReply::decode(r);
-    if (!r.ok()) return std::nullopt;
+    if (!r.ok() || !rep.ok) return std::nullopt;
     return rep;
 }
 

@@ -15,6 +15,7 @@
 // hosts the ten clients and executes the CSV test sets; "bench" spawns the same
 // five replicas and drives the SmallBank benchmark through them.
 #include <atomic>
+#include <exception>
 #include <charconv>
 #include <condition_variable>
 #include <expected>
@@ -359,7 +360,7 @@ int run_driver(const std::vector<std::string>& args) {
 
 }  // namespace
 
-int main(int argc, char** argv) {
+int main(int argc, char** argv) try {
     pb::net::startup();
     std::vector<std::string> args(argv + 1, argv + argc);
     if (args.empty()) {
@@ -377,4 +378,7 @@ int main(int argc, char** argv) {
     }
     usage();
     return 2;
+} catch (const std::exception& e) {
+    std::println(stderr, "error: {}", e.what());
+    return 1;
 }

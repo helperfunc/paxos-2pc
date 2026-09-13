@@ -5,7 +5,7 @@
 // by the unit tests.
 //
 // The protocol decisions ported from the Go original are:
-//   * election timer = spec strategy 2 (runs exactly while a request is held);
+//   * election timer = spec strategy 2 (tracks one pending request at a time);
 //   * an idle replica promises immediately, a defending one buffers the
 //     PREPARE until its own timer expires;
 //   * a stale PREPARE/ACCEPT is answered with a NACK carrying the higher
@@ -258,6 +258,7 @@ private:
 
     // Timers.
     bool timer_running_ = false;
+    std::optional<std::string> timer_request_;
     TimePoint deadline_{};
     bool stalled_ = false;  // the election timer expired while work was outstanding
     std::optional<TimePoint> last_retx_;

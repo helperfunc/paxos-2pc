@@ -90,6 +90,26 @@ TEST_CASE("five real node processes execute a set over TCP") {
         auto views = cluster.views("n1");
         REQUIRE(views.has_value());
         CHECK_FALSE(views->empty());  // the startup election counts as a new-view
+
+        // Simulated failures keep their control plane available. These nodes
+        // received the live replicas' broadcasts over TCP while disconnected,
+        // but neither their database nor their log may have changed.
+        std::map<std::string, int> untouched;
+        for (const auto& c : kClients) untouched[c] = 10;
+        for (const auto& id : {"n4", "n5"}) {
+            auto offline = cluster.status(id);
+            auto db = cluster.db(id);
+            auto log = cluster.log_lines(id);
+            auto seq = cluster.seq_status(id, 1);
+            REQUIRE(offline.has_value());
+            REQUIRE(db.has_value());
+            REQUIRE(log.has_value());
+            REQUIRE(seq.has_value());
+            CHECK_FALSE(offline->live);
+            CHECK(*db == untouched);
+            CHECK(log->empty());
+            CHECK(*seq == msg::kStatusNone);
+        }
     }
     cluster.close();
 }

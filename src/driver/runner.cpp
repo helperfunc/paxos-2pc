@@ -7,6 +7,7 @@
 #include <istream>
 #include <numeric>
 #include <ostream>
+#include <stdexcept>
 #include <thread>
 
 namespace pb::driver {
@@ -86,8 +87,6 @@ Runner::Runner(Options opts)
     if (opts_.settle_after_live.count() == 0) opts_.settle_after_live = Millis(300);
     if (opts_.converge_timeout.count() == 0) opts_.converge_timeout = Millis(20000);
 
-    for (const auto& id : cluster_->nodes()) live_[id] = true;
-
     client::Config cc;
     cc.clients = opts_.clients;
     cc.nodes = cluster_->nodes();
@@ -147,28 +146,39 @@ void Runner::run(std::istream& in) {
 // ---------------------------------------------------------------- set running
 
 void Runner::run_set(const testcase::Set& s) {
-    last_set_ = s.number;
-    outcomes_.clear();
-    emit(std::format("\n================ SET {} ================\n", s.number));
-    emit(std::format("live nodes: {}\n", join(s.live_nodes, ", ")));
-
-    std::set<std::string> wanted(s.live_nodes.begin(), s.live_nodes.end());
-    for (const auto& id : cluster_->nodes()) cluster_->begin_set(id, s.number);
-    hub_->begin_set(s.number);
-    // Disconnect first, then reconnect, so a quorum is never briefly oversized.
-    for (const auto& id : cluster_->nodes()) {
-        if (!wanted.contains(id)) {
-            cluster_->set_live(id, false);
-            live_[id] = false;
-        }
+    if (active_set_ && *active_set_ != s.number) {
+        throw std::runtime_error(std::format("set {} is unfinished; resume it or explicitly skip it",
+                                             *active_set_));
     }
-    for (const auto& id : cluster_->nodes()) {
-        if (wanted.contains(id)) {
-            cluster_->set_live(id, true);
-            live_[id] = true;
+    if (!active_set_) {
+        const std::string context = std::format("set {} setup", s.number);
+        for (const auto& id : cluster_->nodes()) {
+            if (!cluster_->begin_set(id, s.number)) {
+                throw std::runtime_error(std::format("{}: begin_set failed for {}; no transactions submitted",
+                                                     context, id));
+            }
         }
+        const std::set<std::string> wanted(s.live_nodes.begin(), s.live_nodes.end());
+        // Disconnect first, then reconnect, so a quorum is never briefly oversized.
+        for (const auto& id : cluster_->nodes()) {
+            if (!wanted.contains(id)) set_live_checked(id, false, context);
+        }
+        for (const auto& id : cluster_->nodes()) {
+            if (wanted.contains(id)) set_live_checked(id, true, context);
+        }
+        hub_->begin_set(s.number);
+        last_set_ = s.number;
+        outcomes_.clear();
+        active_set_ = s.number;
+        next_step_ = 0;
+        lf_target_.clear();
+        emit(std::format("\n================ SET {} ================\n", s.number));
+        emit(std::format("live nodes: {}\n", join(s.live_nodes, ", ")));
+        std::this_thread::sleep_for(opts_.settle_after_live);
+        set_elapsed_ = std::chrono::microseconds(0);
+    } else {
+        emit(std::format("resuming set {} at row {}\n", s.number, next_step_ + 1));
     }
-    std::this_thread::sleep_for(opts_.settle_after_live);
 
     const auto start = Clock::now();
     std::vector<std::future<client::Outcome>> inflight;
@@ -176,34 +186,52 @@ void Runner::run_set(const testcase::Set& s) {
         for (auto& f : inflight) outcomes_.push_back(f.get());
         inflight.clear();
     };
-    for (const auto& step : s.steps) {
-        if (step.fail_leader) {
-            drain();  // let everything issued so far finish first
-            fail_leader();
-            continue;
+    try {
+        for (; next_step_ < s.steps.size(); ++next_step_) {
+            const auto& step = s.steps[next_step_];
+            if (step.fail_leader) {
+                drain();  // let everything issued so far finish first
+                fail_leader();
+                continue;
+            }
+            inflight.push_back(hub_->submit(step.txn));
         }
-        inflight.push_back(hub_->submit(step.txn));
+        drain();
+    } catch (...) {
+        set_elapsed_ += std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start);
+        throw;
     }
-    drain();
-    const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start);
+    set_elapsed_ += std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start);
 
     wait_converge(opts_.converge_timeout);
     // The report is rendered once, here, in every mode, and only then is any of
     // it printed: what this mode shows of the set, and what printall reprints
     // later, are two selections from the same characters.
-    render_report(static_cast<double>(elapsed.count()) / 1e6);
+    render_report(static_cast<double>(set_elapsed_.count()) / 1e6);
     print_report(report_sections());
+    active_set_.reset();
+    next_step_ = 0;
+}
+
+void Runner::set_live_checked(const std::string& id, bool live, const std::string& context) {
+    if (!cluster_->set_live(id, live)) {
+        throw std::runtime_error(std::format("{}: set_live({}, {}) failed; node state is unconfirmed",
+                                             context, id, live));
+    }
 }
 
 void Runner::fail_leader() {
-    const std::string leader = find_leader();
+    const bool retry = !lf_target_.empty();
+    if (lf_target_.empty()) lf_target_ = find_leader();
+    const std::string leader = lf_target_;
     if (leader.empty()) {
         emit("LF: no leader is currently known; nothing to fail\n");
         return;
     }
-    cluster_->set_live(leader, false);
-    live_[leader] = false;
-    emit(std::format("LF: failed the current leader {}\n", leader));
+    set_live_checked(leader, false, "LF");
+    emit(retry ? std::format("LF: confirmed disconnection of target {}\n", leader)
+               : std::format("LF: failed the current leader {}\n", leader));
+    lf_target_.clear();
 }
 
 // find_leader asks every connected replica whether it is the leader, and falls
@@ -211,10 +239,13 @@ void Runner::fail_leader() {
 std::string Runner::find_leader() {
     std::string best;
     msg::Ballot bb;
+    std::set<std::string> connected;
     for (const auto& id : cluster_->nodes()) {
-        if (!live_[id]) continue;
         auto st = cluster_->status(id);
-        if (!st || !st->is_leader) continue;
+        if (!st) throw std::runtime_error(std::format("LF: status unavailable for {}", id));
+        if (!st->live) continue;
+        connected.insert(id);
+        if (!st->is_leader) continue;
         if (best.empty() || st->ballot.cmp(bb) > 0) {
             best = id;
             bb = st->ballot;
@@ -222,7 +253,7 @@ std::string Runner::find_leader() {
     }
     if (!best.empty()) return best;
     const std::string cl = hub_->leader();
-    if (!cl.empty() && live_[cl]) return cl;
+    if (!cl.empty() && connected.contains(cl)) return cl;
     return {};
 }
 
@@ -254,9 +285,9 @@ std::pair<std::string, bool> Runner::snapshot_live() {
     std::string first;
     bool seen = false;
     for (const auto& id : cluster_->nodes()) {
-        if (!live_[id]) continue;
         auto st = cluster_->status(id);
         if (!st) return {std::string{}, false};
+        if (!st->live) continue;
         const std::string f = std::format("{}|{}", st->last_exec, msg::format_db(st->balances));
         if (!seen) {
             first = f;
@@ -386,13 +417,16 @@ void Runner::final_report() {
 // drives o.ops operations through the leader from o.concurrency closed-loop
 // clients.
 BenchResult Runner::bench(BenchOptions o) {
+    if (active_set_) {
+        throw std::runtime_error(std::format("set {} is unfinished; complete it or skip it before running a benchmark",
+                                             *active_set_));
+    }
     o.defaults();
     BenchResult res;
     res.opts = o;
 
     for (const auto& id : cluster_->nodes()) {
-        cluster_->set_live(id, true);
-        live_[id] = true;
+        set_live_checked(id, true, "benchmark setup");
     }
     std::this_thread::sleep_for(opts_.settle_after_live);
 
@@ -515,13 +549,13 @@ void Runner::print_db(bool all) {
     const std::vector<std::string> keys = all ? std::vector<std::string>{} : opts_.clients;
     emit("\n-- PrintDB --\n");
     for (const auto& id : cluster_->nodes()) {
-        auto db = cluster_->db(id);
-        if (!db) {
+        auto st = cluster_->status(id);
+        if (!st) {
             emit(std::format("  {}: error: control call failed\n", id));
             continue;
         }
-        const char* mark = live_[id] ? " " : "*";
-        emit(std::format("  {}{} {}\n", id, mark, msg::format_db_keys(*db, keys)));
+        const char* mark = st->live ? " " : "*";
+        emit(std::format("  {}{} {}\n", id, mark, msg::format_db_keys(st->balances, keys)));
     }
     emit("  (* = disconnected)\n");
 }
@@ -533,15 +567,18 @@ void Runner::print_log(const std::string& id) {
         return;
     }
     auto st = cluster_->status(id);
-    const msg::NodeStatus s = st.value_or(msg::NodeStatus{});
-    emit(std::format("\n-- PrintLog {} -- (live={} leader={} view={} lastExec={} pending={})\n", id,
-                     s.live, s.is_leader, s.ballot.str(), s.last_exec, s.pending));
-    if (s.checkpoint > 0) {
+    if (st) {
+        emit(std::format("\n-- PrintLog {} -- (live={} leader={} view={} lastExec={} pending={})\n", id,
+                         st->live, st->is_leader, st->ballot.str(), st->last_exec, st->pending));
+    } else {
+        emit(std::format("\n-- PrintLog {} -- (status unavailable: control call failed)\n", id));
+    }
+    if (st && st->checkpoint > 0) {
         emit(std::format("  checkpointed through {} (every entry at or below it is discarded)\n",
-                         s.checkpoint));
+                         st->checkpoint));
     }
     if (lines->empty()) {
-        if (s.checkpoint > 0) {
+        if (st && st->checkpoint > 0) {
             emit("  (nothing above the checkpoint)\n");
             return;
         }
@@ -554,22 +591,31 @@ void Runner::print_log(const std::string& id) {
 void Runner::print_status(int seq) {
     emit(std::format("\n-- PrintStatus seq={} --\n", seq));
     std::vector<std::string> parts;
+    bool unavailable = false;
     for (const auto& id : cluster_->nodes()) {
         auto s = cluster_->seq_status(id, seq);
+        unavailable = unavailable || !s;
         parts.push_back(std::format("{}:{}", id, s.value_or("?")));
     }
     emit(std::format("  {}\n", join(parts, "  ")));
+    if (unavailable) emit("  (? = unavailable: control call failed)\n");
 }
 
 void Runner::print_status_all() {
     int high = 0;
+    std::vector<std::string> unavailable;
     for (const auto& id : cluster_->nodes()) {
         auto st = cluster_->status(id);
+        if (!st) unavailable.push_back(id);
         if (st && st->max_seq > high) high = st->max_seq;
     }
     emit("\n-- PrintStatus (all sequence numbers) --\n");
+    if (!unavailable.empty()) {
+        emit(std::format("  status unavailable for {}: control call failed\n", join(unavailable, ", ")));
+    }
     if (high == 0) {
-        emit("  (no instances yet)\n");
+        emit(unavailable.empty() ? "  (no instances yet)\n"
+                                 : "  (no sequence numbers available from the responding nodes)\n");
         return;
     }
     emit(std::format("  seq  {}\n", join(cluster_->nodes(), "  ")));
@@ -710,14 +756,22 @@ void Runner::repl(std::istream& in, const std::vector<testcase::Set>& sets) {
                 emit("no sets left\n");
                 continue;
             }
-            run_set(sets[idx]);
-            ++idx;
+            try {
+                run_set(sets[idx]);
+                ++idx;
+            } catch (const std::exception& e) {
+                emit(std::format("error: {}; set {} is incomplete. Inspect the nodes, then use next to retry or skip.\n",
+                                 e.what(), sets[idx].number));
+            }
         } else if (cmd == "skip") {
             if (idx >= sets.size()) {
                 emit("no sets left\n");
                 continue;
             }
             emit(std::format("skipping set {}\n", sets[idx].number));
+            active_set_.reset();
+            next_step_ = 0;
+            lf_target_.clear();
             ++idx;
         } else if (cmd == "printdb" || cmd == "db") {
             const bool all = f.size() > 1 && (lower(f[1]) == "--all" || lower(f[1]) == "all");
@@ -728,7 +782,11 @@ void Runner::repl(std::istream& in, const std::vector<testcase::Set>& sets) {
                 emit(std::format("bench: {}\n", o.error()));
                 continue;
             }
-            print_bench(bench(*o));
+            try {
+                print_bench(bench(*o));
+            } catch (const std::exception& e) {
+                emit(std::format("error: {}\n", e.what()));
+            }
         } else if (cmd == "printlog" || cmd == "log") {
             if (f.size() < 2) {
                 emit("usage: printlog <node>\n");
