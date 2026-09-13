@@ -10,6 +10,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 #include <expected>
 #include <functional>
 #include <map>
@@ -36,7 +37,8 @@ struct TestAccess;
 class Store {
 public:
     // open creates (or truncates) the database file for node id in dir.
-    static std::expected<std::unique_ptr<Store>, std::string> open(const std::string& dir, const std::string& id);
+    static std::expected<std::unique_ptr<Store>, std::string> open(const std::string& dir, const std::string& id,
+                                                               bool durable = false, bool resume = false);
 
     Store(const Store&) = delete;
     Store& operator=(const Store&) = delete;
@@ -71,9 +73,15 @@ public:
     std::int64_t total() const;
 
     const std::string& path() const { return path_; }
+    void begin_event();
+    void commit_event(const std::string& id, const std::vector<std::byte>& state, bool changed = true);
+    void rollback_event();
+    std::vector<std::byte> load_state(const std::string& id);
+    void restore_modified(const std::vector<int>& ids);
 
 private:
     friend struct TestAccess;
+    friend struct DurableTestAccess;
     Store() = default;
 
     void exec(const char* sql);
@@ -88,6 +96,9 @@ private:
     std::string path_;
     std::unordered_map<int, std::int64_t> cache_;
     std::set<int> modified_;
+    bool event_active_ = false;
+    std::unordered_map<int, std::int64_t> before_cache_;
+    std::set<int> before_modified_;
 };
 
 } // namespace store

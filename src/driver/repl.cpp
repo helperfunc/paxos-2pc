@@ -1,12 +1,36 @@
+#include <algorithm>
 #include <charconv>
 #include <format>
 #include <iostream>
 #include <sstream>
 #include <string>
+#include <thread>
 
 #include "driver/driver.hpp"
 
 namespace driver {
+std::expected<void, std::string> Driver::resume_session(bool auto_mode, std::istream& in)
+{
+    auto replies = cl_->admin_all(nodes(), [](const std::string&) { msg::Message m; m.kind = msg::Kind::AdminStatus; return m; });
+    if (replies.size() != nodes().size()) { return std::unexpected("resume requires every replica's stored configuration"); }
+    const auto stored = replies.begin()->second.config;
+    for (const auto& [id, reply] : replies) {
+        const auto& c = reply.config;
+        if (reply.status == "storage_error" || c.clusters != stored.clusters || c.per_cluster != stored.per_cluster
+            || c.items != stored.items || c.start != stored.start || c.epoch != stored.epoch || c.overrides != stored.overrides) {
+            return std::unexpected("resume configuration/epoch/mapping disagreement on " + id);
+        }
+    }
+    cfg_ = stored; epoch_ = stored.epoch; cl_->set_config(stored); resume_mode_ = true;
+    // Give restored replicas time to reacquire authority and reconcile logs.
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    const auto note = settle(std::chrono::seconds(5));
+    if (!note.empty()) { print(note + "\n"); }
+    print("Resumed existing state without FLUSH. Commands: transfer S R AMT, read S, fail NODE, recover NODE, status, printdb, printbalance ID, printview, verify, quit.\n");
+    if (auto_mode) { status(); print_db(); return {}; }
+    interactive({}, false, in);
+    return {};
+}
 namespace {
 
 constexpr const char* kHelp =
@@ -164,6 +188,39 @@ void Driver::interactive(const std::vector<testcase::Set>& sets, bool auto_mode,
             continue;
         }
         const std::string cmd = lower(f[0]);
+        if (resume_mode_ && (cmd == "fail" || cmd == "recover")) {
+            const auto registered = nodes();
+            if (f.size() != 2 || std::find(registered.begin(), registered.end(), f[1]) == registered.end()) {
+                print("usage: fail NODE or recover NODE (registered node ID required)\n"); continue;
+            }
+            msg::Message request;
+            request.kind = cmd == "fail" ? msg::Kind::AdminFail : msg::Kind::AdminRecover;
+            const auto reply = cl_->admin(f[1], request);
+            if (!reply) { print("error: " + reply.error() + "\n"); }
+            else if (!reply->ok) { print("error: " + reply->text + "\n"); }
+            else {
+                cfg_.live[f[1]] = cmd == "recover";
+                cl_->set_live(cfg_.live);
+                print(cmd + " " + f[1] + ": " + reply->text + "\n");
+            }
+            continue;
+        }
+        if (resume_mode_ && (cmd == "next" || cmd == "n" || cmd == "run" || cmd == "bench" || cmd == "benchmark"
+            || cmd == "reshard" || cmd == "printreshard")) {
+            print("resume mode does not reset or redistribute saved state; start a fresh run explicitly\n"); continue;
+        }
+        if (resume_mode_ && (cmd == "transfer" || cmd == "read")) {
+            const bool read = cmd == "read";
+            int sender = 0, receiver = 0, amount = 0;
+            if (f.size() != (read ? 2u : 4u) || !to_int(f[1], sender)
+                || (!read && (!to_int(f[2], receiver) || !to_int(f[3], amount)))
+                || sender < 1 || sender > cfg_.items || (!read && (receiver < 1 || receiver > cfg_.items || amount <= 0))) {
+                print("usage: transfer S R AMT or read S\n"); continue;
+            }
+            const auto result = cl_->submit(sender, receiver, amount, read);
+            print(std::format("{} {} balance={} request={}\n", cmd, result.status, result.balance, result.txn.id));
+            continue;
+        }
         if (cmd == "next" || cmd == "n" || cmd == "run") {
             if (i >= sets.size()) {
                 print("no sets left\n");

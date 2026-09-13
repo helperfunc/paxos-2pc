@@ -6,7 +6,8 @@
 
 namespace store {
 
-std::expected<std::unique_ptr<Store>, std::string> Store::open(const std::string& dir, const std::string& id)
+std::expected<std::unique_ptr<Store>, std::string> Store::open(const std::string& dir, const std::string& id,
+                                                           bool durable, bool resume)
 {
     std::error_code ec;
     std::filesystem::create_directories(dir, ec);
@@ -14,30 +15,39 @@ std::expected<std::unique_ptr<Store>, std::string> Store::open(const std::string
         return std::unexpected("store: creating data directory: " + ec.message());
     }
     const std::string path = (std::filesystem::path(dir) / (id + ".db")).string();
-    std::filesystem::remove(path, ec);
-    if (ec) {
-        return std::unexpected("store: resetting " + path + ": " + ec.message());
+    if (!resume) {
+        for (const auto& suffix : {"", "-wal", "-shm"}) {
+            std::filesystem::remove(path + suffix, ec);
+            if (ec) { return std::unexpected("store: resetting " + path + ": " + ec.message()); }
+        }
+    } else if (!std::filesystem::is_regular_file(path)) {
+        return std::unexpected("store: resume database does not exist: " + path);
     }
 
     std::unique_ptr<Store> s(new Store());
     s->path_ = path;
-    if (sqlite3_open(path.c_str(), &s->db_) != SQLITE_OK) {
+    if (sqlite3_open_v2(path.c_str(), &s->db_, SQLITE_OPEN_READWRITE | (resume ? 0 : SQLITE_OPEN_CREATE), nullptr) != SQLITE_OK) {
         const std::string err = s->db_ != nullptr ? sqlite3_errmsg(s->db_) : "out of memory";
         return std::unexpected("store: opening " + path + ": " + err);
     }
     try {
-        // These settings support the assignment's retained-process F/R
-        // simulation. They do not provide process or OS crash recovery.
-        s->exec("PRAGMA synchronous=OFF;");
-        s->exec("PRAGMA journal_mode=MEMORY;");
+        // Durability is opt-in; defaults retain the assignment F/R model.
+        s->exec(durable || resume ? "PRAGMA journal_mode=WAL;" : "PRAGMA journal_mode=MEMORY;");
+        s->exec(durable || resume ? "PRAGMA synchronous=FULL;" : "PRAGMA synchronous=OFF;");
         s->exec("PRAGMA locking_mode=EXCLUSIVE;");
         s->exec("PRAGMA temp_store=MEMORY;");
-        s->exec("CREATE TABLE IF NOT EXISTS balances(id INTEGER PRIMARY KEY, balance INTEGER NOT NULL);");
+        if (!resume) {
+            s->exec("CREATE TABLE balances(id INTEGER PRIMARY KEY, balance INTEGER NOT NULL);");
+            if (durable) { s->exec("CREATE TABLE durable_state(slot INTEGER PRIMARY KEY CHECK(slot=1), node TEXT NOT NULL, version INTEGER NOT NULL, state BLOB NOT NULL, checksum TEXT NOT NULL);"); }
+        }
         s->check(sqlite3_prepare_v2(s->db_, "INSERT INTO balances(id, balance) VALUES(?1, ?2) "
                                           "ON CONFLICT(id) DO UPDATE SET balance=excluded.balance;",
                                    -1, &s->put_, nullptr), SQLITE_OK, "preparing write");
         s->check(sqlite3_prepare_v2(s->db_, "DELETE FROM balances WHERE id=?1;", -1, &s->del_, nullptr),
                  SQLITE_OK, "preparing delete");
+        if (resume) {
+            for (const auto& [item, value] : s->snapshot()) { s->cache_[item] = value; }
+        }
     } catch (const Error& e) {
         return std::unexpected(e.what());
     }
@@ -67,6 +77,7 @@ void Store::exec(const char* sql)
 
 void Store::transaction(const std::function<void()>& action)
 {
+    if (event_active_) { action(); return; }
     exec("BEGIN;");
     try {
         action();
@@ -199,6 +210,84 @@ std::int64_t Store::total() const
         sum += value;
     }
     return sum;
+}
+
+namespace {
+std::string checksum(const std::vector<std::byte>& bytes)
+{
+    std::uint64_t value = 14695981039346656037ULL;
+    for (const auto byte : bytes) { value = (value ^ std::to_integer<unsigned char>(byte)) * 1099511628211ULL; }
+    return std::to_string(value);
+}
+}
+
+void Store::begin_event()
+{
+    if (event_active_) { throw Error("nested durable event"); }
+    before_cache_ = cache_;
+    before_modified_ = modified_;
+    exec("BEGIN IMMEDIATE;");
+    event_active_ = true;
+}
+
+void Store::commit_event(const std::string& id, const std::vector<std::byte>& state, bool changed)
+{
+    if (!event_active_) { throw Error("no durable event"); }
+    if (state.empty() || state.size() > 64 * 1024 * 1024) { throw Error("invalid durable state size"); }
+    if (changed) {
+        sqlite3_stmt* raw = nullptr;
+        const int prepared = sqlite3_prepare_v2(db_, "INSERT INTO durable_state VALUES(1,?1,1,?2,?3) ON CONFLICT(slot) DO UPDATE SET node=excluded.node,version=excluded.version,state=excluded.state,checksum=excluded.checksum;", -1, &raw, nullptr);
+        std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(raw, sqlite3_finalize);
+        check(prepared, SQLITE_OK, "preparing durable state");
+        const auto sum = checksum(state);
+        check(sqlite3_bind_text(raw, 1, id.c_str(), -1, SQLITE_TRANSIENT), SQLITE_OK, "binding durable identity");
+        check(sqlite3_bind_blob64(raw, 2, state.data(), state.size(), SQLITE_TRANSIENT), SQLITE_OK, "binding durable state");
+        check(sqlite3_bind_text(raw, 3, sum.c_str(), -1, SQLITE_TRANSIENT), SQLITE_OK, "binding durable checksum");
+        check(sqlite3_step(raw), SQLITE_DONE, "writing durable state");
+    }
+    exec("COMMIT;");
+    event_active_ = false;
+    before_cache_.clear();
+    before_modified_.clear();
+}
+
+void Store::rollback_event()
+{
+    if (!event_active_) { return; }
+    sqlite3_reset(put_);
+    sqlite3_reset(del_);
+    const int result = sqlite3_get_autocommit(db_) ? SQLITE_OK : sqlite3_exec(db_, "ROLLBACK;", nullptr, nullptr, nullptr);
+    cache_.swap(before_cache_);
+    modified_.swap(before_modified_);
+    event_active_ = false;
+    check(result, SQLITE_OK, "rolling back durable event");
+}
+
+std::vector<std::byte> Store::load_state(const std::string& id)
+{
+    sqlite3_stmt* raw = nullptr;
+    const int prepared = sqlite3_prepare_v2(db_, "SELECT node,version,state,checksum FROM durable_state WHERE slot=1;", -1, &raw, nullptr);
+    std::unique_ptr<sqlite3_stmt, decltype(&sqlite3_finalize)> query(raw, sqlite3_finalize);
+    check(prepared, SQLITE_OK, "preparing resume state");
+    check(sqlite3_step(raw), SQLITE_ROW, "reading resume state");
+    if (sqlite3_column_type(raw, 0) != SQLITE_TEXT || sqlite3_column_type(raw, 2) != SQLITE_BLOB
+        || sqlite3_column_type(raw, 3) != SQLITE_TEXT || sqlite3_column_int(raw, 1) != 1
+        || id != reinterpret_cast<const char*>(sqlite3_column_text(raw, 0))) {
+        throw Error("durable state identity/version is invalid");
+    }
+    const int length = sqlite3_column_bytes(raw, 2);
+    if (length <= 0 || length > 64 * 1024 * 1024) { throw Error("invalid durable state size"); }
+    const auto* bytes = static_cast<const std::byte*>(sqlite3_column_blob(raw, 2));
+    std::vector<std::byte> state(bytes, bytes + length);
+    if (checksum(state) != reinterpret_cast<const char*>(sqlite3_column_text(raw, 3))) {
+        throw Error("durable state checksum mismatch");
+    }
+    return state;
+}
+
+void Store::restore_modified(const std::vector<int>& ids)
+{
+    modified_ = {ids.begin(), ids.end()};
 }
 
 } // namespace store

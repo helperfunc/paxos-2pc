@@ -34,6 +34,7 @@ Duration backoff(int n)
 
 Client::Client(Options o) : opts_(std::move(o)), cfg_(opts_.config)
 {
+    if (opts_.fresh_incarnation) { incarnation_ = std::to_string(rng()()) + ":" + std::to_string(rng()()) + ":"; }
     if (opts_.retries <= 0) {
         opts_.retries = 4;
     }
@@ -226,7 +227,7 @@ msg::Txn Client::next_txn_at(int sender, int receiver, std::int64_t amount, bool
 {
     const std::int64_t ts = ++seq_;
     msg::Txn t;
-    t.id = std::string(kEndpoint) + ":" + std::to_string(ts);
+    t.id = std::string(kEndpoint) + ":" + incarnation_ + std::to_string(ts);
     t.sender = sender;
     t.receiver = receiver;
     t.amount = amount;

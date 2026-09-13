@@ -111,6 +111,74 @@ handle, never by image name.
 | `--decision-retry MS` | 500 | how often an in-doubt participant asks the coordinator cluster for the decision (section 5) |
 | `--verbose` | off | protocol logging on the replicas |
 | `--data DIR` | `data` | where the SQLite files live |
+| `--durable` | off | fresh learning run with SQLite WAL/FULL and atomic persistent protocol state |
+| `--resume` | off | reopen existing durable state; recovery and inspection without CSV replay or FLUSH |
+
+### Durable restart learning mode
+
+The default remains the assignment's fresh database, retained-process F/R,
+and FLUSH before every test set. To preserve a selected set across actual
+process termination, use a separate data directory:
+
+```
+build\shardbank_cpp.exe run --durable --data durable-data --tests tests\testcases.csv --sets 1 --auto
+build\shardbank_cpp.exe run --resume --data durable-data --auto
+build\shardbank_cpp.exe run --resume --data durable-data
+```
+
+`--durable` starts fresh and therefore replaces old data in that directory.
+`--resume` implies durability and refuses missing, incompatible, or corrupt
+state. It reads the saved layout before starting any replica; omitted
+`--clusters`, `--per-cluster`, and `--items` adopt that layout, while explicit
+values must agree. Every replica must have matching topology, epoch, and
+shard mapping. A standalone `node --resume` also restores before opening its
+network listener; supply its peer/client addresses as usual.
+
+Resume never loads CSV input, repeats a completed set, or automatically
+flushes. `--resume --auto` allows a bounded recovery interval, reports any
+remaining work, and prints status and modified balances. The interactive
+session provides `transfer S R AMT`, `read S`, `fail NODE`, `recover NODE`,
+and the diagnostic commands. Failure and recovery retain the durable data;
+`recover NODE` can reconnect a replica whose saved state was failed. The
+benchmark, CSV execution, and reshard commands are disabled there. Each
+durable client session uses a fresh random request-ID incarnation. A retry
+of an existing request ID returns its stored outcome without executing again.
+Durable runs with several CSV sets still FLUSH at each set boundary: only
+the latest set remains available for restart.
+
+SQLite uses `journal_mode=WAL` and `synchronous=FULL` in this mode. Each
+message or timer event opens one database transaction; balance writes join
+that transaction along with a versioned, checksummed snapshot of the node's
+protocol and application state. Transport messages and administrative
+success replies are buffered until commit. A failed commit rolls back both
+the balance cache and node state, drops those messages, and pauses the node.
+The snapshot includes highest promised/issued ballots, accepted and chosen
+entries from both Paxos rounds, execution/deduplication outcomes, prepared
+undo deltas and locks, pending coordinator/participant work, and read-probe
+IDs. On restart it restores that state, creates fresh retry deadlines, and
+reacquires leadership; previous quorum votes and read certificates provide
+no authority after restart.
+
+SQLite's WAL is the database's physical crash-recovery journal. The
+application undo WAL is the separate `transaction -> applied deltas` state
+used to undo a prepared 2PC transaction after a chosen ABORT. Both are
+committed together with the provisional balances. A restarted prepared
+participant keeps its locks and asks for the coordinator's decision; elapsed
+time cannot authorize an abort.
+
+This is an intentionally simple full-snapshot learning implementation, with
+a 64 MiB snapshot limit and no compaction. It needs intact local databases
+and eventual cluster majorities. It does not recover loss of database files,
+provide operator-driven repair, or make multi-node resharding atomic across
+a crash. Inconsistent saved mappings cause resume to refuse startup, but
+matching mappings alone do not prove migration finished: interrupted
+movement may leave staged or stale rows requiring manual inspection and
+cleanup. CSV position and interrupted multi-node FLUSH orchestration are
+also outside recovery. The
+historical performance tables below use the assignment defaults, not this
+mode. Run `build\shardbank_tests.exe --test-suite=durable` for tests that kill
+child processes at SQLite commit and dependent-message boundaries, reopen
+their databases, and verify atomic recovery and duplicate handling.
 
 `--auto --summary` prints, per set, the `=== set N ===` heading with the
 outcome of every row and the `set wall time ..., X/Y committed` line, then the
@@ -348,8 +416,8 @@ hold locks).
 
 ## 4. Locks and the write-ahead log
 
-* The lock table is `item -> transaction id`, held in memory, exclusive locks
-  only.
+* The lock table is `item -> transaction id`, exclusive locks only. It is
+  persisted with the node snapshot in optional durable mode.
 * The **leader** takes the locks when it decides to propose, which is also the
   order in which it assigns sequence numbers; **replicas** take them when the
   entry executes. Both therefore see the same conflicts, and the leader's view
@@ -363,11 +431,12 @@ hold locks).
   or leaves the database untouched (`failed`), releasing both locks either way.
 * Cross-shard: the coordinator keeps the lock on the sender and the participant
   the lock on the receiver from the `P` entry until the `C`/`A` entry executes.
-* The WAL is `transaction id -> {item: applied delta}`, also in memory. The
+* The WAL is `transaction id -> {item: applied delta}`, in memory by default. The
   prepare round writes it, a commit deletes it, an abort applies the negated
   deltas and then deletes it. These records survive the assignment's F/R
   commands because section 5.4 explicitly permits disconnecting a running
   process. The assignment does not separately specify durable WAL files.
+  Optional durable mode stores it atomically with the prepare balance update.
 * SQLite failures stop the affected replica's protocol work and timers. An
   unexecuted chosen entry is retained; failed undo retains its WAL and locks.
   `R(ni)` does not clear a storage fault. Only a successful explicit FLUSH
@@ -696,11 +765,11 @@ path, which does not cross clusters, is unaffected.
 does not fsync on every commit, so an operating-system crash could lose the tail
 of the balance updates or damage the database. Section 5.4 permits simulated
 disconnection of a running node, preserving its memory for F/R recovery, and
-requires a complete FLUSH between sets. This implementation supports that
-simulation; it does not support restarting a killed process. Durable restart
-would also require preserved databases, durable Paxos acceptor state and 2PC
-decisions/undo state, and reconstruction of in-doubt transactions and locks.
-Changing the SQLite pragmas alone would not supply that recovery protocol.
+requires a complete FLUSH between sets. These remain the default settings.
+The optional durable restart learning mode in section 1 preserves databases,
+Paxos acceptor state, 2PC decisions/undo state, and in-doubt transactions and
+locks. Its synced event transactions are additional work, so the historical
+default-mode measurements do not describe its performance.
 
 ---
 
@@ -784,13 +853,15 @@ request as required.
   retransmissions cover it.
 * **SQLite instead of bbolt.** One database file per node under `data/`, table
   `balances(id INTEGER PRIMARY KEY, balance INTEGER)`, opened with
-  `synchronous=OFF`, `journal_mode=MEMORY` and `locking_mode=EXCLUSIVE`, with
+  default `synchronous=OFF`, `journal_mode=MEMORY` and `locking_mode=EXCLUSIVE`, with
   prepared statements reused and every commit's writes applied inside one
   transaction. A flush deletes and re-seeds the table in a single transaction.
   Protocol reads use an in-memory image updated after successful transactions.
   PrintBalance, PrintDB, AdminStatus, and exports query SQLite directly.
   A database error rolls back the write and pauses protocol work on that
   replica until a successful FLUSH; failed undo retains its WAL and locks.
+  Optional durable mode instead uses WAL/FULL and encloses all event writes
+  and the node snapshot in one transaction before releasing any messages.
 * **Skipped transactions get a reply; new submissions require an explicit option.**
   The specification says the leader "simply skips" a transfer whose records are
   locked. The transaction is indeed never proposed and consumes no sequence
@@ -848,10 +919,11 @@ request as required.
   flush that starts the next set clears them.  An earlier version aborted
   unilaterally after 3 s to keep the sets terminating, which could undo a
   transfer the coordinator had already committed.
-* **The lock table and undo WAL are in memory.** Balances live in SQLite, but
-  startup recreates that database. F/R retains the process as permitted by
-  section 5.4; killed-process recovery and the papers' stable-storage failure
-  model are outside this implementation. Neither is claimed as implemented.
+* **Durability is opt-in.** Default startup recreates the database and F/R
+  retains the process as permitted by section 5.4. Only `--durable` followed
+  by `--resume` supports the process-restart learning extension described in
+  section 1. Full snapshots grow with the log, and interrupted resharding
+  still requires manual investigation of disagreeing saved mappings.
 * **Only exclusive locks.** Read-only transactions do not take locks; they wait
   for the record to be unlocked instead.
 * **The resharding movement is offline.** It assumes no transaction is in

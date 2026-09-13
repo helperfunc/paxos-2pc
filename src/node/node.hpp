@@ -53,6 +53,8 @@ struct Options {
     std::string id;
     std::string dir = "data";
     bool verbose = false;
+    bool durable = false;
+    bool resume = false;
     Timers timers;
     msg::Config config;
 };
@@ -156,6 +158,10 @@ public:
     std::unique_ptr<store::Store> db_;
     bool failed_ = false;
     std::string storage_fault_; // latched until a successful explicit FLUSH
+    bool durable_ = false;
+    bool durable_event_ = false;
+    bool shutdown_pending_ = false;
+    std::vector<msg::Message> durable_sends_;
 
     // --- Multi-Paxos ---
     msg::Ballot promised_; // highest ballot promised
@@ -213,6 +219,11 @@ public:
     // ---------------------------------------------------------- protocol ---
     void handle(msg::Message& m);
     void tick();
+    void handle_impl(msg::Message& m);
+    void tick_impl();
+    void durable_event(const std::function<void()>& action, const msg::Message* request = nullptr);
+    std::vector<std::byte> encode_state() const;
+    void restore_state(const std::vector<std::byte>& state, bool restart);
     void reset(const msg::Config& cfg);
     void fail_storage(const std::string& error);
     bool owns(int id) const { return cfg_.cluster_of(id) == cl_; }

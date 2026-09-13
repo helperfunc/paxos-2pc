@@ -187,6 +187,7 @@ public:
 
     // interactive runs the prompt loop, or every selected set in auto mode.
     void interactive(const std::vector<testcase::Set>& sets, bool auto_mode, std::istream& in);
+    std::expected<void, std::string> resume_session(bool auto_mode, std::istream& in);
 
     // level_of reports the consistency level a command runs at: the one the
     // CSV row named, or the driver's default.
@@ -222,6 +223,7 @@ private:
     std::string lvl_;      // default consistency level for rows that name none
     msg::Config cfg_;
     int epoch_ = 0;
+    bool resume_mode_ = false;
     Sections sec_ = Sections::at_prompt(); // what run_set prints of a set
 
     // last_ is the last run of any kind, which is what `performance` reports;

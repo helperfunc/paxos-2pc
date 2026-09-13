@@ -38,6 +38,7 @@ add_library(shardbank_core STATIC
   src/store/store.cpp
   src/transport/transport.cpp
   src/node/node.cpp
+  src/node/durable.cpp
   src/node/paxos.cpp
   src/node/exec.cpp
   src/node/twopc.cpp
@@ -76,6 +77,7 @@ add_executable(shardbank_tests
   test/test_testcase.cpp
   test/test_store.cpp
   test/test_storage_fault.cpp
+  test/test_durable.cpp
   test/test_transport.cpp
   test/test_bench.cpp
   test/test_bench_bounds.cpp
@@ -103,10 +105,12 @@ add_dependencies(shardbank_tests shardbank)
 add_test(NAME unit COMMAND shardbank_tests --test-suite=unit)
 add_test(NAME system COMMAND shardbank_tests --test-suite=system)
 add_test(NAME process COMMAND shardbank_tests --test-suite=process)
+add_test(NAME durable COMMAND shardbank_tests --test-suite=durable)
 # The baseline comparison replays whole test files with the production
 # timers, so it is a test of its own rather than part of the system suite.
 add_test(NAME baseline COMMAND shardbank_tests --test-suite=baseline)
 set_tests_properties(unit PROPERTIES TIMEOUT 300)
 set_tests_properties(system PROPERTIES TIMEOUT 1800)
 set_tests_properties(process PROPERTIES TIMEOUT 600)
+set_tests_properties(durable PROPERTIES TIMEOUT 600)
 set_tests_properties(baseline PROPERTIES TIMEOUT 1800)

@@ -72,6 +72,7 @@ struct Options {
     // retry_locked bounds how often submit re-sends a transfer that was
     // refused because a record was locked.  Zero disables the behaviour.
     int retry_locked = 0;
+    bool fresh_incarnation = false; // durable sessions must not reuse old request IDs
 };
 
 struct Stats {
@@ -183,6 +184,7 @@ private:
 
     std::atomic<std::int64_t> seq_{0};
     std::atomic<std::int64_t> req_id_{0};
+    std::string incarnation_;
 
     mutable std::mutex stat_mu_;
     std::vector<Duration> latencies_;

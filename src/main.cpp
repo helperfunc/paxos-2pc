@@ -36,7 +36,8 @@ void usage()
                "  shardbank_cpp node --id nI --listen HOST:PORT --peers n1=addr,... --client addr [options]\n"
                "  shardbank_cpp run  --tests FILE [--clusters K] [--per-cluster M] [--auto] [--summary]\n"
                "                     [--sets 1,2] [--window N] [--serial] [--retry-locked N]\n"
-               "                     [--decision-retry MS] [--default-consistency LEVEL] [--verbose]\n");
+               "                     [--decision-retry MS] [--default-consistency LEVEL] [--verbose]\n"
+               "                     [--durable | --resume] (--resume inspects existing state, no CSV/FLUSH)\n");
 }
 
 // Flags is a minimal command-line parser: "--name value", "--name=value" and
@@ -166,7 +167,15 @@ int run_node(const std::vector<std::string>& args)
     o.id = id;
     o.dir = f.str("data", "data");
     o.verbose = f.flag("verbose");
+    o.durable = f.flag("durable") || f.flag("resume");
+    o.resume = f.flag("resume");
     o.config = cfg;
+    if (o.resume) {
+        if (!f.has("clusters")) { o.config.clusters = 0; }
+        if (!f.has("per-cluster")) { o.config.per_cluster = 0; }
+        if (!f.has("items")) { o.config.items = 0; }
+        o.config.start = 0;
+    }
     if (const int d = f.number("decision-retry", 0); d > 0) {
         o.timers.decision = std::chrono::milliseconds(d);
     }
@@ -194,9 +203,9 @@ int run_driver(const std::vector<std::string>& args)
 {
     const Flags f(args);
     const std::string tests = f.str("tests", "tests/testcases.csv");
-    const int clusters = f.number("clusters", 3);
-    const int per_cluster = f.number("per-cluster", 3);
-    const int items = f.number("items", 9000);
+    int clusters = f.number("clusters", 3);
+    int per_cluster = f.number("per-cluster", 3);
+    int items = f.number("items", 9000);
     const bool auto_mode = f.flag("auto");
     // --summary shortens the report --auto writes after each set; it has
     // nothing to say at the prompt, which prints a section when asked for it.
@@ -206,6 +215,38 @@ int run_driver(const std::vector<std::string>& args)
     const int retry_locked = f.number("retry-locked", 0);
     const bool verbose = f.flag("verbose");
     const std::string data_dir = f.str("data", "data");
+    const bool resume = f.flag("resume");
+    const bool durable = f.flag("durable") || resume;
+    if (resume && (f.has("tests") || f.has("sets"))) {
+        std::print(std::cerr, "resume is a recovery/inspection session; do not supply --tests or --sets\n");
+        return 1;
+    }
+    msg::Config restored;
+    if (resume) {
+        // Read every replica before starting any process. Omitted geometry
+        // flags adopt the saved layout; explicit flags must agree with it.
+        node::Options probe;
+        probe.id = "n1"; probe.dir = data_dir; probe.resume = true;
+        probe.config.clusters = f.has("clusters") ? clusters : 0;
+        probe.config.per_cluster = f.has("per-cluster") ? per_cluster : 0;
+        probe.config.items = f.has("items") ? items : 0;
+        probe.config.start = 0;
+        auto first = node::Node::create(probe);
+        if (!first) { std::print(std::cerr, "shardbank: resume preflight: {}\n", first.error()); return 1; }
+        restored = (*first)->cfg_;
+        first->reset();
+        clusters = restored.clusters; per_cluster = restored.per_cluster; items = restored.items;
+        probe.config = restored;
+        for (int i = 2; i <= clusters * per_cluster; ++i) {
+            probe.id = msg::node_id(i);
+            auto replica = node::Node::create(probe);
+            if (!replica) { std::print(std::cerr, "shardbank: resume preflight {}: {}\n", probe.id, replica.error()); return 1; }
+            const auto& saved = (*replica)->cfg_;
+            if (saved.epoch != restored.epoch || saved.overrides != restored.overrides) {
+                std::print(std::cerr, "shardbank: resume preflight {}: epoch/mapping disagreement\n", probe.id); return 1;
+            }
+        }
+    }
     // The period of the two-phase commit termination protocol, in
     // milliseconds; it is handed to every replica the driver spawns.
     const int decision_retry = f.number(
@@ -221,7 +262,7 @@ int run_driver(const std::vector<std::string>& args)
         return 1;
     }
 
-    auto sets = testcase::load(tests);
+    auto sets = resume ? std::expected<std::vector<testcase::Set>, std::string>(std::vector<testcase::Set>{}) : testcase::load(tests);
     if (!sets) {
         std::print(std::cerr, "shardbank: {}\n", sets.error());
         return 1;
@@ -288,6 +329,7 @@ int run_driver(const std::vector<std::string>& args)
         if (verbose) {
             a.push_back("--verbose");
         }
+        if (durable) { a.push_back(resume ? "--resume" : "--durable"); }
         if (auto ok = fleet.spawn(exe, a); !ok) {
             std::print(std::cerr, "shardbank: {}\n", ok.error());
             fleet.kill_all();
@@ -300,9 +342,11 @@ int run_driver(const std::vector<std::string>& args)
     cfg.per_cluster = per_cluster;
     cfg.items = items;
     cfg.start = 10;
+    if (resume) { cfg = restored; }
     client::Options co;
     co.config = cfg;
     co.retry_locked = retry_locked;
+    co.fresh_incarnation = durable;
     client::Client cl(co);
     auto tr = transport::Tcp::create(client::kEndpoint,
                                      std::format("{}:{}", driver::kHost, driver::kClientPort), addrs,
@@ -331,7 +375,11 @@ int run_driver(const std::vector<std::string>& args)
     } else {
         std::print("shardbank: {} clusters x {} nodes, {} data items, window {}\n", clusters, per_cluster,
                    items, serial ? 1 : (window > 0 ? window : 1));
-        d.interactive(*sets, auto_mode, std::cin);
+        if (resume) {
+            if (const auto resumed = d.resume_session(auto_mode, std::cin); !resumed) {
+                std::print(std::cerr, "shardbank: {}\n", resumed.error()); rc = 1;
+            }
+        } else { d.interactive(*sets, auto_mode, std::cin); }
     }
     // Shut the node processes down before the transport, otherwise the
     // listener's reader threads would still be blocked on live peers.

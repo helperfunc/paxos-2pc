@@ -13,7 +13,7 @@ std::expected<std::unique_ptr<Node>, std::string> Node::create(Options o)
     if (idx == 0) {
         return std::unexpected("node: bad id \"" + o.id + "\"");
     }
-    auto db = store::Store::open(o.dir, o.id);
+    auto db = store::Store::open(o.dir, o.id, o.durable || o.resume, o.resume);
     if (!db) {
         return std::unexpected(db.error());
     }
@@ -24,8 +24,21 @@ std::expected<std::unique_ptr<Node>, std::string> Node::create(Options o)
     n->dir_ = o.dir;
     n->verbose_ = o.verbose;
     n->db_ = std::move(*db);
+    n->durable_ = o.durable || o.resume;
     try {
-        n->reset(o.config);
+        if (o.resume) {
+            n->restore_state(n->db_->load_state(o.id), true);
+            if ((o.config.clusters > 0 && n->cfg_.clusters != o.config.clusters)
+                || (o.config.per_cluster > 0 && n->cfg_.per_cluster != o.config.per_cluster)
+                || (o.config.items > 0 && n->cfg_.items != o.config.items)
+                || (o.config.start > 0 && n->cfg_.start != o.config.start)) {
+                return std::unexpected("resume configuration differs from stored topology");
+            }
+        } else if (n->durable_) {
+            n->db_->begin_event();
+            n->reset(o.config);
+            n->db_->commit_event(n->id_, n->encode_state());
+        } else { n->reset(o.config); }
     } catch (const store::Error& e) {
         return std::unexpected(e.what());
     }
@@ -158,6 +171,7 @@ void Node::send(const std::string& to, msg::Message m)
     m.to = to;
     m.cluster = cl_;
     m.epoch = cfg_.epoch;
+    if (durable_event_) { durable_sends_.push_back(std::move(m)); return; }
     tr_->send(to, std::move(m));
 }
 
@@ -172,6 +186,7 @@ void Node::send_admin(const std::string& to, msg::Message m)
     m.to = to;
     m.cluster = cl_;
     m.epoch = cfg_.epoch;
+    if (durable_event_) { durable_sends_.push_back(std::move(m)); return; }
     tr_->send(to, std::move(m));
 }
 
@@ -193,7 +208,13 @@ void Node::broadcast_cluster(int cl, const msg::Message& m)
 }
 
 // handle dispatches one message.  It runs on the loop thread.
-void Node::handle(msg::Message& m) try
+void Node::handle(msg::Message& m)
+{
+    if (durable_) { durable_event([&] { handle_impl(m); }, &m); }
+    else { handle_impl(m); }
+}
+
+void Node::handle_impl(msg::Message& m) try
 {
     if (msg::is_admin(m.kind)) {
         handle_admin(m);
@@ -233,12 +254,19 @@ void Node::handle(msg::Message& m) try
     default: break;
     }
 } catch (const store::Error& e) {
+    if (durable_) { throw; }
     fail_storage(e.what());
 }
 
 // tick drives every timer: elections, heartbeats, ACCEPT retransmission, the
 // 2PC coordinator deadlines and deferred read-only replies.
-void Node::tick() try
+void Node::tick()
+{
+    if (durable_) { durable_event([&] { tick_impl(); }); }
+    else { tick_impl(); }
+}
+
+void Node::tick_impl() try
 {
     if (failed_ || !storage_fault_.empty()) {
         // The timers of a failed node are stopped so its ballot cannot grow
@@ -279,6 +307,7 @@ void Node::tick() try
     tick_participants(now);
     tick_reads(now);
 } catch (const store::Error& e) {
+    if (durable_) { throw; }
     fail_storage(e.what());
 }
 
@@ -313,7 +342,7 @@ void Node::replay_pending()
 
 void Node::buffer(const msg::Message& m)
 {
-    if (pending_.size() > 4096) {
+    if (pending_.size() >= 4096) {
         return;
     }
     pending_.push_back(m);
@@ -382,6 +411,7 @@ void Node::handle_admin(const msg::Message& m) try
         rep.views = views_;
         break;
     case msg::Kind::AdminStatus: {
+        rep.config = cfg_;
         rep.leader = leader_;
         rep.ballot = ballot_;
         rep.seq = last_exec_;
@@ -449,6 +479,7 @@ void Node::handle_admin(const msg::Message& m) try
         break;
     case msg::Kind::AdminShutdown:
         send_admin(m.from, rep);
+        if (durable_event_) { shutdown_pending_ = true; return; }
         std::thread([] {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             std::exit(0);
@@ -458,6 +489,7 @@ void Node::handle_admin(const msg::Message& m) try
     }
     send_admin(m.from, std::move(rep));
 } catch (const store::Error& e) {
+    if (durable_) { throw; }
     fail_storage(e.what());
     msg::Message rep;
     rep.kind = msg::Kind::AdminReply;
