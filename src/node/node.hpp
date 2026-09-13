@@ -36,7 +36,8 @@ enum class Status : int {
 std::string status_label(Status s);
 
 inline constexpr int kMaxEvents = 4000;
-inline constexpr std::chrono::milliseconds kMaxTimeout{8000};
+inline constexpr int kSequenceWindow = 200;
+std::chrono::milliseconds backed_off_timeout(std::chrono::milliseconds base, int rounds);
 
 // kDefaultCheckpointPeriod is zero, which disables checkpointing. It is a bonus
 // feature and a bonus feature may not change the output of a plain run, so it
@@ -80,6 +81,8 @@ struct Instance {
   msg::PrePreparePtr prepared_pre_prep;
   std::vector<msg::PreparePtr> prepared_proof;
   msg::Sig prepared_sig;
+  msg::PreparePtr fast_vote;
+  msg::PrePreparePtr fast_pre_prep;
 
   bool sent_prepare = false;
   bool sent_commit = false;
@@ -114,6 +117,12 @@ struct Snapshot {
 // CheckpointState is the replica's whole checkpointing sub-state. A period of
 // zero means checkpointing is off, which is what a replica flushed without
 // --checkpoint-period gets.
+struct StateTransfer {
+  std::string digest;
+  std::set<std::string> donors;
+  common::Loop::TimerId timer = 0;
+};
+
 struct CheckpointState {
   int period = 0;
   // own[n] is this replica's own checkpoint at n, msgs[n][i] every CHECKPOINT
@@ -125,9 +134,8 @@ struct CheckpointState {
   int stable_seq = 0;
   std::string stable_dig;
   std::vector<msg::CheckpointPtr> stable_cert;
-  // fetching holds the sequence numbers with a STATE-REQUEST outstanding, so
-  // that a replica does not ask every peer twice.
-  std::set<int> fetching;
+  // Each outstanding attempt can expire and reconsider the available donors.
+  std::map<int, std::shared_ptr<StateTransfer>> fetching;
   std::vector<std::string> transfers;
 };
 
@@ -184,6 +192,10 @@ class Node {
   std::size_t applied_count() const { return applied_.size(); }
   std::size_t pending_count() const { return pending_.size(); }
   int consecutive_rounds() const { return consecutive_; }
+  bool view_change_timer_armed() const { return timer_armed_; }
+  int view_change_timer_generation() const { return timer_gen_; }
+  int view_change_target() const { return vc_target_; }
+  bool awaiting_view_progress() const { return awaiting_view_progress_; }
 
   // Signer produces the signature over a message body. A Byzantine replica
   // running the sign attack hands build_o one that corrupts what it signs.
@@ -203,6 +215,7 @@ class Node {
   bool fast_path_of(int seq) const;
   // prepared_certificates is the P set a VIEW-CHANGE above min_s would carry.
   std::vector<msg::Prepared> prepared_certificates(int min_s) const { return prepared_set(min_s); }
+  std::vector<msg::FastPrepared> fast_prepared_certificates(int min_s) const { return fast_prepared_set(min_s); }
 
   // Checkpointing accessors used by the tests, all from run_on.
   int last_executed() const { return last_exec_; }
@@ -242,9 +255,12 @@ class Node {
   void send_reply(const ExecResult& res, bool read_only);
   void add_pending(const msg::RequestPtr& req);
   void remove_pending(const std::string& digest);
+  bool cached_result(const msg::Request& req, const std::string& digest, ExecResult& res) const;
 
   // --- normal case
   int next_seq();
+  bool in_live_window(int seq) const;
+  void assign_pending();
   msg::PrePreparePtr make_pre_prepare(int view, int seq, const msg::RequestPtr& req) const;
   void leader_assign(const msg::RequestPtr& req);
   void adopt_own_pre_prepare(const msg::PrePreparePtr& pp);
@@ -299,6 +315,10 @@ class Node {
   void fast_path_expired(int epoch, int view, int seq);
   void apply_full_prepared(Instance& inst, std::vector<msg::PreparePtr> proof, msg::Sig sig);
   void handle_full_prepare_cert(const msg::FullPrepareCertPtr& cert);
+  void retain_fast_vote(Instance& inst, const msg::PreparePtr& pr);
+  std::vector<msg::FastPrepared> fast_prepared_set(int min_s) const;
+  bool valid_fast_prepared_set(const msg::ViewChange& vc);
+  static void merge_fast_candidates(const std::vector<msg::ViewChangePtr>& v, std::map<int, msg::Prepared>& best);
 
   // --- checkpointing (node/checkpoint.cpp)
   bool checkpointing() const;
@@ -310,6 +330,9 @@ class Node {
   void review_checkpoint(int seq);
   bool can_reach(int seq) const;
   void request_state(int seq, const std::string& dig, const std::vector<msg::CheckpointPtr>& cps);
+  void retry_state_transfer(int epoch, int seq, const std::shared_ptr<StateTransfer>& attempt);
+  void cancel_state_transfer(int seq);
+  void stop_state_transfers();
   void handle_state_request(const msg::StateRequestPtr& req);
   void handle_state_response(const msg::StateResponsePtr& resp);
   void install_state(int seq, const std::string& dig, const msg::State& st, const std::string& from);
@@ -362,9 +385,16 @@ class Node {
 
   // Protocol state.
   int view_ = 1;
+  // After NEW-VIEW, require a fresh ordered client execution before retiring
+  // the watchdog. A stable primary has no ordinary pending-request timer.
+  bool awaiting_view_progress_ = false;
   int seq_counter_ = 0;
+  // Next low slot for the Byzantine overlapping split; zero initializes it
+  // after the highest recovered/issued slot. seq_counter_ remains the high-water mark.
+  int equiv_next_base_ = 0;
   std::map<std::string, int> assigned_;  // digest -> seq, current view, leader only
   std::map<int, Instance> log_;
+  std::set<int> recovery_slots_;  // slots certified by the current installed NEW-VIEW
   int last_exec_ = 0;
   std::map<std::string, int> balances_;
   std::map<std::string, ExecResult> applied_;  // request digest -> execution result

@@ -162,6 +162,7 @@ bool Node::verify_committed_sig(int view, int seq, const std::string& digest, co
 // does not verify (tsig::combine_valid). A share that is nonsense therefore
 // costs one failed combination, not one failed run.
 bool Node::valid_prepare_vote(const msg::Prepare& pr) {
+  if (!msg::is_replica(pr.from)) return false;
   if (!threshold_) {
     if (!keys::check(pr)) {
       bad_sig("PREPARE");
@@ -179,6 +180,7 @@ bool Node::valid_prepare_vote(const msg::Prepare& pr) {
 
 // valid_commit_vote is the same for a COMMIT.
 bool Node::valid_commit_vote(const msg::Commit& cm) {
+  if (!msg::is_replica(cm.from)) return false;
   if (!threshold_) {
     if (!keys::check(cm)) {
       bad_sig("COMMIT");

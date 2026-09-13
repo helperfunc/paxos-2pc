@@ -12,6 +12,7 @@
 
 #include "bench/bench.hpp"
 #include "client/client.hpp"
+#include "common/timing.hpp"
 #include "driver/cluster.hpp"
 #include "driver/driver.hpp"
 #include "msg/msg.hpp"
@@ -338,6 +339,92 @@ TEST_CASE("run uses the configured concurrency") {
   (void)bench::run(cfg, sub);
   CHECK_MESSAGE(sub.seen_clients.size() == 4, "the workload was spread over ", sub.seen_clients.size(),
                 " client identities, want ", cfg.clients);
+}
+
+TEST_CASE("unissued benchmark rows are excluded from issued outcomes and measurements") {
+  class PartialSubmitter final : public bench::Submitter {
+   public:
+    bool omit_skipped = false;
+    int issued_hot = 0;
+    std::vector<client::Outcome> submit(const std::vector<bench::Op>& ops,
+                                      const std::vector<std::string>&) override {
+      std::vector<client::Outcome> out(omit_skipped ? 3 : ops.size());
+      for (std::size_t i = 0; i < out.size(); ++i) {
+        out[i].ok = i < 2;
+        out[i].result = i == 1 ? "FAILED (insufficient checking)" : "SUCCESS";
+        out[i].skipped = i >= 3;
+        out[i].attempts = i < 3 ? 1 : 0;
+        out[i].latency = std::chrono::microseconds(i < 2 ? 100 : 999999);
+        if (i < 3 && ops[i].hot) ++issued_hot;
+      }
+      return out;
+    }
+  } sub;
+  SUBCASE("explicit skipped outcomes") { sub.omit_skipped = false; }
+  SUBCASE("missing outcomes were never issued") { sub.omit_skipped = true; }
+  bench::Config cfg;
+  cfg.ops = 80;
+  const auto res = bench::run(cfg, sub);
+  CHECK(res.issued == 3);
+  CHECK(res.succeeded == 1);
+  CHECK(res.failed == 1);
+  CHECK(res.no_reply == 1);
+  CHECK(res.skipped == 77);
+  CHECK(res.failure_rate() == doctest::Approx(2.0 / 3.0));
+  CHECK(res.hot_hits == sub.issued_hot);
+  CHECK(res.measured_hot_fraction() == doctest::Approx(static_cast<double>(sub.issued_hot) / 3.0));
+  CHECK(res.mean == std::chrono::microseconds(100));
+  CHECK(res.p99 == std::chrono::microseconds(100));
+  int issued = 0;
+  int skipped = 0;
+  for (const auto& st : res.by_type) {
+    CHECK(st.issued == st.succeeded + st.failed + st.no_reply);
+    issued += st.issued;
+    skipped += st.skipped;
+  }
+  CHECK(issued == res.issued);
+  CHECK(skipped == res.skipped);
+}
+
+TEST_CASE("a benchmark stops each unanswered client and reports the remaining operations as skipped") {
+  class SilentCluster final : public driver::Cluster {
+   public:
+    driver::ControlResult control(const std::string&, const msg::ControlReq&) override {
+      return msg::ControlResp{};
+    }
+    transport::TransportPtr client_transport() override { return net.endpoint(msg::kClientEndpoint); }
+    void close() override { net.close(); }
+    transport::MemNetwork net;
+  } cluster;
+  auto cfg = test_config();
+  cfg.client_timeout = driver::Millis(40);
+  cfg.min_attempts = 1;
+  cfg.max_attempts = 1;
+  cfg.set_deadline = driver::Millis(2000);
+  client::Hub hub(cluster.client_transport(), cfg.client_timeout, cfg.min_attempts);
+  hub.start();
+  std::string output;
+  driver::Driver d(cfg, &cluster, &hub, driver::string_sink(&output));
+  auto workload = small_config(60, 10);
+  workload.clients = 3;
+  workload.mix = {};
+  workload.mix.deposit_checking = 100;
+  const auto res = d.run_bench(workload);
+  REQUIRE(res.has_value());
+  CHECK(res->issued == 3);
+  CHECK(res->no_reply == 3);
+  CHECK(res->skipped == 57);
+  CHECK(res->succeeded == 0);
+  CHECK(res->failed == 0);
+  CHECK(res->failure_rate() == 1);
+  REQUIRE(res->by_type.size() == 1);
+  CHECK(res->by_type[0].issued == 3);
+  CHECK(res->by_type[0].no_reply == 3);
+  CHECK(res->by_type[0].skipped == 57);
+  d.print_bench(*res);
+  CHECK(output.find("57 skipped") != std::string::npos);
+  hub.stop();
+  cluster.close();
 }
 
 // ---------------------------------------------------------------------------

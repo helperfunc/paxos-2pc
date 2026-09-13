@@ -6,10 +6,10 @@
 // Two of those four linear hops exist only to establish that a quorum will
 // still be able to find the request after a view change.
 //
-// If *every* replica prepared, that is already established: there is no later
-// quorum of 2f+1 view-change messages that does not contain at least 2f+1-f =
-// f+1 correct replicas which prepared it, and no Byzantine replica can forge a
-// competing certificate in a higher view. So the collector waits a little
+// If *every* replica voted, every later quorum of 2f+1 view-change messages
+// contains at least f+1 correct voters. Each retains its latest vote separately
+// from prepared certificates, and fast_recovery.cpp reconstructs a safe choice
+// even if only one replica received the full certificate. The collector waits a little
 // longer -- fast_wait_, well under the view-change timer -- for all 3f+1 = 7
 // PREPAREs, and if it gets them it announces a FULL-PREPARE-CERTIFICATE
 // instead. A replica that verifies one commits directly (status C, then E) and
@@ -50,7 +50,6 @@ void Node::send_full_prepare_cert(Instance& inst) {
   cert->view = inst.view;
   cert->seq = inst.seq;
   cert->digest = inst.digest;
-  cert->pre_prep = inst.pre_prep;
   cert->from = id_;
   if (threshold_) {
     // Under the n-of-n key: a signature that cannot exist unless every one of
@@ -111,9 +110,9 @@ void Node::fast_path_expired(int epoch, int view, int seq) {
 // apply_full_prepared adopts a full certificate: the instance is prepared *and*
 // committed, and no COMMIT is sent.
 //
-// Recording it as prepared is not bookkeeping, it is the safety condition. The
-// entry has to appear in the P set of every VIEW-CHANGE this replica sends from
-// now on, because that is how the next leader learns the request was agreed.
+// The entry appears in this certificate recipient's P set. Other voters retain
+// their own votes in FastP, which preserves the decision even if every full
+// certificate recipient is excluded from the next view-change quorum.
 // Whichever form the certificate took is what travels: the 3f+1 prepares are a
 // proof a quorum of 2f+1 and valid_prepare_proof accepts them unchanged, and
 // the n-of-n signature says the same thing about the same instance, which is
@@ -139,6 +138,10 @@ void Node::apply_full_prepared(Instance& inst, std::vector<msg::PreparePtr> proo
 
 void Node::handle_full_prepare_cert(const msg::FullPrepareCertPtr& cert) {
   if (!cert) return;
+  if (fast_wait_.count() <= 0) {
+    ++stats_.rejected;
+    return;
+  }
   if (cert->from != msg::leader_of(cert->view)) {
     ++stats_.rejected;
     return;
@@ -148,6 +151,7 @@ void Node::handle_full_prepare_cert(const msg::FullPrepareCertPtr& cert) {
     return;
   }
   if (view_changing_ || cert->view != view_) return;
+  if (!in_live_window(cert->seq)) return;
   // The whole claim of a full certificate is that *every* replica prepared.
   // With threshold signatures that is the n-of-n key's signature over the
   // all-prepared statement, which cannot be produced without a share from all
@@ -170,21 +174,15 @@ void Node::handle_full_prepare_cert(const msg::FullPrepareCertPtr& cert) {
   }
 
   auto it = log_.find(cert->seq);
-  Instance* inst = nullptr;
-  if (it != log_.end() && it->second.view == cert->view && it->second.digest == cert->digest) {
-    inst = &it->second;
-  } else {
-    if (!cert->pre_prep || !valid_pre_prepare(*cert->pre_prep) || cert->pre_prep->digest != cert->digest) {
-      ++stats_.rejected;
-      return;
-    }
-    inst = instance_for(cert->pre_prep);
-    if (inst == nullptr) return;
-    if (cert->pre_prep->req->type != msg::ReqType::kNoOp) add_pending(cert->pre_prep->req);
-    event(std::format("adopted PRE-PREPARE seq={} from a full certificate", cert->seq));
+  // Full vote evidence also requires the replica's own accepted proposal.
+  if (it == log_.end() || !it->second.pre_prep || it->second.view != cert->view ||
+      it->second.digest != cert->digest) {
+    ++stats_.rejected;
+    event(std::format("rejected FULL-PREPARE-CERT seq={}: no matching local PRE-PREPARE", cert->seq));
+    return;
   }
   event(std::format("FULL-PREPARE-CERTIFICATE seq={} verified; committing without a commit phase", cert->seq));
-  apply_full_prepared(*inst, cert->prepares, cert->thresh_sig);
+  apply_full_prepared(it->second, cert->prepares, cert->thresh_sig);
 }
 
 // path_of says which of the two ordering paths an instance took, which is the

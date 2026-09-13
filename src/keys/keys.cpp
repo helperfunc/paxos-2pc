@@ -29,14 +29,16 @@ KeyPair derive(const std::string& id) {
 }
 
 // The table is built once with every identity the system has: the seven
-// replicas and the ten clients. Anything else is derived on demand under the
-// mutex, which only the tests ever exercise.
+// replicas and the ten clients. Tests can derive other signing identities to
+// construct invalid messages, but verification accepts only this fixed registry.
 class KeyStore {
  public:
   static KeyStore& instance() {
     static KeyStore s;
     return s;
   }
+
+  bool registered(const std::string& id) const { return fixed_.count(id) != 0; }
 
   const KeyPair& get(const std::string& id) {
     {
@@ -70,7 +72,7 @@ Sig sign_as(const std::string& id, std::span<const std::uint8_t> body) {
 }
 
 bool verify(const std::string& signer, std::span<const std::uint8_t> body, std::span<const std::uint8_t> sig) {
-  if (signer.empty()) return false;
+  if (!KeyStore::instance().registered(signer)) return false;
   if (sig.size() != kSigSize) return false;
   const KeyPair& kp = KeyStore::instance().get(signer);
   return crypto_ed25519_check(sig.data(), kp.pub.data(), body.data(), body.size()) == 0;

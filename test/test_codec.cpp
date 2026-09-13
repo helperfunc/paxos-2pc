@@ -64,19 +64,11 @@ TEST_CASE("a request survives the wire and keeps its digest") {
 
 TEST_CASE("a prepare certificate survives the wire with every signature intact") {
   auto req = transfer("A", "A", "B", 1, 1);
-  auto pp = std::make_shared<msg::PrePrepare>();
-  pp->view = 1;
-  pp->seq = 4;
-  pp->digest = req->digest;
-  pp->req = req;
-  pp->from = "n1";
-  pp->sig = keys::sign_as("n1", pp->sign_bytes());
 
   auto cert = std::make_shared<msg::PrepareCert>();
   cert->view = 1;
   cert->seq = 4;
   cert->digest = req->digest;
-  cert->pre_prep = pp;
   for (const auto& id : {"n1", "n2", "n3", "n4", "n5"})
     cert->prepares.push_back(prepare_of(1, 4, req->digest, id));
   cert->from = "n1";
@@ -90,8 +82,6 @@ TEST_CASE("a prepare certificate survives the wire with every signature intact")
   REQUIRE(back->prepare_cert != nullptr);
   CHECK(back->prepare_cert->prepares.size() == 5);
   CHECK(keys::check(*back->prepare_cert));
-  REQUIRE(back->prepare_cert->pre_prep != nullptr);
-  CHECK(keys::check(*back->prepare_cert->pre_prep));
   for (const auto& p : back->prepare_cert->prepares) CHECK(keys::check(*p));
 }
 

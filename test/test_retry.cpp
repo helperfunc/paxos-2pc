@@ -15,6 +15,7 @@
 #include "doctest.h"
 
 #include <atomic>
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <future>
@@ -54,11 +55,25 @@ class ReplicaSide {
   }
 
   // wait_for_request returns the first request this endpoint receives.
-  msg::RequestPtr wait_for_request() {
+  msg::RequestPtr wait_for_request(const std::string& client_id = "", int epoch = kEpoch) {
     std::unique_lock<std::mutex> lk(mu_);
-    const bool got = cv_.wait_for(lk, std::chrono::seconds(2), [this] { return !reqs_.empty(); });
+    msg::RequestPtr found;
+    const bool got = cv_.wait_for(lk, std::chrono::seconds(2), [&] {
+      for (const auto& req : reqs_) {
+        if ((client_id.empty() || req->client == client_id) && req->epoch == epoch) {
+          found = req;
+          return true;
+        }
+      }
+      return false;
+    });
     REQUIRE_MESSAGE(got, "the hub never sent the request");
-    return reqs_.front();
+    return found;
+  }
+
+  std::vector<msg::RequestPtr> requests() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return reqs_;
   }
 
   // seen counts how often a particular request arrived.
@@ -70,11 +85,19 @@ class ReplicaSide {
     return n;
   }
 
+  void wait_for_attempts(const msg::RequestPtr& req, int count) {
+    std::unique_lock<std::mutex> lk(mu_);
+    const bool got = cv_.wait_for(lk, std::chrono::seconds(2), [&] {
+      return std::count_if(reqs_.begin(), reqs_.end(), [&](const auto& r) { return r->digest == req->digest; }) >= count;
+    });
+    REQUIRE_MESSAGE(got, "the hub never transmitted the required attempt");
+  }
+
   // reply delivers one REPLY to the client hub.
   void reply(const std::string& from, const std::string& client, std::int64_t ts, const std::string& result,
-             int balance, bool read_only) {
+             int balance, bool read_only, int epoch = kEpoch) {
     auto r = std::make_shared<msg::Reply>();
-    r->epoch = kEpoch;
+    r->epoch = epoch;
     r->view = 1;
     r->timestamp = ts;
     r->client = client;
@@ -102,12 +125,12 @@ class ReplicaSide {
 // heartbeat is recorded: liveness evidence does not require a match.
 class Heartbeat {
  public:
-  Heartbeat(ReplicaSide* rs, Millis every) : stop_(false) {
-    thread_ = std::thread([this, rs, every] {
+  Heartbeat(ReplicaSide* rs, Millis every, std::string from = "n1") : stop_(false) {
+    thread_ = std::thread([this, rs, every, from = std::move(from)] {
       while (!stop_.load()) {
         std::this_thread::sleep_for(every);
         if (stop_.load()) return;
-        rs->reply("n1", "B", 1, "SUCCESS", 10, false);
+        rs->reply(from, "B", 1, "SUCCESS", 10, false);
       }
     });
   }
@@ -176,8 +199,10 @@ TEST_CASE("a slow request is retried while the cluster answers other clients") {
   // defaults, scaled down so the case runs in under a second.
   Fixture f(timeout, 4, 4 * timeout, 20);
 
+  const auto submitted = Clock::now();
   auto slow = f.submit(msg::ReqType::kTransfer);
   const auto first = f.rs.wait_for_request();
+  const auto first_seen = Clock::now();
   Heartbeat beat(&f.rs, timeout / 2);
 
   // Seven timer periods: well past the four-attempt floor, and past the point
@@ -190,11 +215,16 @@ TEST_CASE("a slow request is retried while the cluster answers other clients") {
                 " time(s) in seven timer periods; it is retransmitted on every expiry");
 
   // The cluster finally gets to it. The answer must be accepted.
+  const auto before_quorum = Clock::now();
   for (const auto& n : {"n1", "n2", "n3"}) f.rs.reply(n, "A", first->timestamp, "SUCCESS", 9, false);
   REQUIRE(slow.wait_for(std::chrono::seconds(2)) == std::future_status::ready);
   const auto o = slow.get();
   CHECK(o.ok);
   CHECK(o.balance == 9);
+  // Causal bounds need no timing tolerance: retries must keep the first
+  // request's origin and latency cannot include work after completion.
+  CHECK(o.latency >= before_quorum - first_seen);
+  CHECK(o.latency <= Clock::now() - submitted);
   CHECK_MESSAGE(o.attempts > 4, "attempts = ", o.attempts,
                 "; the request was supposed to be retried past the four-attempt floor");
 }
@@ -274,6 +304,166 @@ TEST_CASE("the read-only fallback keeps the attempts it has already made") {
   CHECK(o.read_path == "read-only -> consensus");
   CHECK_MESSAGE(o.attempts == 4, "attempts = ", o.attempts,
                 ": the read-only multicast is the first of them, so the fallback does not buy a second budget");
+}
+
+TEST_CASE("a successful read-only fallback preserves its original latency interval") {
+  Fixture f(Millis(50), 4, Millis(2000), 20);
+  const auto submitted = Clock::now();
+  auto done = f.submit(msg::ReqType::kRead);
+  const auto req = f.rs.wait_for_request();
+  const auto first_seen = Clock::now();
+  // The second transmission to n1 is the fallback's consensus request.
+  f.rs.wait_for_attempts(req, 2);
+  const auto before_quorum = Clock::now();
+  for (const auto& from : {"n1", "n2", "n3"})
+    f.rs.reply(from, "A", req->timestamp, "SUCCESS", 10, false);
+  REQUIRE(done.wait_for(Millis(1500)) == std::future_status::ready);
+  const auto out = done.get();
+  CHECK(out.ok);
+  CHECK(out.read_path == "read-only -> consensus");
+  CHECK(out.attempts >= 2);
+  CHECK(out.latency >= before_quorum - first_seen);
+  CHECK(out.latency <= Clock::now() - submitted);
+}
+
+TEST_CASE("client signatures cannot contribute to either reply quorum") {
+  auto type = msg::ReqType::kTransfer;
+  SUBCASE("consensus") { type = msg::ReqType::kTransfer; }
+  SUBCASE("read-only") { type = msg::ReqType::kRead; }
+  const bool read_only = type == msg::ReqType::kRead;
+  Fixture f(Millis(1000), 2, Millis(2000), 3);
+  auto done = f.submit(type);
+  const auto req = f.rs.wait_for_request();
+  for (const auto& from : {"A", "B", "C", "D", "E"})
+    f.rs.reply(from, "A", req->timestamp, "SUCCESS", 9, read_only);
+  CHECK(done.wait_for(Millis(60)) == std::future_status::timeout);
+  const int need = read_only ? msg::kQuorum : msg::kWeakQuorum;
+  for (int i = 0; i < need; ++i)
+    f.rs.reply(msg::node_ids()[static_cast<std::size_t>(i)], "A", req->timestamp, "SUCCESS", 9, read_only);
+  REQUIRE(done.wait_for(Millis(1500)) == std::future_status::ready);
+  const auto out = done.get();
+  CHECK(out.ok);
+  CHECK(out.replies == need);
+  CHECK(out.attempts == 1);
+}
+
+TEST_CASE("client-signed heartbeats do not postpone the stall window") {
+  const Millis timeout(40);
+  Fixture f(timeout, 2, 3 * timeout, 15);
+  auto done = f.submit(msg::ReqType::kTransfer);
+  f.rs.wait_for_request();
+  Heartbeat forged(&f.rs, timeout / 4, "B");
+  REQUIRE(done.wait_for(Millis(2000)) == std::future_status::ready);
+  const auto out = done.get();
+  CHECK_FALSE(out.ok);
+  CHECK(out.attempts < 15);
+  CHECK(out.gave_up.find("no replica has answered") != std::string::npos);
+}
+
+TEST_CASE("no reply halts only that client until reset including later segments") {
+  Fixture f(Millis(120), 1, Millis(1000), 1);
+  std::vector<client::Row> rows{
+      {0, msg::ReqType::kTransfer, "A", "B", 1, ""},
+      {1, msg::ReqType::kTransfer, "A", "C", 2, ""},
+      {2, msg::ReqType::kTransfer, "B", "C", 3, ""}};
+  auto done = std::async(std::launch::async, [&] { return f.hub.run_segment(rows, Millis(0), Millis(3000)); });
+  f.rs.wait_for_request("A");
+  const auto b = f.rs.wait_for_request("B");
+  for (const auto& from : {"n1", "n2", "n3"}) f.rs.reply(from, "B", b->timestamp, "SUCCESS", 7, false);
+  REQUIRE(done.wait_for(Millis(2000)) == std::future_status::ready);
+  const auto out = done.get();
+  REQUIRE(out.size() == rows.size());
+  CHECK_FALSE(out[0].ok);
+  CHECK_FALSE(out[0].skipped);
+  CHECK(out[0].attempts == 1);
+  CHECK(out[1].skipped);
+  CHECK(out[1].attempts == 0);
+  CHECK(out[1].req->timestamp == 0);
+  CHECK(out[1].req->sig.empty());
+  CHECK(out[1].str().find("SKIPPED") != std::string::npos);
+  CHECK(out[2].ok);
+  CHECK(f.rs.requests().size() == 2);
+
+  const auto later = f.hub.run_segment({{0, msg::ReqType::kRead, "A", "", 0, ""}}, Millis(0), Millis(2000));
+  REQUIRE(later.size() == 1);
+  CHECK(later[0].skipped);
+  CHECK(f.rs.requests().size() == 2);
+
+  f.hub.reset(kEpoch + 1, false);
+  auto fresh = f.submit(msg::ReqType::kTransfer);
+  const auto req = f.rs.wait_for_request("A", kEpoch + 1);
+  CHECK(req->timestamp == 1);
+  for (const auto& from : {"n1", "n2", "n3"})
+    f.rs.reply(from, "A", req->timestamp, "SUCCESS", 9, false, kEpoch + 1);
+  REQUIRE(fresh.wait_for(Millis(1500)) == std::future_status::ready);
+  CHECK(fresh.get().ok);
+}
+
+TEST_CASE("a segment deadline drains requests and cannot start a later segment early") {
+  Fixture f(Millis(1000), 100, Millis(10000), 100);
+  const std::vector<client::Row> rows{
+      {0, msg::ReqType::kTransfer, "A", "B", 1, ""},
+      {1, msg::ReqType::kTransfer, "B", "C", 2, ""},
+      {2, msg::ReqType::kTransfer, "A", "D", 3, ""}};
+  const auto out = f.hub.run_segment(rows, Millis(180), Millis(40));
+  REQUIRE(out.size() == 3);
+  CHECK_FALSE(out[0].skipped);
+  CHECK(out[0].attempts == 1);
+  CHECK(out[1].skipped);
+  CHECK(out[2].skipped);
+  CHECK(f.rs.requests().size() == 1);
+
+  // B was never issued, so it can participate in a later segment of this set.
+  // The old segment's 180ms callback must not consume B's new 500ms row.
+  auto later = std::async(std::launch::async, [&] {
+    return f.hub.run_segment({{1, msg::ReqType::kTransfer, "B", "D", 4, ""}}, Millis(500), Millis(1500));
+  });
+  std::this_thread::sleep_for(Millis(250));
+  CHECK(f.rs.requests().size() == 1);
+  const auto req = f.rs.wait_for_request("B");
+  CHECK(req->amount == 4);
+  for (const auto& from : {"n1", "n2", "n3"}) f.rs.reply(from, "B", req->timestamp, "SUCCESS", 6, false);
+  REQUIRE(later.wait_for(Millis(1000)) == std::future_status::ready);
+  CHECK(later.get()[0].ok);
+  CHECK(f.rs.requests().size() == 2);
+
+  const auto expired = f.hub.run_segment({{0, msg::ReqType::kTransfer, "C", "D", 1, ""}}, Millis(0), Millis(0));
+  CHECK(expired[0].skipped);
+  CHECK(f.rs.requests().size() == 2);
+}
+
+TEST_CASE("a submission pinned before reset cannot enter the new set") {
+  Fixture f(Millis(1000), 10, Millis(10000), 10);
+  const auto old_generation = f.hub.generation();
+  f.hub.reset(kEpoch + 1, false);
+  const auto stale = f.hub.run_segment({{0, msg::ReqType::kTransfer, "A", "B", 1, ""}}, Millis(0), Millis(1000),
+                                       old_generation);
+  REQUIRE(stale.size() == 1);
+  CHECK(stale[0].skipped);
+  CHECK(stale[0].req->timestamp == 0);
+  CHECK(f.rs.requests().empty());
+  auto fresh = f.submit(msg::ReqType::kTransfer);
+  const auto req = f.rs.wait_for_request("A", kEpoch + 1);
+  for (const auto& from : {"n1", "n2", "n3"})
+    f.rs.reply(from, "A", req->timestamp, "SUCCESS", 9, false, kEpoch + 1);
+  REQUIRE(fresh.wait_for(Millis(1500)) == std::future_status::ready);
+  CHECK(fresh.get().ok);
+}
+
+TEST_CASE("stopping the hub completes the active segment and cancels its queue") {
+  Fixture f(Millis(1000), 100, Millis(10000), 100);
+  auto done = std::async(std::launch::async, [&] {
+    return f.hub.run_segment({{0, msg::ReqType::kTransfer, "A", "B", 1, ""},
+                              {1, msg::ReqType::kTransfer, "A", "C", 1, ""}}, Millis(0), Millis(5000));
+  });
+  f.rs.wait_for_request();
+  f.hub.stop();
+  REQUIRE(done.wait_for(Millis(500)) == std::future_status::ready);
+  const auto out = done.get();
+  CHECK_FALSE(out[0].ok);
+  CHECK_FALSE(out[0].skipped);
+  CHECK(out[1].skipped);
+  CHECK(f.rs.requests().size() == 1);
 }
 
 }  // TEST_SUITE

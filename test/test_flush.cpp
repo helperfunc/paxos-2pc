@@ -312,4 +312,41 @@ TEST_CASE("a pre-prepare held back from the previous set does not occupy a seque
   cluster.close();
 }
 
+TEST_CASE("one set deadline covers every segment and leaves later rows unissued") {
+  auto cfg = test_config();
+  cfg.client_timeout = Millis(1000);
+  cfg.set_deadline = Millis(60);
+  cfg.min_attempts = 10;
+  cfg.max_attempts = 10;
+  driver::MemCluster cluster(false);
+  client::Hub hub(cluster.client_transport(), cfg.client_timeout, cfg.min_attempts);
+  hub.start();
+  std::string out;
+  driver::Driver d(cfg, &cluster, &hub, driver::string_sink(&out));
+  auto set = one_transfer(1, "A", "B");
+  set.live.clear();
+  testcase::Txn read;
+  read.type = msg::ReqType::kRead;
+  read.sender = "C";
+  set.txns.push_back(read);
+  auto transfer = set.txns[0];
+  transfer.sender = "D";
+  set.txns.push_back(transfer);
+  const auto res = d.run_set(set);
+  REQUIRE(res.has_value());
+  REQUIRE(res->outcomes.size() == 3);
+  CHECK(res->no_reply == 3);
+  CHECK(res->skipped == 2);
+  CHECK_FALSE(res->outcomes[0].skipped);
+  CHECK(res->outcomes[0].attempts == 1);
+  CHECK(res->outcomes[1].skipped);
+  CHECK(res->outcomes[2].skipped);
+  CHECK(res->outcomes[1].req->timestamp == 0);
+  CHECK(res->outcomes[2].req->timestamp == 0);
+  d.summary(*res);
+  CHECK(out.find("2 unanswered transaction(s) were skipped before submission") != std::string::npos);
+  hub.stop();
+  cluster.close();
+}
+
 }  // TEST_SUITE

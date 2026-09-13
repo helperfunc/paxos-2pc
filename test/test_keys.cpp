@@ -73,4 +73,14 @@ TEST_CASE("leader rotation follows the view") {
   CHECK(msg::leader_of(0) == "n1");
 }
 
+TEST_CASE("unregistered identities never verify even with their derived key") {
+  const std::vector<std::uint8_t> body{1, 2, 3};
+  for (const auto& id : {"n0", "n8", "unknown", ""})
+    CHECK_FALSE(keys::verify(id, body, keys::sign_as(id, body)));
+  for (const auto& id : msg::node_ids())
+    CHECK(keys::verify(id, body, keys::sign_as(id, body)));
+  for (const auto& id : msg::client_ids())
+    CHECK(keys::verify(id, body, keys::sign_as(id, body)));
+}
+
 }  // TEST_SUITE

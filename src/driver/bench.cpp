@@ -23,7 +23,9 @@ testcase::Set bench_set() {
   return s;
 }
 
-std::string ms(bench::Micros d) { return std::format("{:.1f}ms", static_cast<double>(d.count()) / 1000.0); }
+std::string ms(bench::Nanos d) {
+  return std::format("{:.1f}ms", std::chrono::duration<double, std::milli>(d).count());
+}
 
 // HubSubmitter drives the workload through the real client hub. The hub already
 // runs each client closed-loop and different clients in parallel, which is
@@ -116,19 +118,19 @@ void Driver::print_bench(const bench::Result& res) {
           c.mix.amalgamate, c.mix.balance, c.mix.deposit_checking, c.mix.send_payment, c.mix.transact_savings,
           c.mix.write_check);
   printf_("\n");
-  printf_("elapsed:      {}ms\n", res.elapsed.count());
+  printf_("elapsed:      {}\n", ms(res.elapsed));
   printf_("throughput:   {:.1f} operations/s\n", res.throughput);
   printf_("latency:      mean {}, median {}, p99 {}\n", ms(res.mean), ms(res.median), ms(res.p99));
-  printf_("outcomes:     {} succeeded, {} failed, {} unanswered (failure rate {:.1f}%)\n", res.succeeded, res.failed,
-          res.no_reply, res.failure_rate() * 100);
+  printf_("outcomes:     {} issued, {} succeeded, {} failed, {} unanswered, {} skipped (failure rate {:.1f}%)\n",
+          res.issued, res.succeeded, res.failed, res.no_reply, res.skipped, res.failure_rate() * 100);
   printf_("hot-set share: {:.1f}% of operations addressed the hot set (configured {:.0f}%)\n",
           res.measured_hot_fraction() * 100, c.hot_fraction * 100);
 
-  printf_("\n{:<18} {:>7} {:>7} {:>7} {:>7} {:>10} {:>10}\n", "transaction", "issued", "ok", "failed", "noreply",
-          "mean", "p99");
+  printf_("\n{:<18} {:>7} {:>7} {:>7} {:>7} {:>7} {:>10} {:>10}\n", "transaction", "issued", "ok", "failed", "noreply",
+          "skipped", "mean", "p99");
   for (const auto& st : res.by_type)
-    printf_("{:<18} {:>7} {:>7} {:>7} {:>7} {:>10} {:>10}\n", st.name, st.issued, st.succeeded, st.failed,
-            st.no_reply, ms(st.mean), ms(st.p99));
+    printf_("{:<18} {:>7} {:>7} {:>7} {:>7} {:>7} {:>10} {:>10}\n", st.name, st.issued, st.succeeded, st.failed,
+            st.no_reply, st.skipped, ms(st.mean), ms(st.p99));
 
   // Money is only conserved over the transactions that move it; the deposits
   // and the cheque penalty change the total on purpose, so the report states

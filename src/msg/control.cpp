@@ -125,6 +125,14 @@ void encode(common::Writer& w, const ControlResp& m) {
         w.str(p.summary);
         w.i32(p.num_prepares);
       }
+      w.count(vc.fast_votes.size());
+      for (const auto& p : vc.fast_votes) {
+        w.i32(p.seq);
+        w.i32(p.view);
+        w.str(p.digest);
+        w.str(p.summary);
+        w.i32(p.num_prepares);
+      }
     }
     w.count(nv.o.size());
     for (const auto& o : nv.o) {
@@ -207,6 +215,17 @@ common::Result<ControlResp> decode_control_resp(common::Reader& r) {
         p.summary = r.str();
         p.num_prepares = r.i32();
         vc.prepared.push_back(std::move(p));
+      }
+      const std::size_t nf = r.count();
+      vc.fast_votes.reserve(nf);
+      for (std::size_t q = 0; q < nf && r.ok(); ++q) {
+        PreparedDump p;
+        p.seq = r.i32();
+        p.view = r.i32();
+        p.digest = r.str();
+        p.summary = r.str();
+        p.num_prepares = r.i32();
+        vc.fast_votes.push_back(std::move(p));
       }
       nv.view_changes.push_back(std::move(vc));
     }

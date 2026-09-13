@@ -74,19 +74,9 @@ std::map<std::string, Balances> merge(std::map<std::string, Balances> a, const s
   return a;
 }
 
-// checkpointed_expected is the documented table of testcases.csv with the one
-// difference checkpointing makes: a replica that a Byzantine leader kept in the
-// dark no longer ends the set stale.
-//
-// Set 4 is the case. Its leader n1 hides from n6, and n7 is not live, so n6
-// hears from four replicas -- one short of the 2f+1 a *stable* checkpoint
-// needs, which is exactly why a state transfer runs on the f+1 weak certificate
-// PBFT uses for it. At a period of 3, and with four transfers consensus-ordered
-// in the set, the only checkpoint boundary crossed is sequence number 3, so n6
-// catches up to the state after three transfers: A=9, B=10, C=10, D=11 rather
-// than the A=9, E=11 the others reach after four. It is a genuine prefix of the
-// agreed history, which is all a checkpoint ever promises, and it is three
-// transfers better than the fresh datastore the same replica ended with before.
+// checkpointed_expected records the supplied test file with checkpointing.
+// Set 4's leader n1 hides from n6 and n7 is offline. The four checkpoints n6
+// can receive do not prove a stable checkpoint, so it must remain behind.
 //
 // Set 6 has all seven replicas live, so the in-dark n6 there reaches a full
 // 2f+1 certificate -- but it already caught up in that set without
@@ -106,7 +96,7 @@ const std::map<int, Expectation>& checkpointed_expected() {
         0, 0}},
       {4,
        {merge(merge(same({"n1", "n2", "n3", "n4", "n5"}, {9, 10, 10, 10, 11, 10, 10, 10, 10, 10}),
-                    same({"n6"}, {9, 10, 10, 11, 10, 10, 10, 10, 10, 10})),
+                    same({"n6"}, kFresh)),
               same({"n7"}, kFresh)),
         0, 0}},
       {5, {same(kAll, {9, 9, 9, 9, 10, 10, 11, 11, 11, 11}), 0, 1}},
@@ -136,10 +126,8 @@ testcase::Set load_set(const std::string& path, int number) {
 
 }  // namespace
 
-// The whole supplied file at a period of three. Every set must still produce
-// the documented balances, views and reply counts, except that the in-dark
-// replica of set 4 is restored by a state transfer instead of ending the set
-// untouched.
+// The whole supplied file at a period of three. A checkpoint does not authorize
+// recovery until the receiving replica has the complete 2f+1 proof.
 TEST_CASE("testcases.csv with checkpointing on") {
   auto sets = testcase::load(tests_dir() + "testcases.csv");
   REQUIRE(sets.has_value());
@@ -178,12 +166,14 @@ TEST_CASE("testcases.csv with checkpointing on") {
   cluster.close();
 }
 
-// Set 4 on its own with a period of two, the case the specification names: with
-// a checkpoint every second request the in-dark n6 crosses the boundary at
-// sequence number 4 as well and ends the set with exactly the balances the
-// replicas that could see the leader have.
-TEST_CASE("an in-dark replica catches up with a small period") {
-  const auto set = load_set(tests_dir() + "testcases.csv", 4);
+// The supplied set 4 leaves only four checkpoint senders visible to n6. Making
+// n7 live gives it a fifth donor, allowing recovery with a complete proof.
+TEST_CASE("an in-dark replica catches up only with a full checkpoint proof") {
+  bool fifth_donor = false;
+  SUBCASE("four visible checkpoint donors") {}
+  SUBCASE("five visible checkpoint donors") { fifth_donor = true; }
+  auto set = load_set(tests_dir() + "testcases.csv", 4);
+  if (fifth_donor) set.live.push_back("n7");
   auto cfg = test_config();
   cfg.checkpoint_period = 2;
   driver::MemCluster cluster(false);
@@ -196,9 +186,7 @@ TEST_CASE("an in-dark replica catches up with a small period") {
   hub.stop();
 
   const Balances want{9, 10, 10, 10, 11, 10, 10, 10, 10, 10};
-  CHECK_MESSAGE(res->balances["n6"] == want,
-                "the in-dark n6 did not catch up; the whole point of checkpointing is that it no longer has to "
-                "stay behind");
+  CHECK(res->balances["n6"] == (fifth_donor ? want : kFresh));
   for (const auto& id : {"n1", "n2", "n3", "n4", "n5"}) {
     CAPTURE(id);
     CHECK(res->balances[id] == want);
@@ -210,7 +198,7 @@ TEST_CASE("an in-dark replica catches up with a small period") {
   // n6 says how it got there.
   node::Node* n6 = cluster.node_for("n6");
   const auto transfers = n6->run_on([n6] { return n6->state_transfers(); });
-  CHECK_MESSAGE(!transfers.empty(), "n6 reached the right balances without fetching any state");
+  CHECK(transfers.empty() == !fifth_donor);
   cluster.close();
 }
 

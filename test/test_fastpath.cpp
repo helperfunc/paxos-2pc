@@ -168,7 +168,6 @@ std::shared_ptr<msg::FullPrepareCert> full_prepare_cert(const std::string& leade
   c->view = pp->view;
   c->seq = pp->seq;
   c->digest = pp->digest;
-  c->pre_prep = pp;
   c->prepares = prepares_of(pp->view, pp->seq, pp->digest, from);
   c->from = leader;
   c->sig = keys::sign_as(leader, c->sign_bytes());
@@ -198,7 +197,6 @@ std::shared_ptr<msg::FullPrepareCert> full_threshold_cert(const std::string& lea
   c->view = pp->view;
   c->seq = pp->seq;
   c->digest = pp->digest;
-  c->pre_prep = pp;
   c->thresh_sig = *sig;
   c->from = leader;
   c->sig = keys::sign_as(leader, c->sign_bytes());

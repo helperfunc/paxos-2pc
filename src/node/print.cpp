@@ -130,6 +130,15 @@ std::vector<msg::NewViewDump> Node::new_view_dumps() const {
         pd.num_prepares = static_cast<int>(p.prepares.size());
         vd.prepared.push_back(std::move(pd));
       }
+      for (const auto& p : vc->fast_p) {
+        msg::PreparedDump pd;
+        pd.seq = p.vote->seq;
+        pd.view = p.vote->view;
+        pd.digest = common::short_digest(p.vote->digest);
+        pd.summary = p.pre_prep->req->str();
+        pd.num_prepares = 1;
+        vd.fast_votes.push_back(std::move(pd));
+      }
       d.view_changes.push_back(std::move(vd));
     }
     for (const auto& pp : nv->o) {

@@ -94,9 +94,10 @@ Config default_config();
 struct SetResult {
   testcase::Set set;
   std::vector<client::Outcome> outcomes;
-  Millis elapsed{0};
+  std::chrono::nanoseconds elapsed{0};
   int executed = 0;
   int no_reply = 0;
+  int skipped = 0;  // subset of no_reply: rows that were never transmitted
   int installed = 0;  // views installed by at least a quorum of replicas
   int rounds = 0;     // view-change rounds any honest live replica went through
   int final_view = 0;

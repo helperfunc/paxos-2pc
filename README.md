@@ -1,10 +1,20 @@
 # CSE 535 Project 2 — Linear PBFT banking application (C++23)
 
+**2026-09-10 repair note:** the C++ implementation now includes the protocol,
+state-transfer, membership, timer and client-isolation repairs described in
+[PROJECT2-CPP-FIXES.md](../../reports/PROJECT2-CPP-FIXES.md). That report records
+the current validation. Timing and benchmark measurements retained below are
+historical unless explicitly identified as a new measurement.
+
+Go and C++ now share request-latency boundaries, stagger origins and full-precision
+elapsed calculations. See [PROJECT2-TIMING.md](../../reports/PROJECT2-TIMING.md) for
+the metric definitions and the shared-trace comparison runner.
+
 A C++23 port of the linear-PBFT banking application: seven replicas
 (`n1`..`n7`, so `f = 2`), ten clients (`A`..`J`, ten units each), signed
 messages, the leader as collector in both linear phases, a read-only fast path,
-the original PBFT view change with no-op gap filling, and the five Byzantine
-behaviours the assignment asks for. All four bonus parts are implemented and all
+PBFT view change with no-op gap filling and optimistic recovery evidence, and
+the five Byzantine behaviours the assignment asks for. All four bonus parts are implemented and all
 four are opt-in: checkpointing with state transfer, SBFT's optimistic phase
 reduction, Shoup threshold signatures, and the SmallBank benchmark — see §15.
 
@@ -190,7 +200,8 @@ Ctrl+C.
 ctest --test-dir build --output-on-failure
 ```
 
-Fourteen CTest entries, all green (about 3 minutes in total):
+The original fourteen CTest entries and their historical runtimes are listed
+below. The repair report above records the current suites and validation:
 
 | test | what it covers | time |
 | --- | --- | --- |
@@ -202,7 +213,7 @@ Fourteen CTest entries, all green (about 3 minutes in total):
 | `viewchange` | set 10 run against the stall hook (§9.1.1): a slow leader must not be deposed, a view change that does fire must not cost a request, and the progress rule against a fixed budget under the same squeeze | 14 s |
 | `baseline` | both CSV files on the shipped defaults, compared line for line with the report the plain two-phase protocol produced before any bonus feature existed (§15.5) | 46 s |
 | `report` | the prompt's `printall` against the block `--auto` prints for the same set — byte for byte, and with a `bench` flushing the cluster in between — and the sections `--auto --summary` keeps and drops | 4.4 s |
-| `checkpoint` | the whole test file at a small checkpoint period, the in-dark replica of set 4 restored by a state transfer, and `PrintCheckpoints` (§15.1) | 23 s |
+| `checkpoint` | the whole test file at a small checkpoint period, recovery requiring five checkpoint signers, and `PrintCheckpoints` (§15.1) | 23 s |
 | `fastpath` | full certificates from both ends, the safety condition, the cross-view bookkeeping, and which sets can take the fast path at all (§15.2) | 23 s |
 | `tsig` | Shoup's scheme on its own: shares and their proofs, any *t* of *n* combining to the same signature, a corrupted share found and dropped (§15.3) | 1.6 s |
 | `threshold` | whole sets with the scheme on, a sign attacker losing only its own share, and the certificate sizes (§15.3) | 7.1 s |
@@ -319,6 +330,12 @@ authority, during system initialisation**; the derivation stands in for that
 step, and nothing else in the code would change, because the protocol only ever
 asks `src/keys` for "the public key of n3" and "a signature by me".
 
+Identity membership is fixed separately from signature verification. Only
+`n1` through `n7` count as replica voters, reply senders, view-change senders,
+checkpoint signers or state-transfer peers. Client identities are `A` through
+`J`; a valid client signature cannot count as a replica vote. Deriving a key
+for another string does not add a participant to either registry.
+
 ### Canonical encoding
 
 Signatures are computed over a hand-rolled deterministic encoding of the message
@@ -342,12 +359,17 @@ rewritten by whoever relays the message.
 | `COMMIT` | `"COMMIT"`, epoch, view, seq, digest, from |
 | `COMMIT-CERT` | `"COMMIT-CERT"`, epoch, view, seq, digest, from, number of commits |
 | `REPLY` | `"REPLY"`, epoch, view, timestamp, client, from, result, balance, read-only flag |
-| `VIEW-CHANGE` | `"VIEW-CHANGE"`, epoch, new view, min-s, from, and (seq, view, digest) for every entry of P |
-| `NEW-VIEW` | `"NEW-VIEW"`, epoch, view, from, the (from, view) of every view-change in V, and the (seq, digest) of every pre-prepare in O |
+| `VIEW-CHANGE` | `"VIEW-CHANGE"`, epoch, new view, min-s, checkpoint digest, from, checkpoint signer list, P entries, and the signed vote/pre-prepare bodies of each FastP entry |
+| `NEW-VIEW` | `"NEW-VIEW"`, epoch, view, from, the (from, view) of every view-change in V, and the (view, seq, digest) of every pre-prepare in O |
 
 A certificate's own signature covers only its header; the messages it carries
 are verified individually, so a forged member of a certificate is caught even
 though the collector signed the envelope.
+Prepare and full certificates carry votes only. A recipient must already have
+accepted a local pre-prepare matching the certificate's view, sequence number
+and digest; a certificate cannot create or replace that proposal. Every `O`
+entry must use the new view. Missing view-change evidence is rejected without
+dereferencing it.
 
 The request **digest** is the first 32 bytes of SHA-512 over the request's
 signed body, rendered as hex, so it is the request's identity independent of who
@@ -391,16 +413,18 @@ the replies. The leader is the collector in both linear phases.
    other digest is already pre-prepared at `(v, n)`), logs it with status `PP`,
    and sends a signed `PREPARE(v, n, d, i)` **to the leader only**.
 4. **leader → all**: with `2f+1 = 5` matching prepares (its own counts) it
-   multicasts a `PREPARE-CERTIFICATE`: the five signed prepares plus the
-   originating pre-prepare, so a replica that missed the pre-prepare can adopt
-   the request from the certificate.
+   multicasts a `PREPARE-CERTIFICATE` containing the five signed prepares.
 5. **replica → leader**: verifies the certificate (five prepares, distinct
    senders, all matching `(v, n, d)`, **all signatures checked individually**),
-   becomes **prepared** (`P`) and sends a signed `COMMIT(v, n, d, i)` to the
-   leader.
+   requires a matching locally accepted pre-prepare, becomes **prepared** (`P`)
+   and sends a signed `COMMIT(v, n, d, i)` to the leader. Without that local
+   pre-prepare it rejects the certificate; it does not obtain the request from
+   the certificate. Existing request retry and view-change recovery remain
+   responsible for progress after missing or reordered messages.
 6. **leader → all**: with `2f+1` matching commits it multicasts a
    `COMMIT-CERTIFICATE`.
-7. **replica**: verifies it, becomes **committed** (`C`), executes the request
+7. **replica**: verifies it and requires its own matching prepare proof from
+   the current view, becomes **committed** (`C`), executes the request
    once every lower sequence number has executed (`E`), and sends a signed
    `REPLY` to the client.
 8. **client**: waits for `f+1 = 3` matching replies from distinct replicas.
@@ -434,43 +458,50 @@ executed is answered from the stored reply without touching the log.
 
 ## 5. View change
 
-The view-change routine is the original PBFT one. Checkpointing is not
-implemented, so `min-s` is always 0 and the P set is never truncated.
+The ordinary path uses PBFT view change. With checkpointing disabled, `min-s`
+is 0 and the P set is never truncated; §15.1 describes the checkpoint extension.
+Optimistic mode also carries the separate `FastP` evidence described in §15.2.
 
 * Every replica keeps a set of **pending** requests: requests it has seen (from
   a client, from a relay, or inside a pre-prepare) that it has not executed. A
-  timer runs while that set is non-empty.
-* **The timer is for the earliest request the replica is still waiting to
-  execute**, which is PBFT's rule and matters more than it looks; §5.1 says why.
+  normal-view timer runs while that set is non-empty.
+* **An ordinary request timer runs on backups**, for the earliest request still waiting to
+  execute, which is PBFT's rule and matters more than it looks; §5.1 says why.
   It is started when the pending set becomes non-empty, stopped when the set
   empties, and **restarted whenever a pending request is executed and others
   remain**. So the timer measures how long the leader has gone without executing
   anything, not how long the replica has had work outstanding.
+  A stable primary does not initiate a view change merely because its own
+  pending request waited too long; it still joins after the `f+1` remote
+  view-change messages described below.
 * When the timer expires the replica stops accepting messages of view `v`
   (except view-change and new-view), and multicasts a signed
   `VIEW-CHANGE(v+1, 0, P, i)`, where `P` holds, for every sequence number it
   prepared, the pre-prepare and the `2f+1` prepares that prove it.
-* **PBFT liveness rule**: a replica that sees `f+1 = 3` valid view-change
-  messages for views above its own joins the smallest of them even if its own
-  timer has not fired.
-* After sending a view-change the replica arms its timer again. If no new-view
-  arrives it moves to `v+2`, `v+3`, ... — this is how consecutive view changes
-  happen when the next leader is also faulty. The timer **doubles** on each
-  consecutive round (`1.2 s, 2.4 s, 4.8 s, 8 s` and then stays at the 8 s cap).
+* **PBFT liveness rule**: a replica that sees valid view-change messages from
+  `f+1 = 3` distinct other replicas for views above its own joins the smallest
+  target. Those senders may name different higher views; its own timer need not
+  have fired.
+* A target round's timer starts only after the replica has **five valid
+  view-change messages for that target**. Sending its own message is not enough.
+  If that round times out without progress, the replica moves to the next target
+  and **doubles** the timeout (`1.2 s, 2.4 s, 4.8 s, 9.6 s, ...`), with no
+  eight-second cap. Each target must meet the same five-message threshold.
   It goes back to `1.2 s` when the replica **has caught up** — when its pending
   set empties — and not merely when a new view is installed; §5.1 says why.
 * The P set a replica puts in its view-change message is built from **what it
   prepared**, in the highest view in which it prepared it, and not from the
   current status of the log entry. A new view that re-proposes a slot resets that
   entry to `PP`, but the certificate from the earlier view keeps travelling in
-  every later `VIEW-CHANGE` (there is no checkpointing to retire it). This is
+  every later `VIEW-CHANGE` until a stable checkpoint covers the slot. This is
   what makes PBFT's intersection argument hold across *consecutive* view changes.
 * The leader of `v+1`, once it holds `2f+1` valid view-change messages
   (including its own), computes `max-s`, the highest prepared sequence number in
   any of them, and builds `O`: for every `n` in `1..max-s` a
   `PRE-PREPARE(v+1, n, d)` taking the request from the P-set entry with the
   **highest view** for that `n`, and a **no-op** request where no entry exists.
-  It multicasts `NEW-VIEW(v+1, V, O)`.
+  With fast mode enabled it also considers `FastP` using the selection rule in
+  §15.2. It multicasts `NEW-VIEW(v+1, V, O)`.
 * A backup verifies the new leader's signature, that `V` holds `2f+1` valid
   distinct view-change messages for `v+1`, and then **recomputes `O` from `V`**
   and compares it entry by entry with the one it was sent. It then enters `v+1`
@@ -481,6 +512,12 @@ implemented, so `min-s` is always 0 and the P set is never truncated.
   cover; the other replicas forward their own pending requests to it. Duplicates
   are filtered by digest, and the exactly-once rule catches whatever slips
   through.
+* **Installing NEW-VIEW starts a progress watchdog on every replica, including
+  the new primary**, even if `O` and the pending set are empty. It ends only
+  after a fresh ordered client request executes. A no-op, duplicate, or stale
+  entry does not satisfy it; removing such a request preserves its deadline
+  and back-off. Entering the next view-change round clears the watchdog and
+  returns to that round's five-message timer rule. A flush clears both modes.
 
 A sequence number already executed keeps status `E` when a new view re-proposes
 it; the replica still votes so the new leader can make progress, and execution
@@ -488,7 +525,7 @@ is idempotent.
 
 ### 5.1 Why the timer and the back-off are worded that way
 
-Four rules above look like details and are not. Together they are what keeps a
+The timer rules above work together to keep a
 *spurious* view change — one called against a leader that is alive, honest and
 working, because the machine took it off the CPU — from costing a request.
 `test/test_node.cpp` pins them one at a time and `test/test_viewchange.cpp` is
@@ -502,6 +539,11 @@ burst is in flight, so that timer measured "time since the first request of the
 burst" and fired 1.2 s in — while the leader was executing steadily. On a loaded
 machine the burst takes longer than 1.2 s and a healthy leader was deposed every
 time.
+This ordinary request rule applies to backups. The post-NEW-VIEW watchdog also
+covers the new primary, but once a fresh client request executes the primary
+has no ordinary request timer, even when other requests remain pending.
+`test/test_protocol_validation.cpp` checks both roles, an empty NEW-VIEW,
+no-op/duplicate/stale execution, and the unchanged quorum-paced round timer.
 
 **The timer is *not* restarted by a pre-prepare or a certificate**, tempting as
 that is. A leader that keeps producing pre-prepares is not necessarily making
@@ -547,6 +589,15 @@ deposed leader is re-injected anyway. Duplicates are filtered by digest and by
 the exactly-once table. The result is that a view change costs latency and
 re-ordering, and cannot cost a request.
 
+Client completion is not a barrier requiring all seven replicas to catch up.
+After the others finish, a lagging backup can enter a later view change alone;
+one `VIEW-CHANGE` cannot make the stable primary join it. The injected-stall
+regression therefore requires all 50 successful client outcomes, at least
+`f+1` replicas that executed all 50 requests, and matching executed prefixes at
+every replica. It replays each prefix to check that replica's balances and
+execution count. The separate slow-primary test still requires all seven final
+datastores to match.
+
 ---
 
 ## 6. Byzantine behaviours
@@ -561,7 +612,21 @@ next one.
 | `crash` | as **leader**: it still sends pre-prepares and still collects and logs prepares, but it never sends the prepare certificate and never becomes prepared; during a view change it records the view-change messages it receives but never sends `NEW-VIEW`; it does not answer read-only requests. As **backup**: it logs valid pre-prepares (status stays `PP`) but never sends a prepare, never becomes prepared, ignores commit certificates, and does not answer read-only requests. |
 | `dark(ni, ...)` | the node's send path drops every message addressed to a listed replica. Replies to clients are unaffected — only replicas can be targets. |
 | `time` | while the node is the leader of the current view, every outgoing message is delayed by `ta` (default 150 ms) before it hits the wire, as a scheduled event in the node's own loop. |
-| `equivocation(ni, ...)` | while the node is leader it takes **two** sequence numbers per request, `n` and `n+1`, signs a pre-prepare for each with the same digest, sends `n` to the listed replicas and `n+1` to everybody else, and keeps both instances locally so it still collects prepares for whichever subset reaches a quorum. Its counter therefore advances by two per request. |
+| `equivocation(ni, ...)` | while the node is leader it signs the same request at `n` and `n+1`, sends `n` to the listed replicas and `n+1` to the other backups, then advances the attack's base by **one**. Four requests produce `(1,2), (2,3), (3,4), (4,5)`. The primary keeps and votes for the higher branch in its local log; the lower branch is an outgoing conflicting proposal only. The normal sequence counter remains the highest issued slot. |
+
+The overlapping attack cursor resets on a flush or an installed new view and
+initializes above the recovered highest slot. Retransmitting the same pending
+request does not allocate another pair. Both slots must fit the admission
+window. Honest replicas still reject a different digest for the same view and
+slot. Prepare certificates contain no pre-prepare or client request. A
+higher-branch certificate arriving before the next lower proposal cannot
+create a slot or prevent that lower proposal from being accepted. Before
+NEW-VIEW, n6 and n7 therefore retain the four low proposals at status `PP`
+and carry no prepared certificates for these requests in their VIEW-CHANGE.
+An installed NEW-VIEW can subsequently replay the safe higher-branch values
+with their new-view proposals and prepare them normally.
+`test/test_node.cpp` covers both delivery orders, all four pairs, duplicate
+requests, primary votes, reset/recovery and the window boundary.
 
 Two design decisions worth calling out, because the spec does not settle them:
 
@@ -606,7 +671,7 @@ the control channel and render it; nothing is scraped from replica stdout.
   other rejects), one line per sequence number with the request metadata
   (`seq`, `view`, `status`, digest, the request, client, timestamp, votes
   collected, size of the prepare certificate it holds), the requests still
-  pending, and the ordered event trace (pre-prepares, adoptions, rejections,
+  pending, and the ordered event trace (pre-prepares, rejections,
   attacks applied, timer expiries, view changes, executions).
 
   `alive=` is the liveness the **flush installed for this set**, not the flag
@@ -623,7 +688,8 @@ the control channel and render it; nothing is scraped from replica stdout.
 * **`PrintView`** — every `NEW-VIEW` message exchanged during the current set,
   deduplicated across replicas, with **all** of its parameters: the view, the
   new leader, which replicas accepted it, the full `V` set (each `VIEW-CHANGE`
-  with its sender, target view, `min-s` and every prepared certificate it
+  with its sender, target view, `min-s`, every prepared certificate and each
+  `fast-vote` entry from `FastP` (sequence, vote view, digest and request) it
   carries) and the full `O` set (every pre-prepare, no-ops included). It then
   lists the view-change **rounds** that were observed, including rounds that
   produced no new-view because the designated leader was faulty — that is the
@@ -666,25 +732,24 @@ replicas when they are typed; §1 has what that means after a `bench`.
 
 | quantity | value | why |
 | --- | --- | --- |
-| replica view-change timer | 1200 ms for the earliest request still waiting, restarted on every execution, doubling per consecutive round, capped at 8 s | long enough that the 450 ms worst case of the timing attack never trips it, short enough that a set needing two consecutive view changes still finishes in under 5 s. Because it is restarted by execution, the *length of a burst* does not enter into it — see §5.1 |
-| client timer | 3000 ms | more than twice the replica timer, so one view change completes before the client gives up on an attempt |
+| replica view-change timer | 1200 ms base; ordinary pending-request timer on backups; all replicas have a post-NEW-VIEW watchdog until fresh execution; a target round needs five valid VCs before its timer starts; failed rounds double without an eight-second cap | measures lack of progress, and gives a quorum-supported target time to install a new view — see §5.1 |
+| client timer | 3000 ms | gives ordinary recovery time before the next request retransmission; client abandonment separately uses the rule below |
 | `ta` (timing attack) | 150 ms | one eighth of the replica timer |
 | client retry rule | floor of 4 transmissions, a stall window of 4 client timers (12 s), a cap of 20 transmissions | bounds sets that can never reach a quorum (set 7) so the run terminates, without abandoning a request merely because *this* request is slow — see below |
 | submission stagger | 10 ms | see below |
-| single-set deadline | 90 s | a safety net; it was never hit on the supplied files |
+| single-set deadline | 90 s across all read/write segments | cancels active requests and delayed starts, drains the segment, and marks later unissued rows `SKIPPED` |
 
 All of these are flags on `pbftbank_cpp run`.
 
 ### The client retry rule
 
-A client retransmits on every expiry of its timer, and abandons a request only
-when the **system** has stopped answering, not when this one request has been
-slow:
+A client uses hub-wide reply progress and an attempt cap to decide whether a
+timer expiry retransmits or abandons its request:
 
 * **the floor** — a request is never abandoned before it has been transmitted
   four times (`--max-retries`);
 * **the evidence** — and not until the hub has gone a whole stall window without
-  accepting a reply *for any client, from any replica* (`--stall-window`,
+  accepting a valid reply *for any client, from a registered replica* (`--stall-window`,
   four client timers by default). The hub hosts all ten clients, so a reply for
   somebody else is evidence that the replicas are executing and signing, and a
   request queued behind that work has not failed, it is waiting. The heartbeat
@@ -697,24 +762,35 @@ The attempt counter counts transmissions rather than expiries, and a read-only
 request that falls back to consensus keeps the attempts it has already made
 instead of starting a second budget.
 
+`NO REPLY` is a local abandonment, not a replica response. That client stays
+halted until the next reset: its queued rows and rows in later segments are
+`SKIPPED`, with zero attempts and an unsigned descriptive request. Other clients
+can continue. A replica response such as `FAILED (insufficient funds)` completes
+the request and allows that client's next row. The set deadline can end waiting
+before the retry floor is reached; it covers the entire set, not each segment
+separately.
+
 The rule replaced a fixed budget of four expiries, which is a statement about
 one request's latency: under load the replicas were still executing the backlog
 when the budget ran out and the report claimed lost requests where there was
 only slowness. The `viewchange` suite runs one stall-hook squeeze under both
-rules — the fixed budget answered 24 of set 10's 50 transfers over three
-view-change rounds in 5.6 s, the progress rule 50 of 50 over one round in
+rules. In the historical comparison, the fixed budget answered 24 of set 10's
+50 transfers over three view-change rounds in 5.6 s, the progress rule 50 of 50 over one round in
 1.4 s. It is *faster*, because an abandoned request stays in the replicas'
 pending sets and keeps their view-change timers running for work nobody is
 waiting for.
 
-Set 7, which can never reach a quorum, still terminates: its five requests are
-abandoned after four attempts each once the twelve-second silence has elapsed,
-and the set takes 24.2 s.
+Set 7 still terminates through the retry rule even though it cannot reach a
+quorum. Its four valid view-change senders cannot start the round timer for
+target view 2, so the honest replicas wait there instead of repeatedly rotating.
+No new view is installed. The historical 24.2-second run predates this repair;
+it is not a current timing expectation.
 
 ### How transactions are submitted
 
-Clients are closed-loop: a client does not issue its next request until the
-previous one has finished. Different clients run in parallel, as the spec asks.
+Clients are closed-loop: a client issues its next request only after the
+previous one receives a matching reply quorum. Local `NO REPLY` halts that client
+until reset. Different clients run in parallel, as the spec asks.
 To make the leader's arrival order match the order written in the test file —
 which matters for set 2, where `(H, I, 11)` only succeeds if `(G, H, 1)` ran
 first — a client's **first** request in a segment is delayed by
@@ -737,7 +813,9 @@ client hub. A flush clears the log, the datastore (back to 10 units each), the
 executed/timestamp tables, the pending set, all view-change state, the
 statistics and the event trace; it sets the view back to 1 and the sequence
 counter back to 0; and it installs the set's liveness and Byzantine
-configuration. The clients' timestamp counters and view estimates are reset too.
+configuration. The clients' timestamp counters, view estimates and halted state
+are reset too. A submission is pinned to its reset generation; delayed starts
+also carry a segment identity, so an expired segment cannot start a later one.
 Every set is therefore completely independent.
 
 ### 9.1 The flush epoch
@@ -909,8 +987,9 @@ port had to make.
    `ALL-PREPARED` statement instead of `PREPARED`, which costs nothing — the two
    keys never have to agree on anything — and makes the claim the fast path
    rests on actually true. The consequence is that `valid_prepare_proof` has to
-   accept *either* statement's signature, because the all-prepared one is all a
-   fast-path commit has to offer its next `VIEW-CHANGE` (§15.3).
+   accept *either* statement's signature for certificate evidence, because a
+   fast-path recipient may hold only the full certificate for that slot. Every
+   voter also retains its own separate `FastP` evidence (§15.2–§15.3).
    `test/test_threshold.cpp` and `test/test_fastpath.cpp` check both halves.
    This started as a departure from the Go version, which signed the same
    statement under both keys; the Go original has since taken the same fix
@@ -922,23 +1001,21 @@ port had to make.
    numbers them. The baseline test (§15.5) is the only caller; everything else
    draws from a process-wide counter, which keeps epochs unique across the
    several drivers a test may build over one cluster.
-10. **Every signed message body carries the set's flush epoch** (§9). The Go
-   version relies on the network being quiet when the driver flushes between
-   sets; here the epoch makes that assumption unnecessary, because a message of
-   the previous set is recognised and dropped by whoever receives it. It changes
-   no outcome — no set of either CSV file drops a single message this way — but
-   it closes a race that the port's queued TCP writers and scheduled delayed
-   sends would otherwise leave open.
+10. **Every signed message body carries the set's flush epoch** (§9). Both ports
+   now use this guard: recipients recognise and drop messages from earlier sets.
+   It protects against the C++ port's queued TCP writers and scheduled delayed
+   sends, while reset generations separately protect local submission work.
 
 ---
 
 ## 13. Known limitations
 
-* **The bonus features are off by default**, so a plain run behaves exactly as
-  it did before they existed: a replica that a Byzantine leader keeps in the
+* **The bonus features are off by default**. In the ordinary protocol, a replica
+  that a Byzantine leader keeps in the
   dark (set 4, `n6`) never catches up and shows `X` and a stale datastore, and
-  certificates carry `2f+1` individual signatures. `--checkpoint-period 2` fixes
-  the first and `--threshold-signatures` the second; §15 says what each costs.
+  certificates carry `2f+1` individual signatures. Checkpoint recovery requires
+  five matching checkpoint signers, which set 4 does not expose to `n6`.
+  `--threshold-signatures` replaces the individual signature list; see §15.
 * **Nothing is garbage-collected, even with checkpointing on.** The
   specification requires the data of completed instances to be kept, so
   `PrintLog` and `PrintStatus` still answer below a checkpoint and every
@@ -952,42 +1029,47 @@ port had to make.
 * **Client faults are not modelled.** The spec only asks for faulty replicas, and
   says explicitly that no access control is needed. Replicas do verify every
   client signature and reject bad ones.
-* **A `sign`-attacking replica can build a `NEW-VIEW` that nobody accepts.** It
-  verifies other replicas' view-change messages correctly, so it can reach a
-  quorum locally and install its own view (visible as `n3` sitting in view 3 at
-  the end of set 7), but its own signature is corrupt so no honest replica
-  accepts it. That is faithful Byzantine behaviour, not a bug; the driver's
-  "view changes completed" counter only counts views a quorum of replicas
-  actually installed.
+* **A `sign`-attacking replica's messages do not count toward a quorum.** This
+  includes its locally recorded view-change message. Set 7 has only four valid
+  senders, so its honest replicas wait for target view 2; the former n3 view-3
+  leadership and repeated rotations were consequences of the repaired timer and
+  validation bugs. No new view is installed in the corrected case.
 * Monocypher's ed25519 is portable C with no assembly, so verification is
-  several times slower than Go's optimised implementation. It shows in set 10:
-  143 ms here against 108 ms in Go. Nothing else is measurably affected, because
-  every other set is dominated by timers.
+  several times slower than Go's optimised implementation in the historical
+  set-10 measurements: 143 ms here against 108 ms in Go. The other supplied sets
+  were dominated by timers in those measurements.
 
 ---
 
-## 14. Results on the supplied test files
+## 14. Historical results on the supplied test files
 
 `pbftbank_cpp run --tests tests/testcases.csv --auto`, seven real processes over
-TCP, measured on this machine. Every row matches the Go implementation.
+TCP, measured on this machine before the 2026-09-10 repair. Timings below are
+historical; the set-7 row and explanation now describe the corrected behavior
+without asserting a new runtime. The repair report records current validation.
+The equivocation rows also predate the overlapping-pair change: in those
+historical captures, four requests occupied eight slots. Current attack routing
+uses five slots as described in section 6; the old timings and odd-slot no-op
+pattern below are retained only as historical measurements.
 
 | set | attack | outcome | view changes | final balances (A..J) | elapsed |
 | --- | --- | --- | --- | --- | --- |
 | 1 | none, 7 live | all 5 replied; every replica `E`; read `(E)` = 14 with 5 replies | 0 | `9 9 9 9 14 10 10 10 10 10` on all 7 | 100 ms |
 | 2 | none, 5 live (exact quorum) | `(F,G,12)` correctly fails; other 4 succeed; read `(J)` = 21 with 5 replies | 0 | `10 10 10 10 10 10 9 0 10 21` on n1–n5 | 112 ms |
 | 3 | `n2` crash | all 4 transfers execute; `n2` stays `PP` and keeps 10 each; read `(H)` = 14 with exactly 5 replies | 0 | `9 11 8 12 7 13 6 14 10 10` on n1, n3–n6 | 99 ms |
-| 4 | `n1` time + dark(n6) | no view change; n1–n5 execute; `n6` stays `X` and stale (`--checkpoint-period 2` restores it, §15.1) | 0 | `9 10 10 10 11 10 10 10 10 10` on n1–n5 | 713 ms |
+| 4 | `n1` time + dark(n6) | no view change; n1–n5 execute; `n6` stays `X` and stale (only four checkpoint signers are visible to it, §15.1) | 0 | `9 10 10 10 11 10 10 10 10 10` on n1–n5 | 713 ms |
 | 5 | `n1` equivocation(n6,n7) | gaps at the odd sequence numbers stall execution, timers fire, `n2` takes over and fills 1,3,5,7 with no-ops; all execute | 1 (view 2) | `9 9 9 9 10 10 11 11 11 11` on all 7 | 1.34 s |
 | 6 | `n1` time + dark(n6) + equivocation(n7) | same as set 5; `n6` also catches up under the honest new leader | 1 (view 2) | `9 9 9 9 14 10 10 10 10 10` on all 7 | 1.50 s |
-| 7 | `n3` sign, 5 live | only 4 valid replicas — **no agreement**; replied 0, no reply 5; every instance stays `PP` on n1–n5 and `X` on n6–n7 | 0 completed (5 rounds attempted) | `10` everywhere | 24.2 s |
+| 7 | `n3` sign, 5 live | only 4 valid replicas — **no agreement**; replied 0, no reply 5; honest replicas wait for five valid VCs for target view 2 | 0 completed; target 2 waits for a quorum | `10` everywhere | — |
 | 8 | `n1` equivocation(n5,n6), 6 live | neither subset reaches a quorum, everything stalls at `PP`, `n2` takes over with an **empty `O`** and re-orders the four requests at 1–4 | 1 (view 2) | `9 11 8 12 7 13 6 14 10 10` on n1–n6 | 1.29 s |
 | 9 | `n1`,`n2` crash | two consecutive view-change rounds (view 2 dies with the crashed `n2`), `n3` leads view 3 and everything executes; `n1`,`n2` stay `PP` | 1 completed, 2 rounds | `9 11 9 11 9 11 9 11 10 10` on n3–n7 | 3.70 s |
 | 10 | `n7` dark(n1,n2), 50 transfers | all 50 execute on all 7 replicas | 0 | `10` everywhere (the workload is a closed ring) | 164 ms |
 
-Set 7 attempts five rounds rather than six because the timer doubles across
-consecutive rounds and is only cleared by catching up (§5.1); a set that can
-never agree therefore backs off instead of spinning. The outcome — no agreement,
-everything `PP`, five give-ups, no view installed — is unchanged.
+Set 7's four honest live replicas cannot collect five valid view-change
+messages. The target-2 round timer therefore never starts, and the honest
+replicas do not advance to further targets. No new view is installed; no
+transaction reaches agreement and the balances remain unchanged. The old
+five-round run is not the corrected behavior.
 
 Money is conserved (100 units) on every live replica in every set, and every
 honest live replica that was not kept in the dark ends each set with an identical
@@ -1003,11 +1085,11 @@ replica's reported balances (moving a unit, so the conservation check is not the
 one that fires) and asserts the line says `false`, and that doing the same to a
 replica in the dark still says `true`.
 
-Set 10 runs 50 transfers in 164 ms — **around 200–350 replies/s at 10–30 ms
+Historically, set 10 ran 50 transfers in 164 ms — **around 200–350 replies/s at 10–30 ms
 average latency**. Under the timing attack (set 4) the average latency is about
 440 ms, the expected `3 × ta` plus processing. The whole `testcases.csv` run
-takes **38.7 s**, 24.2 s of which is set 7 waiting out the retry rule's silence
-window. `demo.csv` takes **8.9 s**.
+took **38.7 s**, including the old 24.2-second set-7 run. `demo.csv` took
+**8.9 s**. These are retained measurements, not timings of the repaired build.
 
 `demo.csv`:
 
@@ -1019,7 +1101,11 @@ window. `demo.csv` takes **8.9 s**.
 | 4 | `n1`,`n2` crash | 1 completed, 2 rounds | `9 11 9 11 9 11 9 11 9 11` on n3–n7 | 3.65 s |
 | 5 | `n7` dark(n1,n2), 20 transfers | 0 | `10` everywhere | 103 ms |
 
-### 14.1 Set 10 under load
+### 14.1 Historical set-10 load experiments
+
+The experiments and before/after comparisons in this subsection predate the
+2026-09-10 repairs. Current timeout and abandonment behavior is specified in
+§5 and §8; the numbers here have not been remeasured.
 
 Set 10 is the set that notices how busy the machine is, and it used to notice
 badly. Fifty transfers are in flight at once, so a replica's pending set stays
@@ -1100,27 +1186,31 @@ involved. The last-reply table is inside the digest on purpose: a replica that
 installs somebody else's state inherits the exactly-once table with it, so a
 retransmission it never saw executed cannot be executed twice.
 
-Two thresholds, and they are different for a reason:
+Stability and state recovery both require the checkpoint proof described in
+PBFT §§4.3–4.4:
 
 * a checkpoint is **stable** at *n* when the replica holds `2f+1` matching
   `CHECKPOINT`s, which is what a `VIEW-CHANGE` carries as `min-s`. That is a
   point no honest replica can be talked out of;
-* a **state transfer** runs on `f+1` matching checkpoints above the replica's own
-  execution point. One of `f+1` is honest, an honest replica only ever
-  checkpoints a state it actually executed, and the fetched state is re-digested
-  against the certificate before it is installed — so a faulty peer can fail to
-  help but cannot mislead. This is PBFT's own rule, and the weaker threshold is
-  what makes the mechanism work where it is needed most: in set 4 the in-dark
-  `n6` can only ever hear from four replicas, because `n7` is not live and the
-  leader is the one hiding from it, so a `2f+1` rule would strand it exactly
-  where checkpointing is supposed to rescue it. The request goes to every
-  replica in the certificate rather than the first, which matters when that one
-  is Byzantine, gone, or not in this set at all.
+* a **state transfer** starts only after collecting `2f+1 = 5` matching,
+  correctly signed checkpoints from distinct replicas above the receiver's
+  execution point. The response handler requires that same proof before
+  installing state, authenticates the donor, and checks the state digest.
+  A valid donor signature alone cannot substitute for the checkpoint proof.
+  Requests go to all known certificate signers so an unavailable donor does
+  not prevent another signer from supplying the state.
+
+Transfer attempts expire and retry if a request or response is dropped, and
+newly learned donors are reconsidered. Reset, quiesce and shutdown cancel old
+attempts. Installation validates canonical snapshot shape, replaces every table
+exactly, and verifies the reconstructed digest. Saved snapshots remain frozen;
+the restored client timestamp/reply table answers the latest retry without
+executing it again.
 
 `VIEW-CHANGE` then carries `min-s` and its certificate `C`, and `P` only above
 `min-s`; a `min-s` without a certificate is rejected, and so is a `P` entry at or
 below a certified one. `NEW-VIEW`'s `O` covers `min-s+1..max-s`, and a replica
-below `min-s` adopts the certificates in `V`, sees `f+1` checkpoints ahead of
+below `min-s` adopts the certificates in `V`, sees `2f+1` checkpoints ahead of
 itself and fetches the state — otherwise it would have a hole no `O` set
 re-proposes.
 
@@ -1136,18 +1226,12 @@ Nothing is garbage-collected: the specification forbids discarding completed
 instances, so `PrintLog` and `PrintStatus` still answer below a checkpoint and
 every snapshot is retained so a peer catching up later can be served.
 
-**What it changes.** At `--checkpoint-period 3` exactly one thing changes across
-the whole test file: the in-dark `n6` of set 4 ends with
-`9 10 10 11 10 10 10 10 10 10`, the state at the last boundary it crossed,
-instead of an untouched datastore. At period 2 it crosses the boundary at 4 as
-well and matches the other five replicas exactly, having fetched both snapshots
-from `n4`:
-
-```
-n6   period=2    executed-to=4    stable=4 digest=347a3a9c
-      installed the state of checkpoint seq=2 digest=4d24e3d9 from n4
-      installed the state of checkpoint seq=4 digest=347a3a9c from n4
-```
+**Certificate availability.** In the supplied set 4, `n7` is offline and `n1`
+does not send to `n6`, so `n6` sees only four checkpoint signers and remains
+behind even with checkpointing enabled. Recovery waits for five matching
+signatures. A test variant with `n7` live supplies that fifth signer and verifies
+that `n6` restores the agreed state at the checkpoint boundary. Reducing the
+checkpoint period does not reduce the required certificate size.
 
 The digest is the first 32 bytes of SHA-512 rather than SHA-256, for the reason
 §12 already gives for the request digest: Monocypher ships no SHA-256 and both
@@ -1162,18 +1246,26 @@ that verifies one goes straight to `C` and then `E`, sending no `COMMIT` at all;
 short of seven the wait expires and the ordinary certificate and commit phase
 run exactly as before.
 
-The commit phase exists to make a request recoverable across a view change, and
-a full certificate already establishes that: any later quorum of `2f+1`
-view-change messages contains at least `f+1` correct replicas that prepared it,
-and no Byzantine replica can forge a competing certificate in a higher view.
-That argument needs *every* replica, so a `FULL-PREPARE-CERT` carrying fewer than
-`3f+1` distinct valid prepares is rejected — otherwise a faulty collector could
-relabel a plain quorum and replicas would skip the phase on the strength of five
-votes. The other half is bookkeeping: a replica that committed this way records
-the instance as **prepared**, with the seven prepares as its proof, so it still
-travels in the `P` set of every later `VIEW-CHANGE`. With `--threshold-signatures`
-that proof is not the seven prepares but the one n-of-n signature (§15.3), which
-is why a `P` entry is accepted on either.
+Fast recovery must survive selective delivery: the only honest full-certificate
+recipient may be absent from the next view-change quorum. Keeping just that
+recipient's ordinary `P` certificate would lose the decision. Every fast voter
+therefore retains its latest own vote for each slot across views and carries it,
+with its pre-prepare, in a separate signed `FastP` set. Certificate recipients
+also retain their ordinary prepared proof in `P`.
+
+For a matching digest, three distinct `FastP` reporters give a recovery score
+equal to their third-highest vote view. Votes may come from different views.
+New-view selection compares this score with the highest ordinary prepared view;
+ordinary certificate evidence wins a tie. The score remains fast evidence and
+is never relabeled as an ordinary prepared certificate. Threshold mode verifies
+each fast report's full-key share. `PrintView` displays the evidence as
+`fast-vote` lines, separately from `prepared` lines.
+
+A `FULL-PREPARE-CERT` still needs `3f+1` distinct valid prepares or the n-of-n
+threshold signature; a five-vote quorum cannot authorize skipping the commit
+phase. Full certificates are rejected when fast mode is disabled. This recovery
+rule extends the optimistic bonus; ordinary PBFT's `P`-only view change does not
+by itself cover selective full-certificate delivery.
 
 Which sets can take it is narrower than "no Byzantine replicas": all seven have
 to be live and each has to vote in the view that orders the request.
@@ -1190,7 +1282,7 @@ to be live and each has to vote in the view that orders the request.
 | 9 | no | `n1` and `n2` are crashed and never vote |
 | 10 | **no** | seven live and only `n7` faulty — but its in-dark attack targets `n1`, which is the collector, so its prepare never arrives |
 
-**What it costs.** A fallback costs the wait, which is why the feature is off:
+**Historical cost measurements.** A fallback costs the wait, which is why the feature is off:
 set 1 (four consensus instances, so mostly stagger) is unmoved at 99–114 ms
 against 98–100 ms, but sets 2 and 3 go from 91–92 ms to 192–210 ms and set 10
 from 254–265 ms to 681–759 ms. The CSV sets are the wrong place to see the gain
@@ -1247,10 +1339,11 @@ the quorum key signs `PREPARED`, the full key `ALL-PREPARED` over the same
 `(epoch, view, seq, digest)`. §12 item 8 explains why sharing the modulus makes
 the second difference necessary rather than decorative.
 
-**Its consequence for the view change.** A replica that commits on the fast path
-with this feature on collected no votes and no quorum signature for that
-instance: the n-of-n signature is the *only* proof it holds, so that is what the
-`P` set of its `VIEW-CHANGE` carries. `valid_prepare_proof` therefore accepts
+**Its consequence for the view change.** A full-certificate recipient may have
+the n-of-n signature without an ordinary quorum certificate; that signature is
+what the `P` set of its `VIEW-CHANGE` carries. Each voter's own report also
+travels through the separate `FastP` recovery mechanism (§15.2).
+`valid_prepare_proof` therefore accepts
 either statement's signature — "all `3f+1` prepared" is strictly the stronger
 claim than "a quorum prepared", and because the two statements differ neither
 stands in for the other by accident. Without that branch a `NEW-VIEW` that
@@ -1259,7 +1352,7 @@ after a threshold fast-path commit cannot complete. `test/test_fastpath.cpp`
 pins that, and `test/test_threshold.cpp` pins the other direction: a quorum
 signature still cannot pass as a full certificate.
 
-**Measured**, on set 1:
+**Historical measurements**, on set 1:
 
 | | with a threshold signature | with ed25519 votes |
 | --- | --- | --- |
@@ -1300,6 +1393,15 @@ generator and the measurement; `src/node/smallbank.cpp` holds the state machine.
 Accounts are funded by the per-set flush, so every replica starts from the
 identical datastore and the funding stays out of the measurement.
 
+The benchmark uses the same halt-on-`NO REPLY` client rule as CSV sets. Remaining
+operations assigned to that client are counted as `skipped`, both overall and
+per transaction type. They are excluded from `issued`, hot-set measurements,
+latencies and the failure-rate denominator.
+`issued = succeeded + failed + unanswered`; `issued + skipped` equals the number
+of planned operations.
+Throughput counts answered operations. A set deadline cancels and drains the
+workload before the benchmark returns.
+
 Money is **deliberately not conserved**: the two deposits add money and a
 bounced cheque destroys it. The report therefore prints each replica's totals and
 states the property that does hold — the seven rows must agree with each other —
@@ -1307,7 +1409,7 @@ instead of claiming an invariant the workload breaks. The conserving subset
 (Amalgamate and SendPayment only) is tested separately and comes out exactly at
 what the accounts were funded with.
 
-**Measured**, 200 operations over 100 accounts with ten hot taking 90% of the
+**Historical measurements**, 200 operations over 100 accounts with ten hot taking 90% of the
 accesses and ten concurrent closed-loop clients:
 
 | configuration | throughput | mean latency |
@@ -1325,15 +1427,16 @@ are refused against accounts that Amalgamate keeps emptying.
 `test/test_baseline.cpp` runs both supplied CSV files on the shipped defaults and
 compares the **whole report, line for line**, against
 `tests/baseline/{testcases,demo}.txt` — the output of the plain two-phase run,
-saved before any of the features above existed. It runs the in-process driver,
+saved before any of the features above existed, with explicit corrected
+expectations where a protocol repair changes the case. It runs the in-process driver,
 and with `PBFT_BASELINE_BIN=1` it runs the built binary's `run --auto` and holds
 the real seven-process deployment to the same baseline.
 
 Almost everything is compared literally: every per-transaction result line, every
 `PrintDB` row, the `PrintStatus` tables, the `PrintView` contents, the
 per-sequence `PrintLog` rows and their vote counts, the per-replica counters, the
-pending lists and the money-conservation and agreement verdicts. Five things are
-normalised, and each because it is not a property of the protocol.
+pending lists and the money-conservation and agreement verdicts. The following
+differences are normalized to account for measurement and message scheduling.
 
 | normalised | why |
 | --- | --- |
@@ -1341,7 +1444,9 @@ normalised, and each because it is not a property of the protocol.
 | the `alive=` field | the baseline gets it wrong for all seven replicas in every set (§7); the corrected field is checked directly by "the PrintLog header reports the set's liveness" |
 | the order of a replica's recorded events, whether it had logged any peer's `VIEW-CHANGE`, and what each `VIEW-CHANGE` in a `NEW-VIEW`'s `V` set carried | events are recorded from several loops; a replica stops recording view-changes once it enters the new view; a new leader takes whichever `2f+1` arrived first, each carrying whatever its sender had prepared when its own timer fired. The events block is compared as a sorted multiset and the `V` set as the sorted union of the prepared certificates it contains — which is what `O` is built from, and `O` is compared literally |
 | the consensus order of a set where a client submits several requests in one segment | the stagger fixes the arrival order of each client's *first* request; its later ones follow its own previous reply and race. Set 10 of `testcases.csv` and set 5 of `demo.csv` are the two. Sequence numbers are masked, log rows and status lines compared as sorted multisets, and the mid-flight balance masked with them — what each request *did*, and the datastore every replica ends with, still match exactly |
-| the number of view-change rounds in a set that starts rounds and completes none | set 7: its faulty replica signs everything wrong, so no leader is ever accepted and the replicas rotate until the set ends. How many rotations fit in the wall clock is timing, and the counters and events that scale with them go with it; its replies, datastores, statuses, log rows and pending lists are still compared |
+| the number of view-change rounds in a set that starts rounds and completes none | this historical normalization covers round counters and view-change diagnostics; corrected set 7 waits at target 2 because it has only four valid senders. Its changed proposal events, collected votes and request logs require an explicit corrected expectation; replies, datastores, statuses and pending lists remain checked |
+| positive attempt counts on answered requests | a completed reply may race with a client timeout; reply counts, outcomes, balances, views and paths remain checked. Zero and malformed attempt counts are not normalized, and the retry tests independently verify budgets |
+| view-change quorum membership in recoverable overlapping equivocation cases | compare the union of certified prepared entries because the first five valid VIEW-CHANGE senders can differ. Require five actual records from distinct registered senders, consistent prepared counts, and unchanged view/watermark metadata. Local PRE-PREPARE events, certificate rejections, prepared counts, reject counters, final logs/statuses and NEW-VIEW proposals remain strict; the removed certificate-adoption histories are not normalized away |
 
 The retry rule's `(no replica has answered any client for 12.0s)` suffix is
 normalised away with the `NO REPLY` attempt count, for the same reason as the

@@ -111,7 +111,6 @@ std::shared_ptr<msg::PrepareCert> prepare_cert(const std::string& leader, const 
   c->view = pp->view;
   c->seq = pp->seq;
   c->digest = pp->digest;
-  c->pre_prep = pp;
   c->prepares = prepares_of(pp->view, pp->seq, pp->digest, from);
   c->from = leader;
   c->sig = keys::sign_as(leader, c->sign_bytes());
@@ -220,9 +219,180 @@ struct Capture {
         out.push_back(env->view_change);
     return out;
   }
+  std::vector<msg::PrePreparePtr> pre_prepares(int target_view) const {
+    std::lock_guard<std::mutex> lk(st->mu);
+    std::vector<msg::PrePreparePtr> out;
+    for (const auto& env : st->seen)
+      if (env->kind == msg::Kind::kPrePrepare && env->pre_prepare && env->pre_prepare->view == target_view)
+        out.push_back(env->pre_prepare);
+    return out;
+  }
 };
 
 }  // namespace
+
+TEST_CASE("equivocation routes overlapping consecutive pairs and preserves the primary high branch") {
+  msg::AttackSpec attack;
+  attack.equiv = {"n6", "n7"};
+  Fixture f("n1", attack);
+  std::vector<std::unique_ptr<Capture>> captures;
+  for (const auto& id : {"n2", "n3", "n4", "n5", "n6", "n7"})
+    captures.push_back(std::make_unique<Capture>(f.net, id));
+  const std::vector<msg::RequestPtr> requests{
+      transfer_request("A", "A", "J", 1, 1), transfer_request("B", "B", "I", 1, 2),
+      transfer_request("C", "C", "H", 1, 3), transfer_request("D", "D", "G", 1, 4)};
+  for (const auto& req : requests)
+    f.deliver(msg::Kind::kRequest, [&](msg::Envelope& e) { e.request = req; });
+  // Retransmitting a pending request must not consume another pair.
+  f.deliver(msg::Kind::kRequest, [&](msg::Envelope& e) { e.request = requests[0]; });
+  for (std::size_t peer = 0; peer < captures.size(); ++peer) {
+    const auto sent = captures[peer]->pre_prepares(1);
+    REQUIRE(sent.size() == requests.size());
+    for (std::size_t i = 0; i < sent.size(); ++i) {
+      CHECK(sent[i]->seq == static_cast<int>(i) + (peer < 4 ? 2 : 1));
+      CHECK(sent[i]->digest == requests[i]->digest);
+      CHECK(keys::check(*sent[i]));
+    }
+  }
+  const auto log = f.n->run_on([&] { return f.n->log_entries(); });
+  REQUIRE(log.size() == 4);
+  for (std::size_t i = 0; i < requests.size(); ++i) {
+    const auto& inst = log.at(static_cast<int>(i) + 2);
+    CHECK(inst.digest == requests[i]->digest);
+    CHECK(inst.prepares.size() == 1);
+    CHECK(inst.prepares.at("n1")->digest == requests[i]->digest);
+  }
+  CHECK(f.n->run_on([&] { return f.n->current_seq_counter(); }) == 5);
+
+  SUBCASE("flush resets the overlapping cursor") {
+    msg::ControlReq reset;
+    reset.op = msg::kOpFlush;
+    reset.cfg.alive = true;
+    reset.cfg.replica_timeout_ms = 60000;
+    reset.cfg.attacks = attack;
+    f.n->control(reset);
+    f.deliver(msg::Kind::kRequest, [&](msg::Envelope& e) { e.request = requests[0]; });
+    CHECK(captures[4]->pre_prepares(1).back()->seq == 1);
+    CHECK(captures[0]->pre_prepares(1).back()->seq == 2);
+    CHECK(f.n->run_on([&] { return f.n->current_seq_counter(); }) == 2);
+  }
+  SUBCASE("a new view initializes the cursor above its recovered high slot") {
+    // n1 leads again in view 8. A is recovered at 10; pending B, C and D
+    // must begin above O, instead of reusing the prior view's low cursor 5.
+    const auto nv = new_view(8, "n1", {prepared_entry(10, 1, requests[0], "n1")});
+    f.deliver(msg::Kind::kNewView, [&](msg::Envelope& e) { e.new_view = nv; });
+    REQUIRE(f.view() == 8);
+    const auto low = captures[4]->pre_prepares(8);
+    const auto high = captures[0]->pre_prepares(8);
+    REQUIRE(low.size() == 3);
+    REQUIRE(high.size() == 3);
+    for (std::size_t i = 0; i < low.size(); ++i) {
+      CHECK(low[i]->seq == 11 + static_cast<int>(i));
+      CHECK(high[i]->seq == 12 + static_cast<int>(i));
+      CHECK(low[i]->digest == requests[i + 1]->digest);
+      CHECK(high[i]->digest == requests[i + 1]->digest);
+    }
+    CHECK(f.n->run_on([&] { return f.n->current_seq_counter(); }) == 14);
+  }
+}
+
+TEST_CASE("equivocation recipients reject a same-view overlapping prepare and commit certificate") {
+  for (const auto& id : {"n6", "n7"}) {
+    Fixture f(id);
+    const auto a = transfer_request("A", "A", "J", 1, 1);
+    const auto b = transfer_request("B", "B", "I", 1, 2);
+    deliver_pp(f, pre_prepare("n1", 1, 1, a));
+    deliver_pp(f, pre_prepare("n1", 1, 2, b));
+    const auto conflict = pre_prepare("n1", 1, 2, a);
+    f.deliver(msg::Kind::kPrepareCert,
+              [&](msg::Envelope& e) { e.prepare_cert = prepare_cert("n1", conflict, quorum_ids()); });
+    f.deliver(msg::Kind::kCommitCert,
+              [&](msg::Envelope& e) { e.commit_cert = commit_cert("n1", 1, 2, a->digest, quorum_ids()); });
+    CHECK(f.status_of(1) == node::Status::kPP);
+    CHECK(f.status_of(2) == node::Status::kPP);
+    CHECK(f.n->run_on([&] { return f.n->log_entries().at(2).digest; }) == b->digest);
+    CHECK(f.n->run_on([&] { return f.n->log_entries().at(2).prepared_view; }) == 0);
+    CHECK(f.n->run_on([&] { return f.n->last_executed(); }) == 0);
+    CHECK(f.balance_of("A") == 10);
+  }
+}
+
+TEST_CASE("equivocation certificates cannot preempt a later overlapping low proposal") {
+  for (const auto& id : {"n6", "n7"}) {
+    Fixture f(id);
+    const auto a = transfer_request("A", "A", "J", 1, 1);
+    const auto b = transfer_request("B", "B", "I", 1, 2);
+    deliver_pp(f, pre_prepare("n1", 1, 1, a));
+    const auto first = pre_prepare("n1", 1, 2, a);
+    f.deliver(msg::Kind::kPrepareCert,
+              [&](msg::Envelope& e) { e.prepare_cert = prepare_cert("n1", first, quorum_ids()); });
+    REQUIRE(f.status_of(2) == node::Status::kNone);
+    CHECK(f.n->run_on([&] { return f.n->pending_count(); }) == 1);
+    deliver_pp(f, pre_prepare("n1", 1, 2, b));
+    CHECK(f.status_of(2) == node::Status::kPP);
+    CHECK(f.n->run_on([&] { return f.n->log_entries().at(2).digest; }) == b->digest);
+    CHECK(f.n->run_on([&] { return f.n->prepared_certificates(0).empty(); }));
+    CHECK(f.status_of(1) == node::Status::kPP);
+    CHECK(f.n->run_on([&] { return f.n->last_executed(); }) == 0);
+  }
+}
+
+TEST_CASE("case 5 targets carry no prepared certificates before NEW-VIEW") {
+  const std::vector<msg::RequestPtr> requests{
+      transfer_request("A", "A", "J", 1, 1), transfer_request("B", "B", "I", 1, 2),
+      transfer_request("C", "C", "H", 1, 3), transfer_request("D", "D", "G", 1, 4)};
+  for (const auto& id : {"n6", "n7"}) {
+    CAPTURE(id);
+    Fixture f(id, {}, 500);
+    Capture next_leader(f.net, "n2");
+    // The collector's high-branch evidence arrives before the next low PP.
+    // It must neither insert the high request nor prevent the low PP arriving.
+    for (int index = 0; index < 4; ++index) {
+      const auto& request = requests[static_cast<std::size_t>(index)];
+      deliver_pp(f, pre_prepare("n1", 1, index + 1, request));
+      const auto high = pre_prepare("n1", 1, index + 2, request);
+      f.deliver(msg::Kind::kPrepareCert,
+                [&](msg::Envelope& e) { e.prepare_cert = prepare_cert("n1", high, quorum_ids()); });
+      f.deliver(msg::Kind::kCommitCert,
+                [&](msg::Envelope& e) { e.commit_cert = commit_cert("n1", 1, index + 2, request->digest, quorum_ids()); });
+    }
+    CHECK(f.n->run_on([&] { return f.n->pending_count(); }) == 4);
+    CHECK(f.n->run_on([&] { return f.n->prepared_certificates(0).empty(); }));
+    for (int seq = 1; seq <= 4; ++seq) {
+      CHECK(f.status_of(seq) == node::Status::kPP);
+      CHECK(f.n->run_on([&] { return f.n->log_entries().at(seq).digest; }) ==
+            requests[static_cast<std::size_t>(seq - 1)]->digest);
+    }
+    CHECK(f.status_of(5) == node::Status::kNone);
+    CHECK(f.n->run_on([&] { return f.n->last_executed(); }) == 0);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+    while (next_leader.view_changes(2).empty() && std::chrono::steady_clock::now() < deadline)
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto sent = next_leader.view_changes(2);
+    REQUIRE(sent.size() == 1);
+    CHECK(sent.front()->from == id);
+    CHECK(sent.front()->p.empty());
+  }
+}
+
+TEST_CASE("equivocation reserves both slots within the admission window") {
+  msg::AttackSpec attack;
+  attack.equiv = {"n6", "n7"};
+  Fixture f("n1", attack);
+  Capture low_capture(f.net, "n6");
+  Capture high_capture(f.net, "n2");
+  for (int timestamp = 1; timestamp <= node::kSequenceWindow; ++timestamp) {
+    const auto req = transfer_request("A", "A", "J", 1, timestamp);
+    f.deliver(msg::Kind::kRequest, [&](msg::Envelope& e) { e.request = req; });
+  }
+  const auto low = low_capture.pre_prepares(1);
+  const auto high = high_capture.pre_prepares(1);
+  REQUIRE(low.size() == node::kSequenceWindow - 1);
+  REQUIRE(high.size() == low.size());
+  CHECK(low.back()->seq == node::kSequenceWindow - 1);
+  CHECK(high.back()->seq == node::kSequenceWindow);
+  CHECK(f.n->run_on([&] { return f.n->current_seq_counter(); }) == node::kSequenceWindow);
+}
 
 TEST_CASE("messages with invalid signatures are dropped and counted") {
   Fixture f("n2");
@@ -293,9 +463,15 @@ TEST_CASE("prepare certificate validation") {
     f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = cert; });
     CHECK(f.status_of(1) == node::Status::kP);
   }
-  SUBCASE("the certificate carries the pre-prepare for a replica that missed it") {
+  SUBCASE("a certificate alone cannot create a log entry or pending request") {
     Fixture f("n2");
     auto cert = prepare_cert("n1", pp, quorum_ids());
+    f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = cert; });
+    CHECK(f.status_of(1) == node::Status::kNone);
+    CHECK(f.n->run_on([&] { return f.n->pending_count(); }) == 0);
+    CHECK(f.n->run_on([&] { return f.n->prepared_certificates(0).empty(); }));
+    deliver_pp(f, pp);
+    CHECK(f.status_of(1) == node::Status::kPP);
     f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = cert; });
     CHECK(f.status_of(1) == node::Status::kP);
   }
@@ -561,24 +737,40 @@ TEST_CASE("executing a request restarts the view-change timer") {
 // clearing the back-off on installation kept the timeout at its shortest value
 // round after round. Only catching up may clear it.
 TEST_CASE("the view-change back-off survives an installed view") {
-  Fixture f("n3");
+  Fixture f("n3", {}, 200);
   auto req = transfer_request("A", "A", "B", 1, 1);
   deliver_pp(f, pre_prepare("n1", 1, 1, req));
 
   join_view_change(f, 2);
+  REQUIRE(f.n->run_on([&] { return f.n->consecutive_rounds(); }) == 0);
+  REQUIRE_FALSE(f.n->run_on([&] { return f.n->view_change_timer_armed(); }));
+  // Joining contributes our fourth VC. The fifth starts the round timer;
+  // only expiration of that quorum-backed round increases the back-off.
+  auto vc = std::make_shared<msg::ViewChange>();
+  vc->new_view = 2;
+  vc->from = "n1";
+  vc->sig = keys::sign_as(vc->from, vc->sign_bytes());
+  f.deliver(msg::Kind::kViewChange, [&](msg::Envelope& e) { e.view_change = vc; });
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+  while (f.n->run_on([&] { return f.n->view_change_target(); }) != 3 &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  REQUIRE(f.n->run_on([&] { return f.n->view_change_target(); }) == 3);
   REQUIRE(f.n->run_on([&] { return f.n->consecutive_rounds(); }) == 1);
 
-  f.deliver(msg::Kind::kNewView, [&](msg::Envelope& e) { e.new_view = new_view(2, "n2", {}); });
-  REQUIRE(f.view() == 2);
+  f.deliver(msg::Kind::kNewView, [&](msg::Envelope& e) { e.new_view = new_view(3, "n3", {}); });
+  REQUIRE(f.view() == 3);
   CHECK_MESSAGE(f.n->run_on([&] { return f.n->consecutive_rounds(); }) == 1,
                 "installing a view that has executed nothing cleared the back-off, so the next round "
                 "gets the same short timeout again");
 
   // Executing something in the new view is the evidence that clears it.
-  auto pp = pre_prepare("n2", 2, 1, req);
-  f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = prepare_cert("n2", pp, quorum_ids()); });
+  auto pp = pre_prepare("n3", 3, 1, req);
+  deliver_pp(f, pp);
+  f.deliver(msg::Kind::kPrepareCert, [&](msg::Envelope& e) { e.prepare_cert = prepare_cert("n3", pp, quorum_ids()); });
   f.deliver(msg::Kind::kCommitCert,
-            [&](msg::Envelope& e) { e.commit_cert = commit_cert("n2", 2, 1, pp->digest, quorum_ids()); });
+            [&](msg::Envelope& e) { e.commit_cert = commit_cert("n3", 3, 1, pp->digest, quorum_ids()); });
   REQUIRE(f.status_of(1) == node::Status::kE);
   CHECK(f.n->run_on([&] { return f.n->consecutive_rounds(); }) == 0);
 }

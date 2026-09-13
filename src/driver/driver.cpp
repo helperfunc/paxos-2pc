@@ -9,6 +9,8 @@
 #include <sstream>
 #include <thread>
 
+#include "common/timing.hpp"
+
 namespace driver {
 
 Config default_config() { return Config{}; }
@@ -108,6 +110,7 @@ std::expected<SetResult, std::string> Driver::run_set(const testcase::Set& s) {
   res.set = s;
   res.outcomes.assign(s.txns.size(), client::Outcome{});
   const auto start = std::chrono::steady_clock::now();
+  const auto generation = hub_->generation();
 
   // Transactions are dispatched in file order. Different clients run in
   // parallel; a single client is closed-loop and waits for its previous reply.
@@ -120,10 +123,12 @@ std::expected<SetResult, std::string> Driver::run_set(const testcase::Set& s) {
       const auto& t = s.txns[idx];
       rows.push_back(client::Row{static_cast<int>(idx), t.type, t.sender, t.receiver, t.amount, ""});
     }
-    auto outcomes = hub_->run_segment(rows, cfg_.stagger, cfg_.set_deadline);
+    const auto elapsed = std::chrono::duration_cast<Millis>(std::chrono::steady_clock::now() - start);
+    auto outcomes = hub_->run_segment(rows, cfg_.stagger, std::max(Millis(0), cfg_.set_deadline - elapsed),
+                                     generation);
     for (std::size_t k = 0; k < seg.size() && k < outcomes.size(); ++k) res.outcomes[seg[k]] = std::move(outcomes[k]);
   }
-  res.elapsed = std::chrono::duration_cast<Millis>(std::chrono::steady_clock::now() - start);
+  res.elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - start);
 
   // Wait for the replicas to stop executing, then stop them so the inspection
   // commands see a stable state.
@@ -155,6 +160,7 @@ std::expected<SetResult, std::string> Driver::run_set(const testcase::Set& s) {
       ++res.executed;
     } else {
       ++res.no_reply;
+      if (o.skipped) ++res.skipped;
     }
   }
   const auto [consistent, conserved] = invariants(s, res);
@@ -285,13 +291,15 @@ void Driver::summary(const SetResult& res) {
   };
   printf_("\n=== Set {} ===\n", s.number);
   printf_("live={} byzantine={} attack={}\n", list(s.live), list(s.byzantine), s.attack_raw);
-  printf_("transactions: {}, replied: {}, no reply: {}, elapsed: {}ms\n", s.txns.size(), res.executed, res.no_reply,
-          res.elapsed.count());
+  const double elapsed_ms = std::chrono::duration<double, std::milli>(res.elapsed).count();
+  printf_("transactions: {}, replied: {}, no reply: {}, elapsed: {:.1f}ms\n", s.txns.size(), res.executed, res.no_reply,
+          elapsed_ms);
+  if (res.skipped > 0) printf_("  {} unanswered transaction(s) were skipped before submission\n", res.skipped);
   for (const auto& o : res.outcomes) {
     if (!o.req) continue;
     printf_("  {}\n", o.str());
   }
-  std::chrono::microseconds lat{0};
+  std::chrono::nanoseconds lat{0};
   int n = 0;
   for (const auto& o : res.outcomes) {
     if (!o.ok) continue;
@@ -299,10 +307,9 @@ void Driver::summary(const SetResult& res) {
     ++n;
   }
   if (n > 0) {
-    const double secs = static_cast<double>(res.elapsed.count()) / 1000.0;
-    const double tps = secs > 0 ? static_cast<double>(n) / secs : 0.0;
-    printf_("throughput: {:.1f} replies/s over {}ms, average latency {:.1f} ms\n", tps, res.elapsed.count(),
-            static_cast<double>(lat.count()) / static_cast<double>(n) / 1000.0);
+    const double tps = common::completion_rate(n, res.elapsed);
+    printf_("throughput: {:.1f} replies/s over {:.1f}ms, average latency {:.1f} ms\n", tps, elapsed_ms,
+            std::chrono::duration<double, std::milli>(lat).count() / static_cast<double>(n));
   }
   printf_(
       "highest view installed on an honest live replica: {}; view changes completed: {}; view-change rounds "
@@ -438,6 +445,8 @@ void Driver::print_view() {
       for (const auto& p : vc.prepared)
         printf_("      prepared seq={} view={} digest={} req={} prepares={}\n", p.seq, p.view, p.digest, p.summary,
                 p.num_prepares);
+      for (const auto& p : vc.fast_votes)
+        printf_("      fast-vote seq={} view={} digest={} req={}\n", p.seq, p.view, p.digest, p.summary);
     }
     printf_("  O ({} pre-prepares for the new view):\n", nv.o.size());
     for (const auto& o : nv.o) printf_("      PRE-PREPARE seq={} digest={} req={}\n", o.seq, o.digest, o.summary);

@@ -8,7 +8,7 @@
 // Almost everything is compared literally: the per-transaction result lines,
 // the PrintDB rows, the PrintStatus tables, the PrintView contents, the
 // per-sequence PrintLog rows, the per-replica counters, the pending lists, and
-// the money-conservation and agreement verdicts. Five things are normalised
+// the money-conservation and agreement verdicts. Seven things are normalised
 // first, and each of them is normalised because it is not a property of the
 // protocol:
 //
@@ -44,13 +44,29 @@
 //     replica ends with, are still compared exactly.
 //
 //  5. The number of view-change rounds in a set that starts rounds but
-//     completes none. Set 7 of testcases.csv is the one: its faulty replica
-//     signs everything wrong, so no leader is ever accepted and the replicas
-//     rotate until the set ends. How many rotations fit in the wall clock is
-//     timing, and every counter and event that scales with the rotations goes
-//     with it. What is compared for such a set is its outcome: the replies, the
-//     datastores, the per-sequence status, the log rows, the pending lists and
-//     the counters that do not count rounds.
+//     completes none. Historically set 7 of testcases.csv rotated until the
+//     clients stopped, so the round count depended on the clock. The repaired
+//     timer starts only after five valid view-change messages: set 7 has four
+//     honest live senders and an invalid-signature n3, so the honest replicas
+//     wait at view 2 and n3 no longer becomes leader in view 3. This historical
+//     normalisation covers round counters and view-change diagnostics only.
+//     Changed proposal events, collected votes and request log contents require
+//     an explicit corrected expectation. Replies, datastores, per-sequence
+//     status, log rows, pending lists and counters that do not count rounds
+//     remain strict.
+//
+//  6. Positive attempt counts on answered requests. A reply can race with the
+//     next client timeout, and the corrected view-change timer can complete
+//     recovery before the first retransmission. Reply counts, results,
+//     balances, views and the read/consensus path remain literal apart from the
+//     concurrent-balance rule above. Zero or malformed attempt counts are not
+//     normalised. The retry suite independently checks the client budgets.
+//
+//  7. When the reference proves every higher proposal prepared in an
+//     overlapping equivocation case, compare V by its prepared-certificate
+//     union. Its five distinct valid senders may differ. Local proposal and
+//     rejection events, reject counters and local prepared counts remain
+//     literal; certificates cannot supply or adopt a missing proposal.
 #include "doctest.h"
 
 #include <algorithm>
@@ -139,9 +155,11 @@ struct Res {
 
   std::regex elapsed{R"(elapsed: [0-9][^,]*$)"};
   std::regex throughput{R"(^throughput: .*$)"};
-  std::regex latency{R"(\(\d+ms\)$)"};
+  std::regex latency{R"(\(\d+(?:\.\d)?ms\)$)"};
   std::regex alive{R"(alive=(?:true|false))"};
   std::regex no_reply{R"(NO REPLY after \d+ attempt\(s\)(?: \(.*\))?$)"};
+  std::regex reply_attempts{
+      R"(( replies=\d+ )attempts=[1-9]\d*( (?:consensus|read-only(?: -> consensus)?) \(\d+(?:\.\d)?ms\))$)"};
 
   std::regex vc_received{R"(^    received VIEW-CHANGE for view \d+ from n\d+$)"};
   std::regex vc_timer{R"(^    timer expired with \d+ pending request\(s\); moving towards view (\d+)$)"};
@@ -185,6 +203,12 @@ bool running_set(const std::string& l, int* out) {
 struct Options {
   std::set<int> order_free;  // a client submits more than one request in a segment
   std::set<int> round_free;  // rounds started, none completed
+  struct Equivocation {
+    std::set<std::string> targets;
+    std::map<int, std::string> requests;  // lower slot -> request
+    std::map<int, std::string> digests;   // lower slot -> proved request digest
+  };
+  std::map<int, Equivocation> equivocation;
 };
 
 // repeats_a_client_in_a_segment reports whether any client submits more than
@@ -218,8 +242,35 @@ Options options_for(const std::string& csv, const std::string& want, const std::
   auto sets = testcase::load(csv);
   REQUIRE(sets.has_value());
   Options o;
-  for (const auto& s : *sets)
+  for (const auto& s : *sets) {
     if (repeats_a_client_in_a_segment(s)) o.order_free.insert(s.number);
+    if (s.byzantine.size() != 1 || !s.is_byzantine("n1") || s.attacks.equiv.empty() || s.attacks.crash || s.attacks.sign ||
+        o.order_free.contains(s.number)) continue;
+    Options::Equivocation e;
+    bool eligible_targets = true;
+    for (const auto& id : s.attacks.equiv) {
+      if (!s.is_live(id) || s.is_byzantine(id) || s.attacks.is_dark(id)) eligible_targets = false;
+      e.targets.insert(id);
+    }
+    if (!eligible_targets) continue;
+    int low = 0;
+    for (const auto& txn : s.txns)
+      if (txn.type == msg::ReqType::kTransfer) e.requests[++low] = txn.str();
+    if (e.requests.size() < 2 || e.targets.empty()) continue;
+    // The reference must prove all higher variants. Case 8 has no such
+    // certificate union and therefore retains its exact history comparison.
+    const std::regex prepared{R"(^      prepared seq=(\d+) view=1 digest=([0-9a-f]+) req=(.+) prepares=5$)"};
+    int current_set = 0;
+    for (const auto& line : split_lines(want)) {
+      if (running_set(line, &current_set) || current_set != s.number) continue;
+      std::smatch m;
+      if (!std::regex_match(line, m, prepared)) continue;
+      const int lower = std::stoi(m[1].str()) - 1;
+      const auto request = e.requests.find(lower);
+      if (request != e.requests.end() && request->second == m[3].str()) e.digests[lower] = m[2].str();
+    }
+    if (e.digests.size() == e.requests.size()) o.equivocation[s.number] = std::move(e);
+  }
   for (const auto* r : {&want, &got})
     for (int n : round_free_sets(*r)) o.round_free.insert(n);
   return o;
@@ -264,6 +315,7 @@ std::string normalise_line(const std::string& line, bool loose, bool rounds) {
   std::string l = std::regex_replace(line, res().alive, "alive=<x>");
   l = std::regex_replace(l, res().elapsed, "elapsed: <t>");
   l = std::regex_replace(l, res().throughput, "throughput: <t>");
+  l = std::regex_replace(l, res().reply_attempts, "$1attempts=<n>$2");
   l = std::regex_replace(l, res().latency, "(<t>)");
   // The retry rule names the silence it measured, which is a duration, and the
   // baseline predates the rule and names nothing.
@@ -332,14 +384,51 @@ std::vector<std::string> normalise_report(const std::string& report, const Optio
     if (std::regex_search(l, res().v_header)) {
       out.push_back(l);
       ++i;
+      const auto raw_start = i;
       std::vector<std::string> certs;
+      std::set<std::string> headers;
+      std::set<std::string> senders;
+      int raw_members = 0;
+      bool valid_members = true;
       while (i < lines.size() && starts_with(lines[i], "    VIEW-CHANGE from=")) {
+        ++raw_members;
+        const std::string vc_header = lines[i];
+        const auto before = certs.size();
         for (++i; i < lines.size() && starts_with(lines[i], "      prepared "); ++i) {
           std::string p = lines[i];
           if (loose) p = std::regex_replace(p, res().prepared_seq, "$1seq=<n> ");
           certs.push_back(std::move(p));
         }
+        if (o.equivocation.contains(set)) {
+          const std::regex vc_metadata{R"(^    VIEW-CHANGE from=(n\d+) new-view=(\d+) min-s=(\d+) prepared=(\d+)$)"};
+          std::smatch m;
+          if (std::regex_match(vc_header, m, vc_metadata)) {
+            if (!msg::is_replica(m[1].str()) || !senders.insert(m[1].str()).second) valid_members = false;
+            const auto count = certs.size() - before;
+            const auto prepared = std::stoul(m[4].str()) == count ? "<matches-P-rows>" :
+                m[4].str() + " (P-rows=" + std::to_string(count) + ")";
+            headers.insert("    VIEW-CHANGE from=<sender> new-view=" + m[2].str() + " min-s=" +
+                           m[3].str() + " prepared=" + prepared);
+          } else {
+            valid_members = false;
+            headers.insert(vc_header);
+          }
+        }
       }
+      if (o.equivocation.contains(set)) {
+        const std::regex claimed_members{R"(^  V \((\d+) view-change messages\):$)"};
+        std::smatch m;
+        if (!std::regex_match(l, m, claimed_members) || std::stoi(m[1].str()) != raw_members ||
+            raw_members != msg::kQuorum || !valid_members) {
+          // Invalid shapes remain entirely literal. Removing a whole VC,
+          // duplicating a signer or inventing an identity cannot be hidden by
+          // sender masking or the prepared-certificate union.
+          out.emplace_back("    <invalid VIEW-CHANGE set shape>");
+          for (auto raw = raw_start; raw < i; ++raw) out.push_back(lines[raw]);
+          continue;
+        }
+      }
+      for (const auto& header : headers) out.push_back(header);
       std::sort(certs.begin(), certs.end());
       certs.erase(std::unique(certs.begin(), certs.end()), certs.end());
       for (auto& e : certs) out.push_back(std::move(e));
@@ -451,6 +540,155 @@ std::string run_in_process(const std::string& csv) {
 }
 
 }  // namespace
+
+TEST_CASE("overlapping equivocation normalization preserves local histories and consensus evidence") {
+  Options options;
+  Options::Equivocation split;
+  split.targets = {"n6"};
+  split.requests = {{1, "(A, J, 1)"}, {2, "(B, I, 1)"}, {3, "(C, H, 1)"}};
+  split.digests = {{1, "aaaa"}, {2, "bbbb"}, {3, "cccc"}};
+  options.equivocation[5] = split;
+  const std::string prefix = R"(Running set 5 (4 transactions)
+-- PrintStatus (all sequence numbers) --
+PrintStatus(3): n1=E n6=E
+-- PrintView --
+  V (5 view-change messages):
+    VIEW-CHANGE from=n1 new-view=2 min-s=0 prepared=3
+      prepared seq=2 view=1 digest=aaaa req=(A, J, 1) prepares=5
+      prepared seq=3 view=1 digest=bbbb req=(B, I, 1) prepares=5
+      prepared seq=4 view=1 digest=cccc req=(C, H, 1) prepares=5
+    VIEW-CHANGE from=n2 new-view=2 min-s=0 prepared=0
+    VIEW-CHANGE from=n3 new-view=2 min-s=0 prepared=0
+    VIEW-CHANGE from=n4 new-view=2 min-s=0 prepared=0
+    VIEW-CHANGE from=n5 new-view=2 min-s=0 prepared=0
+  O (4 pre-prepares for the new view):
+    PRE-PREPARE seq=3 view=2 digest=bbbb req=(B, I, 1)
+-- PrintLog(n1) --
+node=n1 alive=true view=2 leader=n2 byzantine=equivocation(n6)
+executed=3 other-rejects=2
+  events:
+    equivocation attack: (A, J, 1) assigned seq 1 to [n6] and seq 2 to everyone else
+-- PrintLog(n6) --
+node=n6 alive=true view=2 leader=n2 byzantine=none
+executed=3 other-rejects=3
+  seq=3 view=2 status=E digest=bbbb req=(B, I, 1)
+  events:
+)";
+  const std::string lower_first = prefix + R"(    PP seq=1 digest=aaaa req=(A, J, 1)
+    adopted PRE-PREPARE seq=2 from certificate
+    rejected PRE-PREPARE seq=2: view 1 already holds digest aaaa
+    PP seq=3 digest=cccc req=(C, H, 1)
+    rejected PRE-PREPARE seq=3: view 1 already holds digest cccc
+    adopted PRE-PREPARE seq=4 from certificate
+    VIEW-CHANGE to view 2 with 2 prepared certificate(s)
+    entered view 2 (leader n2), replaying 4 pre-prepare(s)
+)";
+  auto replace_once = [](std::string text, const std::string& from, const std::string& to) {
+    const auto pos = text.find(from);
+    REQUIRE(pos != std::string::npos);
+    text.replace(pos, from.size(), to);
+    return text;
+  };
+  auto higher_first = replace_once(prefix, "executed=3 other-rejects=2", "executed=3 other-rejects=1");
+  higher_first = replace_once(higher_first, "executed=3 other-rejects=3", "executed=3 other-rejects=2");
+  higher_first += R"(    PP seq=1 digest=aaaa req=(A, J, 1)
+    adopted PRE-PREPARE seq=2 from certificate
+    rejected PRE-PREPARE seq=2: view 1 already holds digest aaaa
+    adopted PRE-PREPARE seq=3 from certificate
+    rejected PRE-PREPARE seq=3: view 1 already holds digest bbbb
+    adopted PRE-PREPARE seq=4 from certificate
+    VIEW-CHANGE to view 2 with 3 prepared certificate(s)
+    entered view 2 (leader n2), replaying 4 pre-prepare(s)
+)";
+  const auto expected = normalise_report(lower_first, options);
+  CHECK(normalise_report(higher_first, options) != expected);
+  CHECK(normalise_report(higher_first, {}) != normalise_report(lower_first, {}));
+  const std::vector<std::pair<std::string, std::string>> mutations{
+      {"PrintStatus(3): n1=E n6=E", "PrintStatus(3): n1=E n6=PP"},
+      {"seq=3 view=2 status=E digest=bbbb", "seq=3 view=2 status=E digest=dead"},
+      {"seq=3 view=2 status=E digest=bbbb", "seq=3 view=3 status=E digest=bbbb"},
+      {"req=(B, I, 1) prepares=5", "req=(B, I, 1) prepares=4"},
+      {"new-view=2 min-s=0 prepared=3", "new-view=3 min-s=0 prepared=3"},
+      {"new-view=2 min-s=0 prepared=3", "new-view=2 min-s=1 prepared=3"},
+      {"new-view=2 min-s=0 prepared=3", "new-view=2 min-s=0 prepared=2"},
+      {"    VIEW-CHANGE from=n5 new-view=2 min-s=0 prepared=0\n", ""},
+      {"VIEW-CHANGE from=n5", "VIEW-CHANGE from=n4"},
+      {"VIEW-CHANGE from=n5", "VIEW-CHANGE from=n8"},
+      {"PRE-PREPARE seq=3 view=2 digest=bbbb", "PRE-PREPARE seq=3 view=2 digest=dead"},
+      {"assigned seq 1 to [n6]", "assigned seq 2 to [n6]"},
+      {"executed=3 other-rejects=3", "executed=3 other-rejects=4"},
+      {"with 2 prepared certificate(s)", "with 99 prepared certificate(s)"},
+      {"digest=aaaa req=(A, J, 1)\n", "digest=dead req=(A, J, 1)\n"},
+      {"    rejected PRE-PREPARE seq=2: view 1 already holds digest aaaa\n", ""},
+  };
+  for (const auto& [from, to] : mutations) {
+    CAPTURE(from);
+    CHECK(normalise_report(replace_once(lower_first, from, to), options) != expected);
+  }
+  CHECK(normalise_report(lower_first + "    rejected PRE-PREPARE seq=9: n7 is not the leader of view 2\n", options) != expected);
+  CHECK(normalise_report(lower_first + "    dropped COMMIT: invalid signature\n", options) != expected);
+}
+
+TEST_CASE("equivocation V evidence normalization requires the complete higher-branch proof") {
+  const auto& official = cases()[0];
+  const auto baseline = read_file(official.want);
+  const auto options = options_for(official.csv, baseline, baseline);
+  CHECK(options.equivocation.contains(5));
+  CHECK(options.equivocation.contains(6));
+  CHECK_FALSE(options.equivocation.contains(8));
+  auto missing_proof = baseline;
+  const std::string token = "prepared seq=2 view=1";
+  for (std::size_t pos = 0; (pos = missing_proof.find(token, pos)) != std::string::npos;)
+    missing_proof.replace(pos, token.size(), "prepared seq=2 view=0");
+  CHECK(options_for(official.csv, missing_proof, missing_proof).equivocation.empty());
+}
+
+TEST_CASE("answered attempt normalisation preserves result evidence and invalid counts") {
+  for (const std::string path : {"consensus", "read-only", "read-only -> consensus"}) {
+    CAPTURE(path);
+    const std::string result = "  (A, B, 1)      A        SUCCESS                      "
+                               "balance(A)=9   view=3 replies=3 attempts=2 " + path + " (14ms)";
+    const auto want = normalise_line(result, false, false);
+    CHECK(want.find("attempts=<n>") != std::string::npos);
+    for (const std::string timing : {"14.0ms", "0.1ms"}) {
+      auto line = result;
+      line.replace(line.find("14ms"), std::string("14ms").size(), timing);
+      CHECK(normalise_line(line, false, false) == want);
+    }
+    for (const std::string attempts : {"1", "3", "20"}) {
+      CAPTURE(attempts);
+      auto line = result;
+      line.replace(line.find("attempts=2"), std::string("attempts=2").size(), "attempts=" + attempts);
+      CHECK(normalise_line(line, false, false) == want);
+    }
+    struct Change {
+      std::string name;
+      std::string from;
+      std::string to;
+    };
+    const std::vector<Change> changes{
+        {"reply count", "replies=3", "replies=2"},
+        {"result", "SUCCESS", "FAILED (insufficient funds)"},
+        {"balance", "balance(A)=9", "balance(A)=8"},
+        {"view", "view=3", "view=2"},
+        {"transaction", "(A, B, 1)", "(A, C, 1)"},
+        {"path", path, path == "consensus" ? "read-only" : "consensus"},
+        {"zero attempts", "attempts=2", "attempts=0"},
+        {"negative attempts", "attempts=2", "attempts=-1"},
+        {"malformed attempts", "attempts=2", "attempts=2x"},
+        {"fractional attempts", "attempts=2", "attempts=2.5"},
+        {"noncanonical attempts", "attempts=2", "attempts=02"}};
+    for (const auto& change : changes) {
+      CAPTURE(change.name);
+      auto line = result;
+      line.replace(line.find(change.from), change.from.size(), change.to);
+      CHECK(normalise_line(line, false, false) != want);
+    }
+  }
+  // An attempts field by itself is not evidence of an answered request.
+  const std::string diagnostic = "client waiting: attempts=2 consensus (14ms)";
+  CHECK(normalise_line(diagnostic, false, false).find("attempts=2") != std::string::npos);
+}
 
 // The in-process driver on the shipped defaults, held to the pre-bonus
 // baseline.

@@ -11,6 +11,7 @@
 // event loop rather than on ten blocking threads.
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <deque>
@@ -47,10 +48,14 @@ struct Outcome {
   int replies = 0;
   int attempts = 0;
   std::string read_path;  // "read-only", "consensus" or "read-only -> consensus"
-  std::chrono::microseconds latency{0};
-  // gave_up says which half of the retry rule ended an abandoned request. It is
-  // empty for a request that was answered, and for one the hub cut short.
+  // From eligible request processing (including construction/signing) to a
+  // verified reply quorum; retries and read-only fallback share this interval.
+  std::chrono::nanoseconds latency{0};
+  // gave_up explains an abandoned request or an unissued row.
   std::string gave_up;
+  // A skipped row was never transmitted. req describes it without a signature
+  // or a timestamp, so it cannot be mistaken for an issued protocol request.
+  bool skipped = false;
 
   // str renders the outcome for the driver's per-set summary.
   std::string str() const;
@@ -97,9 +102,12 @@ class Hub {
   void set_timings(Millis timeout, int min_attempts, Millis stall_window, int max_attempts);
 
   // run_segment issues every row and returns once each of them has an outcome,
-  // or once deadline has passed, in which case the rows that never finished are
-  // reported as "no reply". Outcomes come back in row order.
-  std::vector<Outcome> run_segment(std::vector<Row> rows, Millis stagger, Millis deadline);
+  // or once deadline has passed. Issued requests without a reply halt their
+  // client until reset; that client's remaining rows are skipped. Outcomes come
+  // back in row order. A driver spanning segments pins its reset generation.
+  std::uint64_t generation() const { return epoch_.load(); }
+  std::vector<Outcome> run_segment(std::vector<Row> rows, Millis stagger, Millis deadline,
+                                 std::optional<std::uint64_t> generation = std::nullopt);
 
  private:
   struct Inflight {
@@ -124,6 +132,7 @@ class Hub {
     std::int64_t ts = 0;
     int view = 1;
     std::optional<Inflight> cur;
+    std::string halted;
   };
 
   struct Segment {
@@ -132,6 +141,9 @@ class Hub {
     std::map<std::string, std::deque<std::size_t>> queued;
     std::size_t remaining = 0;
     bool active = false;
+    std::uint64_t id = 0;
+    common::Loop::Clock::time_point deadline{};
+    std::map<std::string, common::Loop::TimerId> starts;
     std::promise<std::vector<Outcome>> done;
   };
 
@@ -139,8 +151,11 @@ class Hub {
   void begin_row(const std::string& client_id);
   void dispatch(ClientState& c, Inflight& fl);
   void arm(ClientState& c, Inflight& fl);
-  void on_timeout(const std::string& id, int gen, int epoch);
+  void on_timeout(const std::string& id, int gen, std::uint64_t epoch);
   void finish(ClientState& c, Outcome o);
+  void skip_queued(const std::string& id, const std::string& why);
+  void complete_segment();
+  Outcome skipped_row(const Row& row, const std::string& why) const;
   // give_up decides whether a request whose timer has just expired should be
   // abandoned, and says why.
   std::pair<std::string, bool> give_up(const Inflight& fl) const;
@@ -178,7 +193,8 @@ class Hub {
   common::Loop::Clock::time_point last_reply_{};
   // epoch_ discards the hub's own timers when a set ends; set_epoch_ is the
   // epoch the driver assigned to the set and travels in every signed body.
-  int epoch_ = 0;
+  std::atomic<std::uint64_t> epoch_{0};
+  std::uint64_t next_segment_ = 0;
   int set_epoch_ = 0;
   bool verbose_ = false;
   Segment seg_;

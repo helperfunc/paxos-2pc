@@ -18,22 +18,13 @@
 //     one that simply missed a run of pre-prepares, sees the others'
 //     checkpoints and fetches the state behind one of them.
 //
-// Two thresholds appear below and they are deliberately different:
-//
-//   - A checkpoint is *stable* at n when the replica holds 2f+1 CHECKPOINTs for
-//     n that agree on d. That is a strong certificate, and it is what a
-//     VIEW-CHANGE carries: min-s must be a point no honest replica can be
-//     talked out of.
-//   - A *state transfer* is triggered by f+1 matching CHECKPOINTs above the
-//     replica's own execution point. f+1 is enough because at least one of them
-//     is honest, and an honest replica only ever checkpoints a state it
-//     actually executed; the fetched state is then re-digested and compared
-//     with d before it is installed, so a faulty peer can only fail to help,
-//     never mislead. This is PBFT's own rule for state transfer, and it is what
-//     the weaker one is for: in set 4 the in-dark n6 can only ever hear from
-//     four replicas, because the seventh is not live and the leader is the one
-//     hiding from it, so a 2f+1 rule would leave it stranded exactly where the
-//     mechanism is supposed to rescue it.
+// Both stability and state recovery require the checkpoint proof described in
+// PBFT sections 4.3-4.4: 2f+1 distinct, authenticated CHECKPOINTs for the same
+// sequence number and digest. State requests start only with that proof, and
+// the response handler checks it again before installation. A donor's signed
+// response and matching state digest do not replace the checkpoint proof.
+// A replica that can hear fewer than 2f+1 checkpoint signers waits for more
+// evidence; it does not install a snapshot with a weaker certificate.
 //
 // The digest is SHA-256 in the Go original and the first 32 bytes of SHA-512
 // here, for the reason common/hash.hpp gives: monocypher ships no SHA-256, both
@@ -46,6 +37,64 @@
 #include "node/node.hpp"
 
 namespace node {
+
+namespace {
+
+// The wire representation must describe maps without losing or inventing
+// entries when installed. Validate before signature checks as the historical
+// encoder represents a missing balance as zero.
+bool valid_state(const msg::State& st) {
+  if (st.clients.size() != st.balances.size()) return false;
+  for (std::size_t i = 0; i < st.clients.size(); ++i)
+    if (st.clients[i].empty() || (i > 0 && st.clients[i - 1] >= st.clients[i])) return false;
+  for (std::size_t i = 0; i < st.replies.size(); ++i)
+    if (st.replies[i].client.empty() || (i > 0 && st.replies[i - 1].client >= st.replies[i].client))
+      return false;
+  return true;
+}
+
+msg::State state_from_tables(const std::map<std::string, int>& balances,
+                             const std::map<std::string, std::int64_t>& last_ts,
+                             const std::map<std::string, ExecResult>& last_reply) {
+  msg::State st;
+  st.clients.reserve(balances.size());
+  st.balances.reserve(balances.size());
+  for (const auto& [key, value] : balances) {
+    st.clients.push_back(key);
+    st.balances.push_back(value);
+  }
+  for (const auto& [client, timestamp] : last_ts) {
+    msg::ClientState cs;
+    cs.client = client;
+    cs.timestamp = timestamp;
+    const auto reply = last_reply.find(client);
+    if (reply != last_reply.end()) {
+      cs.result = reply->second.result;
+      cs.balance = reply->second.balance;
+    }
+    st.replies.push_back(std::move(cs));
+  }
+  return st;
+}
+
+}  // namespace
+
+// A restored replica need not recover every historical request digest to
+// recognize the client's latest completed request.
+bool Node::cached_result(const msg::Request& req, const std::string& digest, ExecResult& res) const {
+  const auto applied = applied_.find(digest);
+  if (applied != applied_.end()) {
+    res = applied->second;
+    return true;
+  }
+  const auto ts = last_ts_.find(req.client);
+  const auto reply = last_reply_.find(req.client);
+  if (ts != last_ts_.end() && req.timestamp == ts->second && reply != last_reply_.end()) {
+    res = reply->second;
+    return true;
+  }
+  return false;
+}
 
 // checkpointing reports whether checkpointing was switched on for this set. It
 // is off unless --checkpoint-period installed a period, and the view-change
@@ -66,27 +115,7 @@ msg::State Node::state_snapshot() const {
   // cover the whole state or a replica that installs one would silently lose
   // the accounts it did not mention. balances_ is a std::map, so iterating it
   // is already the sorted order.
-  msg::State st;
-  st.clients.reserve(balances_.size());
-  st.balances.reserve(balances_.size());
-  for (const auto& [k, v] : balances_) {
-    st.clients.push_back(k);
-    st.balances.push_back(v);
-  }
-  for (const auto& c : msg::client_ids()) {
-    const auto ts = last_ts_.find(c);
-    if (ts == last_ts_.end()) continue;
-    msg::ClientState cs;
-    cs.client = c;
-    cs.timestamp = ts->second;
-    const auto r = last_reply_.find(c);
-    if (r != last_reply_.end()) {
-      cs.result = r->second.result;
-      cs.balance = r->second.balance;
-    }
-    st.replies.push_back(std::move(cs));
-  }
-  return st;
+  return state_from_tables(balances_, last_ts_, last_reply_);
 }
 
 // maybe_checkpoint emits a CHECKPOINT if the replica has just executed a
@@ -126,8 +155,12 @@ void Node::maybe_checkpoint() {
 
 void Node::handle_checkpoint(const msg::CheckpointPtr& cp) {
   if (!cp || chk_.period <= 0) return;
-  if (cp->seq <= 0) {
+  if (cp->seq <= 0 || cp->digest.empty() || !msg::is_replica(cp->from)) {
     ++stats_.rejected;
+    return;
+  }
+  if (cp->epoch != set_epoch_) {
+    ++stats_.stale_epoch;
     return;
   }
   if (!keys::check(*cp)) {
@@ -138,7 +171,11 @@ void Node::handle_checkpoint(const msg::CheckpointPtr& cp) {
   review_checkpoint(cp->seq);
 }
 
-void Node::record_checkpoint(const msg::CheckpointPtr& cp) { chk_.msgs[cp->seq][cp->from] = cp; }
+void Node::record_checkpoint(const msg::CheckpointPtr& cp) {
+  if (!cp || !msg::is_replica(cp->from) || cp->epoch != set_epoch_ || cp->seq <= 0 || cp->digest.empty())
+    return;
+  chk_.msgs[cp->seq][cp->from] = cp;
+}
 
 // matching_checkpoints returns the CHECKPOINTs for seq that carry the most
 // popular digest, sorted by sender.
@@ -163,8 +200,8 @@ std::pair<std::string, std::vector<msg::CheckpointPtr>> Node::matching_checkpoin
 }
 
 // review_checkpoint acts on whatever the replica now knows about seq: it
-// records a newly stable checkpoint, and it starts a state transfer if a weak
-// certificate says the cluster is ahead of this replica.
+// records a newly stable checkpoint, and it starts a state transfer if its
+// certificate proves a checkpoint ahead of this replica.
 void Node::review_checkpoint(int seq) {
   const auto [dig, cps] = matching_checkpoints(seq);
   if (dig.empty()) return;
@@ -175,6 +212,7 @@ void Node::review_checkpoint(int seq) {
     stats_.stable_checkpoint = seq;
     event(std::format("checkpoint seq={} digest={} is stable ({} matching)", seq, common::short_digest(dig),
                       cps.size()));
+    if (!byz_.crash) assign_pending();
   }
   // A crashed replica records what it receives — the specification asks for
   // that — but does nothing that advances the protocol, and installing a state
@@ -183,13 +221,13 @@ void Node::review_checkpoint(int seq) {
   // others' checkpoints and ends the set with the real balances instead of its
   // untouched ten units.
   if (byz_.crash) return;
-  // f+1 matching checkpoints above our execution point: somebody honest has
-  // executed further than we have, so fetch the state and catch up — unless we
+  // A 2f+1 checkpoint proof above our execution point lets us fetch the state
+  // and catch up — unless we
   // are merely a moment behind and already hold everything we need to get there
   // ourselves. Without that second test a replica whose commit certificate is
   // still in flight would fetch state it was about to compute, skip the
   // executions, and so never send the replies the clients are counting.
-  if (static_cast<int>(cps.size()) >= msg::kWeakQuorum && seq > last_exec_ && !can_reach(seq))
+  if (static_cast<int>(cps.size()) >= msg::kQuorum && seq > last_exec_ && !can_reach(seq))
     request_state(seq, dig, cps);
 }
 
@@ -215,7 +253,20 @@ bool Node::can_reach(int seq) const {
 // this set. The first answer that digests to the certified value is installed
 // and the rest are dropped as already satisfied.
 void Node::request_state(int seq, const std::string& dig, const std::vector<msg::CheckpointPtr>& cps) {
-  if (chk_.fetching.count(seq) != 0) return;
+  if (!checkpointing() || !alive_ || byz_.crash || seq <= last_exec_ || dig.empty()) return;
+  auto found = chk_.fetching.find(seq);
+  if (found != chk_.fetching.end() && found->second->digest != dig) {
+    cancel_state_transfer(seq);
+    found = chk_.fetching.end();
+  }
+  std::shared_ptr<StateTransfer> attempt;
+  if (found == chk_.fetching.end()) {
+    attempt = std::make_shared<StateTransfer>();
+    attempt->digest = dig;
+    chk_.fetching[seq] = attempt;
+  } else {
+    attempt = found->second;
+  }
   auto req = std::make_shared<msg::StateRequest>();
   req->epoch = set_epoch_;
   req->seq = seq;
@@ -224,7 +275,10 @@ void Node::request_state(int seq, const std::string& dig, const std::vector<msg:
   req->sig = sign_msg_bytes(req->sign_bytes());
   int asked = 0;
   for (const auto& cp : cps) {
-    if (cp->from == id_) continue;
+    if (!cp || !msg::is_replica(cp->from) || cp->from == id_ || cp->seq != seq || cp->digest != dig ||
+        cp->epoch != set_epoch_ || attempt->donors.count(cp->from) != 0)
+      continue;
+    attempt->donors.insert(cp->from);
     auto env = std::make_shared<msg::Envelope>();
     env->kind = msg::Kind::kStateRequest;
     env->from = id_;
@@ -232,14 +286,42 @@ void Node::request_state(int seq, const std::string& dig, const std::vector<msg:
     send(cp->from, std::move(env));
     ++asked;
   }
-  if (asked == 0) return;
-  chk_.fetching.insert(seq);
-  event(std::format("behind at {}; asked {} replica(s) for the state of checkpoint seq={} digest={}", last_exec_,
-                    asked, seq, common::short_digest(dig)));
+  if (attempt->timer == 0) {
+    const auto delay = std::clamp(base_to_, std::chrono::milliseconds{100}, std::chrono::milliseconds{1000});
+    const int epoch = epoch_;
+    attempt->timer = loop_.after(delay, [this, epoch, seq, attempt] { retry_state_transfer(epoch, seq, attempt); });
+  }
+  if (asked > 0)
+    event(std::format("behind at {}; asked {} replica(s) for the state of checkpoint seq={} digest={}", last_exec_,
+                      asked, seq, common::short_digest(dig)));
+}
+
+void Node::retry_state_transfer(int epoch, int seq, const std::shared_ptr<StateTransfer>& attempt) {
+  const auto current = chk_.fetching.find(seq);
+  if (epoch_ != epoch || current == chk_.fetching.end() || current->second != attempt) return;
+  chk_.fetching.erase(current);
+  if (!alive_ || byz_.crash || seq <= last_exec_) return;
+  // Reconsider both the current digest and all donors on every fresh attempt.
+  review_checkpoint(seq);
+}
+
+void Node::cancel_state_transfer(int seq) {
+  const auto attempt = chk_.fetching.find(seq);
+  if (attempt == chk_.fetching.end()) return;
+  if (attempt->second->timer != 0) loop_.cancel(attempt->second->timer);
+  chk_.fetching.erase(attempt);
+}
+
+void Node::stop_state_transfers() {
+  while (!chk_.fetching.empty()) cancel_state_transfer(chk_.fetching.begin()->first);
 }
 
 void Node::handle_state_request(const msg::StateRequestPtr& req) {
   if (!req) return;
+  if (req->epoch != set_epoch_ || !msg::is_replica(req->from) || req->seq <= 0 || req->digest.empty()) {
+    ++stats_.rejected;
+    return;
+  }
   if (!keys::check(*req)) {
     bad_sig("STATE-REQUEST");
     return;
@@ -269,16 +351,23 @@ void Node::handle_state_request(const msg::StateRequestPtr& req) {
 
 void Node::handle_state_response(const msg::StateResponsePtr& resp) {
   if (!resp) return;
+  if (resp->epoch != set_epoch_ || !msg::is_replica(resp->from) || resp->seq <= 0 || !valid_state(resp->state)) {
+    ++stats_.rejected;
+    return;
+  }
   if (!keys::check(*resp)) {
     bad_sig("STATE-RESPONSE");
     return;
   }
-  chk_.fetching.erase(resp->seq);
-  if (resp->seq <= last_exec_) return;  // somebody else's answer, or we caught up the ordinary way
+  if (byz_.crash) return;
+  if (resp->seq <= last_exec_) {
+    cancel_state_transfer(resp->seq);
+    return;  // somebody else's answer, or we caught up the ordinary way
+  }
   // The state has to be the state the certificate vouched for. Verifying the
   // sender's signature says only who sent it.
   const auto [dig, cps] = matching_checkpoints(resp->seq);
-  if (static_cast<int>(cps.size()) < msg::kWeakQuorum || dig != resp->digest) {
+  if (static_cast<int>(cps.size()) < msg::kQuorum || dig != resp->digest) {
     ++stats_.rejected;
     event(std::format("rejected STATE-RESPONSE seq={}: no certificate for digest {}", resp->seq,
                       common::short_digest(resp->digest)));
@@ -296,19 +385,39 @@ void Node::handle_state_response(const msg::StateResponsePtr& resp) {
 // install_state adopts a checkpointed state wholesale and moves the execution
 // point up to it.
 void Node::install_state(int seq, const std::string& dig, const msg::State& st, const std::string& from) {
-  for (std::size_t i = 0; i < st.clients.size(); ++i) {
-    if (i < st.balances.size()) balances_[st.clients[i]] = st.balances[i];
+  // Prepare and re-digest the replacement before modifying any live tables.
+  // State's vectors have value semantics, including all historical snapshots.
+  if (!checkpointing() || seq <= last_exec_ || !valid_state(st) || st.digest() != dig) {
+    ++stats_.rejected;
+    return;
   }
+  std::map<std::string, int> balances;
+  for (std::size_t i = 0; i < st.clients.size(); ++i) {
+    balances[st.clients[i]] = st.balances[i];
+  }
+  std::map<std::string, std::int64_t> last_ts;
+  std::map<std::string, ExecResult> last_reply;
   for (const auto& r : st.replies) {
-    last_ts_[r.client] = r.timestamp;
+    last_ts[r.client] = r.timestamp;
     ExecResult res;
     res.client = r.client;
     res.timestamp = r.timestamp;
     res.result = r.result;
     res.balance = r.balance;
-    last_reply_[r.client] = res;
+    last_reply[r.client] = res;
   }
+  if (state_from_tables(balances, last_ts, last_reply).digest() != dig) {
+    ++stats_.rejected;
+    return;
+  }
+  balances_ = std::move(balances);
+  last_ts_ = std::move(last_ts);
+  last_reply_ = std::move(last_reply);
+  applied_.clear();
   last_exec_ = seq;
+  seq_counter_ = std::max(seq_counter_, seq);
+  while (!chk_.fetching.empty() && chk_.fetching.begin()->first <= seq)
+    cancel_state_transfer(chk_.fetching.begin()->first);
   // Everything at or below the new execution point is covered by the state,
   // whatever this replica's own log says about it. Instances it does hold are
   // marked executed; ones it never saw simply do not exist here, which is what
@@ -357,8 +466,8 @@ void Node::install_state(int seq, const std::string& dig, const msg::State& st, 
 // valid_checkpoint_cert checks that c really is 2f+1 distinct, correctly signed
 // CHECKPOINTs for (seq, digest).
 bool Node::valid_checkpoint_cert(int seq, const std::string& digest, const std::vector<msg::CheckpointPtr>& c) {
-  if (seq == 0) return c.empty();
-  if (static_cast<int>(c.size()) < msg::kQuorum) {
+  if (seq == 0) return digest.empty() && c.empty();
+  if (seq < 0 || digest.empty() || static_cast<int>(c.size()) < msg::kQuorum) {
     ++stats_.rejected;
     event(std::format("rejected checkpoint certificate for seq={}: only {} checkpoints", seq, c.size()));
     return false;
@@ -369,7 +478,7 @@ bool Node::valid_checkpoint_cert(int seq, const std::string& digest, const std::
       ++stats_.stale_epoch;
       return false;
     }
-    if (cp->seq != seq || cp->digest != digest || seen.count(cp->from) != 0) {
+    if (cp->seq != seq || cp->digest != digest || !msg::is_replica(cp->from) || seen.count(cp->from) != 0) {
       ++stats_.rejected;
       return false;
     }

@@ -37,11 +37,19 @@ void Loop::post(Task t) {
 }
 
 Loop::TimerId Loop::after(std::chrono::milliseconds d, Task t) {
+  const auto now = Clock::now();
+  const auto room = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::time_point::max() - now);
+  return at(d >= room ? Clock::time_point::max() : now + d, std::move(t));
+}
+
+Loop::TimerId Loop::at(Clock::time_point when, Task t) {
   TimerId id;
   {
     std::lock_guard<std::mutex> lk(mu_);
     id = next_timer_++;
-    if (!stopping_) timers_.push(Timer{Clock::now() + d, id, std::move(t)});
+    if (!stopping_) {
+      timers_.push(Timer{when, id, std::move(t)});
+    }
   }
   cv_.notify_one();
   return id;

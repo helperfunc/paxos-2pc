@@ -32,7 +32,7 @@
 
 namespace bench {
 
-using Micros = std::chrono::microseconds;
+using Nanos = std::chrono::nanoseconds;
 
 // Mix is the proportion of each transaction type, in percent. It is
 // normalised, so the weights do not have to add up to a hundred.
@@ -97,23 +97,25 @@ struct TypeStat {
   int succeeded = 0;
   int failed = 0;
   int no_reply = 0;
-  std::vector<Micros> latencies;
-  Micros mean{0};
-  Micros p99{0};
+  int skipped = 0;
+  std::vector<Nanos> latencies;
+  Nanos mean{0};
+  Nanos p99{0};
 };
 
 // Result is what a run produced.
 struct Result {
   Config cfg;
-  std::chrono::milliseconds elapsed{0};
+  Nanos elapsed{0};
   int issued = 0;
   int succeeded = 0;
   int failed = 0;
   int no_reply = 0;
+  int skipped = 0;  // planned operations that were never transmitted
   double throughput = 0;
-  Micros mean{0};
-  Micros median{0};
-  Micros p99{0};
+  Nanos mean{0};
+  Nanos median{0};
+  Nanos p99{0};
   int hot_hits = 0;
   std::vector<TypeStat> by_type;
 

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <format>
+#include <limits>
 #include <print>
 #include <set>
 #include <utility>
@@ -34,7 +35,10 @@ void Node::start() {
   tr_->set_sink([this](msg::EnvelopePtr env) { deliver(std::move(env)); });
 }
 
-void Node::shutdown() { loop_.stop(); }
+void Node::shutdown() {
+  loop_.call([this] { alive_ = false; stop_timer(); stop_state_transfers(); });
+  loop_.stop();
+}
 
 void Node::deliver(msg::EnvelopePtr env) {
   loop_.post([this, env = std::move(env)] {
@@ -49,10 +53,14 @@ void Node::deliver(msg::EnvelopePtr env) {
 void Node::reset() {
   ++epoch_;
   stop_timer();
+  stop_state_transfers();
   view_ = 1;
+  awaiting_view_progress_ = false;
   seq_counter_ = 0;
+  equiv_next_base_ = 0;
   assigned_.clear();
   log_.clear();
+  recovery_slots_.clear();
   last_exec_ = 0;
   balances_.clear();
   for (const auto& c : msg::client_ids()) balances_[c] = msg::kStartingBalance;
@@ -119,6 +127,7 @@ msg::ControlResp Node::control(const msg::ControlReq& req) {
       // Stop making progress but keep the state for the print functions.
       alive_ = false;
       stop_timer();
+      stop_state_transfers();
     } else if (req.op == msg::kOpPrintStatus) {
       const auto it = log_.find(req.seq);
       resp.status = status_label(it == log_.end() ? Status::kNone : it->second.status);
@@ -138,7 +147,7 @@ msg::ControlResp Node::control(const msg::ControlReq& req) {
     resp.alive = alive_;
     resp.stats = stats_;
     resp.clients = msg::client_ids();
-    for (const auto& c : resp.clients) resp.balances.push_back(balances_[c]);
+    for (const auto& c : resp.clients) resp.balances.push_back(balance_of(c));
     for (const auto& [s, inst] : log_) resp.seqs.push_back(s);
     return resp;
   });
@@ -313,9 +322,9 @@ void Node::handle_request(const msg::RequestPtr& req) {
   const std::string& d = req->digest;
   // Exactly once: a request that has already been executed is never executed
   // again; the stored reply is resent.
-  const auto done = applied_.find(d);
-  if (done != applied_.end()) {
-    send_reply(done->second, false);
+  ExecResult cached;
+  if (cached_result(*req, d, cached)) {
+    send_reply(cached, false);
     return;
   }
   const auto ts = last_ts_.find(req->client);
@@ -349,10 +358,10 @@ void Node::handle_read_request(const msg::RequestPtr& req) {
   res.client = req->client;
   res.timestamp = req->timestamp;
   res.result = "SUCCESS";
-  res.balance = balances_[req->sender];
+  res.balance = balance_of(req->sender);
   if (req->type == msg::ReqType::kBalance) {
     // SmallBank's Balance reads the customer's total holdings.
-    res.balance = balances_[msg::checking_key(req->sender)] + balances_[msg::savings_key(req->sender)];
+    res.balance = balance_of(msg::checking_key(req->sender)) + balance_of(msg::savings_key(req->sender));
   }
   send_reply(res, true);
 }
@@ -377,7 +386,8 @@ void Node::send_reply(const ExecResult& res, bool read_only) {
 
 void Node::add_pending(const msg::RequestPtr& req) {
   const std::string& d = req->digest;
-  if (applied_.count(d) != 0) return;
+  ExecResult cached;
+  if (cached_result(*req, d, cached)) return;
   if (pending_.count(d) != 0) return;
   pending_.emplace(d, req);
   pending_order_.push_back(d);
@@ -388,9 +398,10 @@ void Node::remove_pending(const std::string& digest) {
   if (pending_.erase(digest) == 0) return;
   const auto it = std::find(pending_order_.begin(), pending_order_.end(), digest);
   if (it != pending_order_.end()) pending_order_.erase(it);
-  if (view_changing_) {
-    // The timer is counting down to the next view-change round; a request
-    // leaving the pending set does not make the round any less necessary.
+  if (view_changing_ || awaiting_view_progress_) {
+    // A request disappearing is not evidence of progress for a view-change
+    // round or the post-NEW-VIEW watchdog. Duplicates and stale requests must
+    // preserve that timer's deadline and back-off.
     return;
   }
   if (pending_.empty()) {
@@ -438,21 +449,27 @@ msg::PrePreparePtr Node::make_pre_prepare(int view, int seq, const msg::RequestP
 
 // leader_assign orders one request. Under the equivocation attack the leader
 // assigns two consecutive sequence numbers to the same request and sends them
-// to disjoint subsets of the backups.
+// to disjoint subsets of the backups. Successive attack pairs overlap:
+// (1,2), (2,3), ...; the highest issued slot is still tracked separately.
 void Node::leader_assign(const msg::RequestPtr& req) {
   const std::string& d = req->digest;
   if (assigned_.count(d) != 0) return;
-  if (applied_.count(d) != 0) return;
-
+  ExecResult cached;
+  if (cached_result(*req, d, cached)) return;
   if (!byz_.equiv.empty()) {
-    const int low_seq = next_seq();
-    const int high_seq = next_seq();
+    if (equiv_next_base_ == 0 && seq_counter_ >= std::numeric_limits<int>::max() - 1) return;
+    const int low_seq = equiv_next_base_ == 0 ? seq_counter_ + 1 : equiv_next_base_;
+    if (low_seq == std::numeric_limits<int>::max()) return;
+    const int high_seq = low_seq + 1;
+    if (!in_live_window(low_seq) || !in_live_window(high_seq)) return;
+    equiv_next_base_ = high_seq;
+    seq_counter_ = std::max(seq_counter_, high_seq);
     assigned_[d] = high_seq;
     auto low = make_pre_prepare(view_, low_seq, req);
     auto high = make_pre_prepare(view_, high_seq, req);
-    // The leader keeps both instances so it still collects prepares for
-    // whichever subset reaches a quorum.
-    adopt_own_pre_prepare(low);
+    // The Byzantine primary signs both variants but keeps/votes only the
+    // high branch. The next low variant overlaps this slot with another
+    // request; it must not overwrite the primary's existing local entry.
     adopt_own_pre_prepare(high);
     for (const auto& p : peers_) {
       if (p == id_) continue;
@@ -473,6 +490,7 @@ void Node::leader_assign(const msg::RequestPtr& req) {
     return;
   }
 
+  if (seq_counter_ == std::numeric_limits<int>::max() || !in_live_window(seq_counter_ + 1)) return;
   const int seq = next_seq();
   assigned_[d] = seq;
   auto pp = make_pre_prepare(view_, seq, req);
@@ -509,6 +527,7 @@ void Node::adopt_own_pre_prepare(const msg::PrePreparePtr& pp) {
   }
   inst->prepares[id_] = pr;
   inst->sent_prepare = true;
+  retain_fast_vote(*inst, pr);
   check_prepare_cert(*inst);
 }
 
@@ -560,7 +579,7 @@ Instance* Node::instance_for(const msg::PrePreparePtr& pp) {
 }
 
 bool Node::valid_pre_prepare(const msg::PrePrepare& pp) {
-  if (!pp.req) return false;
+  if (!pp.req || pp.seq < 1 || pp.view < 1) return false;
   if (pp.epoch != set_epoch_) {
     ++stats_.stale_epoch;
     return false;
@@ -596,7 +615,7 @@ bool Node::valid_pre_prepare(const msg::PrePrepare& pp) {
 
 void Node::handle_pre_prepare(const msg::PrePreparePtr& pp) {
   if (!pp || !valid_pre_prepare(*pp)) return;
-  if (view_changing_ || pp->view != view_) return;
+  if (view_changing_ || pp->view != view_ || !in_live_window(pp->seq)) return;
   Instance* inst = instance_for(pp);
   if (inst == nullptr) return;
   if (pp->req->type != msg::ReqType::kNoOp) add_pending(pp->req);
@@ -625,6 +644,7 @@ void Node::send_prepare(Instance& inst) {
     sign_into(*pr);
   }
   inst.sent_prepare = true;
+  retain_fast_vote(inst, pr);
   auto env = std::make_shared<msg::Envelope>();
   env->kind = msg::Kind::kPrepare;
   env->from = id_;
@@ -639,7 +659,7 @@ void Node::send_prepare(Instance& inst) {
 void Node::handle_prepare(const msg::PreparePtr& pr) {
   if (!pr) return;
   if (!valid_prepare_vote(*pr)) return;
-  if (view_changing_ || pr->view != view_ || !is_leader()) return;
+  if (view_changing_ || pr->view != view_ || !is_leader() || !in_live_window(pr->seq)) return;
   auto it = log_.find(pr->seq);
   if (it == log_.end() || it->second.view != pr->view || it->second.digest != pr->digest) {
     ++stats_.rejected;
@@ -701,7 +721,6 @@ void Node::send_prepare_cert(Instance& inst) {
   cert->view = inst.view;
   cert->seq = inst.seq;
   cert->digest = inst.digest;
-  cert->pre_prep = inst.pre_prep;
   cert->from = id_;
   if (threshold_) {
     // One combined signature stands in for the 2f+1 votes. A sign attacker
@@ -784,26 +803,19 @@ void Node::handle_prepare_cert(const msg::PrepareCertPtr& cert) {
     bad_sig("PREPARE-CERT");
     return;
   }
-  if (view_changing_ || cert->view != view_) return;
+  if (view_changing_ || cert->view != view_ || !in_live_window(cert->seq)) return;
   if (!valid_prepare_proof(cert->view, cert->seq, cert->digest, cert->prepares, cert->thresh_sig)) return;
 
   auto it = log_.find(cert->seq);
-  Instance* inst = nullptr;
-  if (it != log_.end() && it->second.view == cert->view && it->second.digest == cert->digest) {
-    inst = &it->second;
-  } else {
-    // The replica missed the pre-prepare; adopt it from the certificate.
-    if (!cert->pre_prep || !valid_pre_prepare(*cert->pre_prep) || cert->pre_prep->digest != cert->digest) {
-      ++stats_.rejected;
-      return;
-    }
-    inst = instance_for(cert->pre_prep);
-    if (inst == nullptr) return;
-    if (cert->pre_prep->req->type != msg::ReqType::kNoOp) add_pending(cert->pre_prep->req);
-    event(std::format("adopted PRE-PREPARE seq={} from certificate", cert->seq));
-    send_prepare(*inst);
+  // The certificate contains votes, not a proposal or the client request.
+  // It cannot create a slot or replace a conflicting local pre-prepare.
+  if (it == log_.end() || !it->second.pre_prep || it->second.view != cert->view ||
+      it->second.digest != cert->digest) {
+    ++stats_.rejected;
+    event(std::format("rejected PREPARE-CERT seq={}: no matching local PRE-PREPARE", cert->seq));
+    return;
   }
-  apply_prepared(*inst, cert->prepares, cert->thresh_sig);
+  apply_prepared(it->second, cert->prepares, cert->thresh_sig);
 }
 
 // valid_prepare_proof checks the evidence that a quorum prepared: either one
@@ -841,7 +853,7 @@ bool Node::valid_prepare_proof(int view, int seq, const std::string& digest,
   }
   std::set<std::string> seen;
   for (const auto& pr : prepares) {
-    if (!pr || pr->epoch != set_epoch_ || pr->view != view || pr->seq != seq || pr->digest != digest) {
+    if (!pr || !msg::is_replica(pr->from) || pr->epoch != set_epoch_ || pr->view != view || pr->seq != seq || pr->digest != digest) {
       ++stats_.rejected;
       return false;
     }
@@ -865,7 +877,7 @@ bool Node::valid_prepare_proof(int view, int seq, const std::string& digest,
 void Node::handle_commit(const msg::CommitPtr& cm) {
   if (!cm) return;
   if (!valid_commit_vote(*cm)) return;
-  if (view_changing_ || cm->view != view_ || !is_leader()) return;
+  if (view_changing_ || cm->view != view_ || !is_leader() || !in_live_window(cm->seq)) return;
   auto it = log_.find(cm->seq);
   if (it == log_.end() || it->second.view != cm->view || it->second.digest != cm->digest) {
     ++stats_.rejected;
@@ -915,7 +927,7 @@ void Node::handle_commit_cert(const msg::CommitCertPtr& cert) {
     bad_sig("COMMIT-CERT");
     return;
   }
-  if (view_changing_ || cert->view != view_) return;
+  if (view_changing_ || cert->view != view_ || !in_live_window(cert->seq)) return;
   if (!cert->thresh_sig.empty()) {
     if (!verify_committed_sig(cert->view, cert->seq, cert->digest, cert->thresh_sig)) {
       ++stats_.invalid_sigs;
@@ -923,8 +935,10 @@ void Node::handle_commit_cert(const msg::CommitCertPtr& cert) {
       return;
     }
     auto found = log_.find(cert->seq);
-    if (found == log_.end() || found->second.view != cert->view || found->second.digest != cert->digest) {
+    if (found == log_.end() || found->second.view != cert->view || found->second.digest != cert->digest ||
+        (found->second.proof.empty() && found->second.proof_sig.empty())) {
       ++stats_.rejected;
+      event(std::format("rejected COMMIT-CERT seq={}: no matching locally prepared instance", cert->seq));
       return;
     }
     apply_committed(found->second);
@@ -936,7 +950,7 @@ void Node::handle_commit_cert(const msg::CommitCertPtr& cert) {
   }
   std::set<std::string> seen;
   for (const auto& cm : cert->commits) {
-    if (!cm || cm->epoch != set_epoch_ || cm->view != cert->view || cm->seq != cert->seq ||
+    if (!cm || !msg::is_replica(cm->from) || cm->epoch != set_epoch_ || cm->view != cert->view || cm->seq != cert->seq ||
         cm->digest != cert->digest || seen.count(cm->from) != 0) {
       ++stats_.rejected;
       return;
@@ -948,8 +962,13 @@ void Node::handle_commit_cert(const msg::CommitCertPtr& cert) {
     seen.insert(cm->from);
   }
   auto it = log_.find(cert->seq);
-  if (it == log_.end() || it->second.view != cert->view || it->second.digest != cert->digest) {
+  // committed-local requires prepared in this view as well as commit votes.
+  // Historical prepared evidence and an E status can survive a new view, but
+  // proof/proof_sig are cleared when the slot is re-proposed there.
+  if (it == log_.end() || it->second.view != cert->view || it->second.digest != cert->digest ||
+      (it->second.proof.empty() && it->second.proof_sig.empty())) {
     ++stats_.rejected;
+    event(std::format("rejected COMMIT-CERT seq={}: no matching locally prepared instance", cert->seq));
     return;
   }
   apply_committed(it->second);
@@ -980,7 +999,10 @@ bool Node::fast_path_of(int seq) const {
 void Node::try_execute() {
   for (;;) {
     auto it = log_.find(last_exec_ + 1);
-    if (it == log_.end() || it->second.status < Status::kC) return;
+    if (it == log_.end() || it->second.status < Status::kC) {
+      assign_pending();
+      return;
+    }
     ++last_exec_;
     execute(it->second);
     maybe_checkpoint();
@@ -995,13 +1017,12 @@ void Node::execute(Instance& inst) {
     return;
   }
   const std::string d = inst.digest;
-  const auto done = applied_.find(d);
-  if (done != applied_.end()) {
+  ExecResult cached;
+  if (cached_result(*req, d, cached)) {
     // Exactly once: the same request landed at a second sequence number.
     event(std::format("seq={} is a duplicate of an executed request; not re-executed", inst.seq));
-    const ExecResult res = done->second;
     remove_pending(d);
-    send_reply(res, false);
+    send_reply(cached, false);
     return;
   }
   const auto ts = last_ts_.find(req->client);
@@ -1042,6 +1063,7 @@ void Node::execute(Instance& inst) {
   last_ts_[req->client] = req->timestamp;
   last_reply_[req->client] = res;
   ++stats_.executed;
+  awaiting_view_progress_ = false;
   event(std::format("executed seq={} {} -> {} balance({})={}", inst.seq, req->str(), res.result, req->sender,
                     res.balance));
   remove_pending(d);
@@ -1054,13 +1076,16 @@ void Node::execute(Instance& inst) {
 
 void Node::arm_timer() {
   if (timer_armed_ || byz_.crash || !alive_) return;
-  if (pending_.empty() && !view_changing_) return;
+  if (!view_changing_ && !awaiting_view_progress_ && is_leader()) return;
+  if (pending_.empty() && !view_changing_ && !awaiting_view_progress_) return;
+  if (view_changing_) {
+    const auto round = vc_msgs_.find(vc_target_);
+    if (round == vc_msgs_.end() || round->second.size() < static_cast<std::size_t>(msg::kQuorum)) return;
+  }
   ++timer_gen_;
   const int gen = timer_gen_;
   const int epoch = epoch_;
-  const int shift = std::min(consecutive_, 3);
-  auto d = std::chrono::milliseconds(base_to_.count() << shift);
-  if (d > kMaxTimeout) d = kMaxTimeout;
+  const auto d = backed_off_timeout(base_to_, consecutive_);
   timer_armed_ = true;
   timer_id_ = loop_.after(d, [this, epoch, gen] { on_timeout(epoch, gen); });
 }
@@ -1078,7 +1103,9 @@ void Node::on_timeout(int epoch, int gen) {
   timer_armed_ = false;
   int target = view_ + 1;
   if (view_changing_ && vc_target_ >= target) target = vc_target_ + 1;
-  if (pending_.empty() && !view_changing_) return;
+  if (!view_changing_ && !awaiting_view_progress_ && is_leader()) return;
+  if (pending_.empty() && !view_changing_ && !awaiting_view_progress_) return;
+  if (view_changing_ || consecutive_ > 0 || !new_views_.empty()) ++consecutive_;
   event(std::format("timer expired with {} pending request(s); moving towards view {}", pending_.size(), target));
   begin_view_change(target);
 }
@@ -1113,9 +1140,9 @@ void Node::begin_view_change(int target) {
     return;
   }
   if (target <= view_ || target <= vc_target_) return;
+  awaiting_view_progress_ = false;
   vc_target_ = target;
   view_changing_ = true;
-  ++consecutive_;
   vc_rounds_.push_back(target);
   auto vc = std::make_shared<msg::ViewChange>();
   vc->epoch = set_epoch_;
@@ -1124,6 +1151,7 @@ void Node::begin_view_change(int target) {
   vc->min_s_digest = chk_.stable_dig;
   vc->c = chk_.stable_cert;
   vc->p = prepared_set(vc->min_s);
+  vc->fast_p = fast_prepared_set(vc->min_s);
   vc->from = id_;
   sign_into(*vc);
   ++stats_.view_changes_sent;
@@ -1147,6 +1175,7 @@ void Node::begin_view_change(int target) {
 void Node::record_view_change(const msg::ViewChangePtr& vc) { vc_msgs_[vc->new_view][vc->from] = vc; }
 
 bool Node::valid_view_change(const msg::ViewChange& vc) {
+  if (!msg::is_replica(vc.from) || vc.new_view < 2 || vc.min_s < 0) return false;
   if (vc.epoch != set_epoch_) {
     ++stats_.stale_epoch;
     return false;
@@ -1158,12 +1187,13 @@ bool Node::valid_view_change(const msg::ViewChange& vc) {
   // min-s is only worth what its certificate proves, and the P set is only
   // allowed to omit what min-s covers.
   if (!valid_checkpoint_cert(vc.min_s, vc.min_s_digest, vc.c)) return false;
+  std::set<int> seen_seq;
   for (const auto& p : vc.p) {
     if (!p.pre_prep) {
       ++stats_.rejected;
       return false;
     }
-    if (p.seq <= vc.min_s) {
+    if (p.seq <= vc.min_s || p.view >= vc.new_view || !seen_seq.insert(p.seq).second) {
       ++stats_.rejected;
       event(std::format("rejected VIEW-CHANGE from {}: P entry at seq={} is below min-s={}", vc.from, p.seq,
                         vc.min_s));
@@ -1176,7 +1206,7 @@ bool Node::valid_view_change(const msg::ViewChange& vc) {
     if (!valid_pre_prepare(*p.pre_prep)) return false;
     if (!valid_prepare_proof(p.view, p.seq, p.digest, p.prepares, p.thresh_sig)) return false;
   }
-  return true;
+  return valid_fast_prepared_set(vc);
 }
 
 void Node::handle_view_change(const msg::ViewChangePtr& vc) {
@@ -1193,21 +1223,26 @@ void Node::handle_view_change(const msg::ViewChangePtr& vc) {
   // PBFT liveness rule: on f+1 view-change messages for views above our own,
   // join the smallest of them even if our own timer has not expired.
   if (!byz_.crash) {
-    int best = 0;
+    std::map<std::string, int> by_sender;
     for (const auto& [v, m] : vc_msgs_) {
       if (v <= view_ || v <= vc_target_) continue;
-      if (static_cast<int>(m.size()) >= msg::kWeakQuorum && (best == 0 || v < best)) best = v;
+      for (const auto& [sender, ignored] : m) {
+        if (sender != id_) by_sender[sender] = std::max(by_sender[sender], v);
+      }
     }
-    if (best != 0) {
+    if (by_sender.size() >= static_cast<std::size_t>(msg::kWeakQuorum)) {
+      int best = std::numeric_limits<int>::max();
+      for (const auto& [sender, target] : by_sender) best = std::min(best, target);
       event(std::format("f+1 view-change messages seen for view {}; joining", best));
       begin_view_change(best);
     }
   }
+  arm_timer();
   maybe_send_new_view(vc->new_view);
 }
 
 void Node::maybe_send_new_view(int view) {
-  if (msg::leader_of(view) != id_ || new_view_sent_[view] || view <= view_) return;
+  if (msg::leader_of(view) != id_ || new_view_sent_[view] || view <= view_ || view < vc_target_) return;
   auto& msgs = vc_msgs_[view];
   if (static_cast<int>(msgs.size()) < msg::kQuorum) return;
   if (byz_.crash) {
@@ -1255,17 +1290,18 @@ void Node::maybe_send_new_view(int view) {
 // a stable checkpoint yet.
 std::vector<msg::PrePreparePtr> Node::build_o(int epoch, int view, const std::vector<msg::ViewChangePtr>& v,
                                               const std::string& from, const Signer& sign) {
-  std::map<int, const msg::Prepared*> best;
+  std::map<int, msg::Prepared> best;
   const int min_s = min_s_of(v);
   int max_s = min_s;
   for (const auto& vc : v) {
     if (!vc) continue;
     for (const auto& p : vc->p) {
-      if (p.seq > max_s) max_s = p.seq;
       const auto it = best.find(p.seq);
-      if (it == best.end() || p.view > it->second->view) best[p.seq] = &p;
+      if (it == best.end() || p.view > it->second.view) best[p.seq] = p;
     }
   }
+  merge_fast_candidates(v, best);
+  for (const auto& [seq, p] : best) max_s = std::max(max_s, seq);
   std::vector<msg::PrePreparePtr> o;
   o.reserve(static_cast<std::size_t>(std::max(max_s - min_s, 0)));
   for (int s = min_s + 1; s <= max_s; ++s) {
@@ -1276,8 +1312,8 @@ std::vector<msg::PrePreparePtr> Node::build_o(int epoch, int view, const std::ve
     pp->from = from;
     const auto it = best.find(s);
     if (it != best.end()) {
-      pp->digest = it->second->digest;
-      pp->req = it->second->pre_prep->req;
+      pp->digest = it->second.digest;
+      pp->req = it->second.pre_prep->req;
     } else {
       auto noop = msg::no_op_request();
       pp->digest = noop->digest;
@@ -1299,7 +1335,7 @@ void Node::handle_new_view(const msg::NewViewPtr& nv) {
     bad_sig("NEW-VIEW");
     return;
   }
-  if (nv->view <= view_) return;
+  if (nv->view <= view_ || nv->view < vc_target_) return;
   if (static_cast<int>(nv->v.size()) < msg::kQuorum) {
     ++stats_.rejected;
     event(std::format("rejected NEW-VIEW {}: only {} view-change messages", nv->view, nv->v.size()));
@@ -1322,7 +1358,7 @@ void Node::handle_new_view(const msg::NewViewPtr& nv) {
     return;
   }
   for (std::size_t i = 0; i < want.size(); ++i) {
-    if (!nv->o[i] || want[i]->seq != nv->o[i]->seq || want[i]->digest != nv->o[i]->digest) {
+    if (!nv->o[i] || nv->o[i]->view != nv->view || want[i]->seq != nv->o[i]->seq || want[i]->digest != nv->o[i]->digest) {
       ++stats_.rejected;
       event(std::format("rejected NEW-VIEW {}: O entry {} does not match", nv->view, i));
       return;
@@ -1334,9 +1370,18 @@ void Node::handle_new_view(const msg::NewViewPtr& nv) {
 
 void Node::enter_new_view(const msg::NewViewPtr& nv) {
   view_ = nv->view;
-  view_changing_ = false;
+  awaiting_view_progress_ = true;
+  equiv_next_base_ = 0;
+  // Establish recovered slots and assignments before checkpoint callbacks can
+  // drain pending work or allocate any fresh sequence number.
+  view_changing_ = true;
+  recovery_slots_.clear();
   vc_target_ = 0;
   assigned_.clear();
+  for (const auto& pp : nv->o) {
+    recovery_slots_.insert(pp->seq);
+    if (id_ == nv->from && pp->req->type != msg::ReqType::kNoOp) assigned_[pp->digest] = pp->seq;
+  }
   new_views_.push_back(nv);
   // consecutive_ is deliberately *not* cleared here. Installing a view is not
   // evidence that the timeout is long enough for this cluster; catching up is,
@@ -1354,7 +1399,7 @@ void Node::enter_new_view(const msg::NewViewPtr& nv) {
   int max_s = min_s;
   for (const auto& pp : nv->o)
     if (pp->seq > max_s) max_s = pp->seq;
-  if (max_s > seq_counter_) seq_counter_ = max_s;
+  seq_counter_ = std::max(max_s, last_exec_);
   if (checkpointing()) {
     event(std::format("entered view {} (leader {}), min-s={}, replaying {} pre-prepare(s)", nv->view, nv->from, min_s,
                       nv->o.size()));
@@ -1374,6 +1419,7 @@ void Node::enter_new_view(const msg::NewViewPtr& nv) {
       send_prepare(*inst);
     }
   }
+  view_changing_ = false;
   if (id_ == nv->from) {
     // The new leader orders whatever it already knows about and that the O set
     // did not cover.

@@ -4,6 +4,8 @@
 #include <format>
 #include <map>
 
+#include "common/timing.hpp"
+
 namespace bench {
 
 Mix default_mix() {
@@ -119,18 +121,18 @@ namespace {
 
 // summarise returns the mean, median and 99th percentile of a latency sample.
 struct Summary {
-  Micros mean{0};
-  Micros median{0};
-  Micros p99{0};
+  Nanos mean{0};
+  Nanos median{0};
+  Nanos p99{0};
 };
 
-Summary summarise(std::vector<Micros> xs) {
+Summary summarise(std::vector<Nanos> xs) {
   Summary s;
   if (xs.empty()) return s;
   std::sort(xs.begin(), xs.end());
-  Micros sum{0};
+  Nanos sum{0};
   for (const auto& x : xs) sum += x;
-  s.mean = sum / static_cast<Micros::rep>(xs.size());
+  s.mean = sum / static_cast<Nanos::rep>(xs.size());
   s.median = xs[xs.size() / 2];
   std::size_t idx = xs.size() * 99 / 100;
   if (idx >= xs.size()) idx = xs.size() - 1;
@@ -153,20 +155,25 @@ Result run(Config cfg, Submitter& sub) {
 
   Result res;
   res.cfg = cfg;
-  res.issued = cfg.ops;
 
   const auto start = std::chrono::steady_clock::now();
   const auto outcomes = sub.submit(ops, clients);
-  res.elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+  res.elapsed = std::chrono::duration_cast<Nanos>(std::chrono::steady_clock::now() - start);
 
   std::map<std::string, TypeStat> by_type;
   for (std::size_t i = 0; i < ops.size(); ++i) {
     const Op& op = ops[i];
     TypeStat& st = by_type[op.name];
     st.name = op.name;
+    if (i >= outcomes.size() || outcomes[i].skipped) {
+      ++st.skipped;
+      ++res.skipped;
+      continue;
+    }
     ++st.issued;
+    ++res.issued;
     if (op.hot) ++res.hot_hits;
-    if (i >= outcomes.size() || !outcomes[i].ok) {
+    if (!outcomes[i].ok) {
       ++st.no_reply;
       ++res.no_reply;
       continue;
@@ -182,7 +189,7 @@ Result run(Config cfg, Submitter& sub) {
     st.latencies.push_back(o.latency);
   }
 
-  std::vector<Micros> all_latencies;
+  std::vector<Nanos> all_latencies;
   for (auto& [name, st] : by_type) {
     all_latencies.insert(all_latencies.end(), st.latencies.begin(), st.latencies.end());
     const auto s = summarise(st.latencies);
@@ -194,10 +201,7 @@ Result run(Config cfg, Submitter& sub) {
   res.mean = s.mean;
   res.median = s.median;
   res.p99 = s.p99;
-  if (res.elapsed.count() > 0) {
-    res.throughput = static_cast<double>(res.succeeded + res.failed) /
-                     (static_cast<double>(res.elapsed.count()) / 1000.0);
-  }
+  res.throughput = common::completion_rate(res.succeeded + res.failed, res.elapsed);
   return res;
 }
 

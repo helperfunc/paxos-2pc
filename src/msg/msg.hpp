@@ -36,6 +36,9 @@ static_assert(tsig::kThreshold == kQuorum, "the threshold must be the protocol's
 // is party 1. It returns 0 for anything that is not a replica.
 int party_index(const std::string& id);
 
+// A valid signature does not by itself confer membership in the replica group.
+inline bool is_replica(const std::string& id) { return party_index(id) != 0; }
+
 // prepared_statement is what a PREPARE asserts, as a digest for the threshold
 // signature to sign: this replica is prepared for (seq, digest) in (epoch,
 // view). It deliberately does not name the signer -- every replica signs the
@@ -180,15 +183,13 @@ struct Prepare {
 };
 using PreparePtr = std::shared_ptr<const Prepare>;
 
-// PrepareCert carries 2f+1 matching prepares back to every replica. The
-// originating pre-prepare travels with it so a replica that missed the
-// pre-prepare can still adopt the request.
+// PrepareCert carries 2f+1 matching prepares back to every replica. A recipient
+// can become prepared only for its own matching, accepted pre-prepare.
 struct PrepareCert {
   int epoch = 0;
   int view = 0;
   int seq = 0;
   std::string digest;
-  PrePreparePtr pre_prep;
   // Exactly one of these carries the proof. With threshold signatures off,
   // prepares holds the 2f+1 individual votes and the certificate is O(n) bytes;
   // with them on, thresh_sig is one combined RSA signature over
@@ -214,7 +215,6 @@ struct FullPrepareCert {
   int view = 0;
   int seq = 0;
   std::string digest;
-  PrePreparePtr pre_prep;
   // The individual prepares of all 3f+1 replicas, or one signature under the
   // n-of-n threshold key over all_prepared_statement -- which cannot be
   // produced at all unless every replica contributed a share, and so proves the
@@ -372,6 +372,12 @@ struct Prepared {
   Sig thresh_sig;
 };
 
+// The sender's latest own optimistic vote, separate from a prepared certificate.
+struct FastPrepared {
+  PrePreparePtr pre_prep;
+  PreparePtr vote;
+};
+
 // ViewChange asks to move to new_view. min_s is the sequence number of the
 // sender's latest stable checkpoint, c is the certificate that proves it (2f+1
 // matching CHECKPOINT messages), and p holds only what the sender prepared
@@ -386,6 +392,7 @@ struct ViewChange {
   std::string min_s_digest;
   std::vector<CheckpointPtr> c;
   std::vector<Prepared> p;
+  std::vector<FastPrepared> fast_p;
   std::string from;
   Sig sig;
 

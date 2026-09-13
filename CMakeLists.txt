@@ -56,6 +56,8 @@ add_library(pbft_core STATIC
   src/node/node.cpp
   src/node/checkpoint.cpp
   src/node/fastpath.cpp
+  src/node/fast_recovery.cpp
+  src/node/window.cpp
   src/node/threshold.cpp
   src/node/smallbank.cpp
   src/bench/bench.cpp
@@ -94,6 +96,7 @@ enable_testing()
 add_executable(pbft_tests
   test/test_main.cpp
   test/test_codec.cpp
+  test/test_timing.cpp
   test/test_keys.cpp
   test/test_testcase.cpp
   test/test_node.cpp
@@ -101,7 +104,10 @@ add_executable(pbft_tests
   test/test_baseline.cpp
   test/test_report.cpp
   test/test_checkpoint.cpp
+  test/test_checkpoint_recovery.cpp
   test/test_fastpath.cpp
+  test/test_fast_recovery.cpp
+  test/test_protocol_validation.cpp
   test/test_tsig.cpp
   test/test_threshold.cpp
   test/test_bench.cpp
@@ -130,7 +136,9 @@ add_test(NAME viewchange COMMAND pbft_tests --test-suite=viewchange)
 add_test(NAME baseline COMMAND pbft_tests --test-suite=baseline)
 add_test(NAME report COMMAND pbft_tests --test-suite=report)
 add_test(NAME checkpoint COMMAND pbft_tests --test-suite=checkpoint)
+add_test(NAME checkpoint_recovery COMMAND pbft_tests --test-suite=checkpoint_recovery)
 add_test(NAME fastpath COMMAND pbft_tests --test-suite=fastpath)
+add_test(NAME fast_recovery COMMAND pbft_tests --test-suite=fast_recovery)
 add_test(NAME tsig COMMAND pbft_tests --test-suite=tsig)
 add_test(NAME threshold COMMAND pbft_tests --test-suite=threshold)
 add_test(NAME bench COMMAND pbft_tests --test-suite=bench)
@@ -138,5 +146,5 @@ add_test(NAME process COMMAND pbft_tests --test-suite=process)
 set_tests_properties(unit protocol retry PROPERTIES TIMEOUT 120)
 set_tests_properties(tsig threshold bench PROPERTIES TIMEOUT 900)
 set_tests_properties(flush report PROPERTIES TIMEOUT 300)
-set_tests_properties(integration viewchange baseline checkpoint fastpath PROPERTIES TIMEOUT 900)
+set_tests_properties(integration viewchange baseline checkpoint checkpoint_recovery fastpath fast_recovery PROPERTIES TIMEOUT 900)
 set_tests_properties(process PROPERTIES TIMEOUT 600)

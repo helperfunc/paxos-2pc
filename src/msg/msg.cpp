@@ -289,6 +289,13 @@ std::vector<std::uint8_t> ViewChange::sign_bytes() const {
     e.i(x.view);
     e.s(x.digest);
   }
+  e.i(static_cast<std::int64_t>(fast_p.size()));
+  for (const auto& x : fast_p) {
+    if (!x.vote || !x.pre_prep) { e.i(0); continue; }
+    e.i(1);
+    e.b(x.vote->sign_bytes());
+    e.b(x.pre_prep->sign_bytes());
+  }
   return e.take();
 }
 
@@ -305,6 +312,7 @@ std::vector<std::uint8_t> NewView::sign_bytes() const {
   }
   e.i(static_cast<std::int64_t>(o.size()));
   for (const auto& x : o) {
+    e.i(x ? x->view : 0);
     e.i(x ? x->seq : 0);
     e.s(x ? x->digest : std::string{});
   }
@@ -461,7 +469,6 @@ void encode(common::Writer& w, const PrepareCert& m) {
   w.i32(m.view);
   w.i32(m.seq);
   w.str(m.digest);
-  encode_ptr<PrePrepare>(w, m.pre_prep, &encode);
   w.count(m.prepares.size());
   for (const auto& p : m.prepares) encode(w, *p);
   w.bytes(m.thresh_sig);
@@ -475,7 +482,6 @@ common::Result<PrepareCert> decode_prepare_cert(common::Reader& r) {
   m.view = r.i32();
   m.seq = r.i32();
   m.digest = r.str();
-  m.pre_prep = decode_ptr<PrePrepare>(r, &decode_pre_prepare);
   m.prepares = decode_vec<Prepare>(r, &decode_prepare);
   m.thresh_sig = r.bytes();
   m.from = r.str();
@@ -488,7 +494,6 @@ void encode(common::Writer& w, const FullPrepareCert& m) {
   w.i32(m.view);
   w.i32(m.seq);
   w.str(m.digest);
-  encode_ptr<PrePrepare>(w, m.pre_prep, &encode);
   w.count(m.prepares.size());
   for (const auto& p : m.prepares) encode(w, *p);
   w.bytes(m.thresh_sig);
@@ -502,7 +507,6 @@ common::Result<FullPrepareCert> decode_full_prepare_cert(common::Reader& r) {
   m.view = r.i32();
   m.seq = r.i32();
   m.digest = r.str();
-  m.pre_prep = decode_ptr<PrePrepare>(r, &decode_pre_prepare);
   m.prepares = decode_vec<Prepare>(r, &decode_prepare);
   m.thresh_sig = r.bytes();
   m.from = r.str();
@@ -695,6 +699,11 @@ void encode(common::Writer& w, const ViewChange& m) {
     for (const auto& q : p.prepares) encode(w, *q);
     w.bytes(p.thresh_sig);
   }
+  w.count(m.fast_p.size());
+  for (const auto& p : m.fast_p) {
+    encode_ptr<PrePrepare>(w, p.pre_prep, &encode);
+    encode_ptr<Prepare>(w, p.vote, &encode);
+  }
   w.str(m.from);
   w.bytes(m.sig);
 }
@@ -717,6 +726,14 @@ common::Result<ViewChange> decode_view_change(common::Reader& r) {
     p.prepares = decode_vec<Prepare>(r, &decode_prepare);
     p.thresh_sig = r.bytes();
     m.p.push_back(std::move(p));
+  }
+  const std::size_t nf = r.count();
+  m.fast_p.reserve(nf);
+  for (std::size_t k = 0; k < nf && r.ok(); ++k) {
+    FastPrepared p;
+    p.pre_prep = decode_ptr<PrePrepare>(r, &decode_pre_prepare);
+    p.vote = decode_ptr<Prepare>(r, &decode_prepare);
+    m.fast_p.push_back(std::move(p));
   }
   m.from = r.str();
   m.sig = r.bytes();

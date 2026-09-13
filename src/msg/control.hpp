@@ -106,6 +106,7 @@ struct ViewChangeDump {
   std::string min_s_digest;
   int num_c = 0;
   std::vector<PreparedDump> prepared;
+  std::vector<PreparedDump> fast_votes;
 };
 
 // CheckpointDump is the printable form of one sequence number's checkpoint

@@ -47,6 +47,10 @@ class Loop {
   // can be handed to cancel.
   TimerId after(std::chrono::milliseconds d, Task t);
 
+  // at schedules against an existing monotonic origin. A past deadline runs
+  // as soon as the loop can service it, without adding another relative wait.
+  TimerId at(Clock::time_point when, Task t);
+
   // cancel makes a scheduled timer a no-op. Cancelling an id that has already
   // fired or does not exist is harmless.
   void cancel(TimerId id);
