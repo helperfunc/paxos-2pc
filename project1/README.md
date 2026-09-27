@@ -200,7 +200,7 @@ are populated.
 | `SYNC-RESP` | From, Ballot, Entries | the committed instances the peer has, plus its current view |
 | `CHECKPOINT` | From, Seq, Digest | `<CHECKPOINT, n, d>`: the state up to sequence number `n` hashes to `d`. See §6 |
 | `STATE-REQUEST` | From, Seq | "send me the state up to `n`", because the log for it has been checkpointed away |
-| `STATE-RESPONSE` | From, Ballot, Seq, Digest, Balances, Replies | the whole state - datastore and last-reply table - as of the sender's execution point |
+| `STATE-RESPONSE` | From, Ballot, Seq, Digest, Balances, Replies, Floors | the whole state - datastore and reply table (latest and unacknowledged older replies, plus each client's acknowledged floor) - as of the sender's execution point |
 
 `NACK` and `SYNC`/`SYNC-RESP` are additions to the spec's message set; the
 reasons are in §4.3 and §4.5. `CHECKPOINT` is the spec's own bonus message;
@@ -301,12 +301,14 @@ replica learns who the leader is without waiting for the next `ACCEPT`.
 
 ### 4.6 Exactly-once semantics
 
-Every replica keeps a table `client -> (last timestamp, last reply)`. It is
-consulted twice:
+Every replica keeps a table `client -> (last timestamp, last reply)`, plus,
+per client, the replies of *older* requests the client has not acknowledged
+yet and the client's acknowledged *floor* (§4.12). It is consulted twice:
 
 * when a `REQUEST` arrives — a request whose timestamp is not newer than the
-  stored one is answered by re-sending the stored reply, and is never proposed
-  again;
+  stored one is answered from the table with the reply of *that* request
+  (or `superseded` if it never executed, or nothing if the client has already
+  acknowledged it), and is never proposed again;
 * when an instance is executed — a request whose timestamp is not newer than
   the stored one is executed as a no-op, so the transfer is applied exactly
   once even if the same client request ends up committed at two different
@@ -320,7 +322,10 @@ The second rule has two cases, and they are answered differently (§4.12): the
 same timestamp again is the same request, whose reply the client already has,
 while an *older* timestamp is a request the client gave up on and that a newer
 one has overtaken, so it can never take effect and the client is told
-`superseded`.
+`superseded` — unless the table shows that the older request did execute
+earlier, in which case the instance is just a second copy of it and keeps its
+real result, or unless the client has already acknowledged that timestamp,
+in which case the instance is recorded as `duplicate`.
 
 ### 4.7 Timer values (tuned)
 
@@ -460,6 +465,33 @@ ends in an outcome somebody has reported.
   and which report states it is decided by that single point in time rather
   than by when the section happened to be printed.
 
+* **The client keeps asking, and every replica can answer.** The leader's
+  reply is sent once, when it executes the instance; if that one message is
+  lost — the leader is disconnected right after executing, or the instance
+  is executed while no replica is leader, or a lagging leader skips it with a
+  state transfer — nobody would send it again, because the client has
+  stopped retransmitting. So a client does not stop asking when it gives up:
+  it only stops *waiting*. Every `RetryEvery` (the client timeout by default)
+  it re-broadcasts each abandoned request whose outcome is still unknown,
+  with the same timestamp, which is the spec's own "the client broadcasts the
+  request ... the nodes simply resend the reply" carried on in the
+  background. A replica that has decided the request answers from its reply
+  table; one that has not treats it as an ordinary retransmission.
+  For the table to answer an *older* request after a newer one of the same
+  client has executed, it keeps more than the last reply, as in the client
+  sessions of Ongaro's thesis (§6.3): every request carries `Ack`, the
+  client's lowest timestamp whose outcome it does not know yet, and a replica
+  keeps the replies of executed requests at or above it and drops the ones
+  below. The floor only moves when an instance is *executed*, so the table is
+  a function of the executed log prefix — like the balances — and is part of
+  the checkpoint digest and of a state transfer (§6.1). A request below the
+  floor is one the client has already been answered for, and a stray copy of
+  it is not answered; a request between the floor and the latest timestamp
+  with no stored reply never executed and never will, and is answered
+  `superseded` straight away. `TestLostLateReplyIsRecovered` drops every reply
+  for an abandoned request until well after it has executed and checks that
+  the retries still resolve it.
+
 The remaining "unknown" case is a request that was still sitting unexecuted in
 some replica's log when the run ended — for example the last transaction of
 `demo.csv`, whose set leaves only two connected replicas. The final report
@@ -582,6 +614,8 @@ state, not just the balances:
 ```
 bal <key>=<amount>      one line per datastore key, in key order
 rep <client>=<ts>:<result>   one line per client in the last-reply table
+floor <client>=<ts>          the client's acknowledged floor, if any (§4.12)
+old <client>=<ts>:<result>   one line per unacknowledged older reply
 ```
 
 Both halves matter. The datastore is the state the spec names, and the
@@ -938,7 +972,11 @@ for example
   the last reply recorded for that client. Both cases are now reported rather
   than silent: the late reply is matched to the abandoned timestamp, the no-op
   case produces a `superseded` reply, and the driver prints the late outcomes
-  per set plus a final report of anything still unknown (§4.12). Neither case
+  per set plus a final report of anything still unknown (§4.12). A late
+  reply that is lost is not the end of it either: the client keeps
+  re-broadcasting an abandoned request until some replica answers it from its
+  reply table, which keeps the replies of older requests until the client
+  acknowledges them. Neither case
   arises in the supplied test files, so both are covered by
   `internal/driver/abandoned_test.go`, which builds the superseded scenario
   with a hold-back hook on the in-process transport.

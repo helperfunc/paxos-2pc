@@ -26,7 +26,8 @@ import (
 
 // stateDigest is the SHA-256 of a canonical encoding of the replicated state:
 // every key of the datastore with its balance in key order, followed by the
-// per-client last-reply table (timestamp and result) in client order. Two
+// per-client reply table in client order: the last reply (timestamp and
+// result), the acknowledged floor and the unacknowledged older replies. Two
 // replicas that have executed the same prefix of the log encode the same bytes
 // and so produce the same digest.
 func (n *Node) stateDigest() string {
@@ -43,27 +44,42 @@ func (n *Node) stateDigest() string {
 		b.WriteString(strconv.Itoa(n.balances[k]))
 		b.WriteByte('\n')
 	}
-	cls := make([]string, 0, len(n.lastRep))
+	seen := make(map[string]bool)
+	var cls []string
+	addClient := func(c string) {
+		if !seen[c] {
+			seen[c] = true
+			cls = append(cls, c)
+		}
+	}
 	for c := range n.lastRep {
-		cls = append(cls, c)
+		addClient(c)
+	}
+	for c := range n.older {
+		addClient(c)
+	}
+	for c := range n.floor {
+		addClient(c)
 	}
 	sort.Strings(cls)
 	for _, c := range cls {
-		r := n.lastRep[c]
-		fmt.Fprintf(&b, "rep %s=%d:%s\n", c, r.TS, r.Result)
+		if r, ok := n.lastRep[c]; ok {
+			fmt.Fprintf(&b, "rep %s=%d:%s\n", c, r.TS, r.Result)
+		}
+		if f := n.floor[c]; f != 0 {
+			fmt.Fprintf(&b, "floor %s=%d\n", c, f)
+		}
+		tss := make([]int64, 0, len(n.older[c]))
+		for ts := range n.older[c] {
+			tss = append(tss, ts)
+		}
+		sort.Slice(tss, func(i, j int) bool { return tss[i] < tss[j] })
+		for _, ts := range tss {
+			fmt.Fprintf(&b, "old %s=%d:%s\n", c, ts, n.older[c][ts].Result)
+		}
 	}
 	sum := sha256.Sum256([]byte(b.String()))
 	return hex.EncodeToString(sum[:])
-}
-
-// replyRecords flattens the last-reply table for a state transfer.
-func (n *Node) replyRecords() []msg.ReplyRecord {
-	out := make([]msg.ReplyRecord, 0, len(n.lastRep))
-	for c, r := range n.lastRep {
-		out = append(out, msg.ReplyRecord{Client: c, TS: r.TS, Result: r.Result, Ballot: r.Ballot})
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Client < out[j].Client })
-	return out
 }
 
 // Checkpoints returns the checkpoints this replica has recorded, oldest first.
@@ -204,6 +220,7 @@ func (n *Node) onStateReq(e msg.Envelope) {
 	n.send(e.From, msg.Envelope{
 		Kind: msg.KStateResp, Ballot: n.view, Seq: n.lastExec,
 		Digest: n.stateDigest(), Balances: bal, Replies: n.replyRecords(),
+		Floors: n.floors(),
 	})
 }
 
@@ -216,13 +233,7 @@ func (n *Node) onStateResp(e msg.Envelope, now time.Time) {
 	for k, v := range e.Balances {
 		n.balances[k] = v
 	}
-	n.lastRep = make(map[string]msg.Envelope, len(e.Replies))
-	for _, r := range e.Replies {
-		n.lastRep[r.Client] = msg.Envelope{
-			Kind: msg.KReply, From: n.id, Ballot: r.Ballot,
-			TS: r.TS, Client: r.Client, Result: r.Result,
-		}
-	}
+	n.installReplies(e.Replies, e.Floors)
 	n.lastExec = e.Seq
 	// Anything we were waiting for that the transferred reply table already
 	// answers is done.

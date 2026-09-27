@@ -42,7 +42,10 @@ const NoReply = "no reply"
 // Abandoned is a request whose client gave up before any reply arrived. The
 // client keeps it in a per-client table keyed by timestamp instead of
 // forgetting it, so that a reply arriving later - success, failed or
-// superseded - can still be attributed to it.
+// superseded - can still be attributed to it. Until one does, the client keeps
+// re-broadcasting the request in the background (see retryAbandoned): giving
+// up only frees the client for its next transaction, it does not stop the
+// client from asking.
 type Abandoned struct {
 	Client string
 	Txn    msg.Txn
@@ -79,7 +82,10 @@ type Config struct {
 	Nodes    []string // "n1".."n5"
 	Timeout  time.Duration
 	MaxSends int // total transmissions before the client gives up
-	Send     SendFunc
+	// RetryEvery is how often an abandoned request is re-broadcast until its
+	// outcome is known. It defaults to Timeout.
+	RetryEvery time.Duration
+	Send       SendFunc
 }
 
 // hint is one client's belief about who the leader is, learned from the
@@ -113,6 +119,7 @@ type Set struct {
 
 	inbox  map[string]chan msg.Envelope
 	queues map[string]chan job
+	stop   chan struct{}
 	wg     sync.WaitGroup
 	once   sync.Once
 }
@@ -133,6 +140,9 @@ func New(cfg Config) *Set {
 	if cfg.MaxSends == 0 {
 		cfg.MaxSends = 5 // first send plus four retries
 	}
+	if cfg.RetryEvery == 0 {
+		cfg.RetryEvery = cfg.Timeout
+	}
 	s := &Set{
 		cfg:       cfg,
 		hints:     make(map[string]*hint),
@@ -140,6 +150,7 @@ func New(cfg Config) *Set {
 		abandoned: make(map[string]map[int64]*abandonedReq),
 		inbox:     make(map[string]chan msg.Envelope),
 		queues:    make(map[string]chan job),
+		stop:      make(chan struct{}),
 	}
 	// Build all three maps completely before starting any goroutine, so
 	// nothing reads a map that is still being written.
@@ -154,6 +165,8 @@ func New(cfg Config) *Set {
 		s.wg.Add(1)
 		go s.run(c, s.queues[c])
 	}
+	s.wg.Add(1)
+	go s.retryAbandoned()
 	return s
 }
 
@@ -304,6 +317,7 @@ func (s *Set) Unresolved() []Abandoned {
 // Close stops the client goroutines.
 func (s *Set) Close() {
 	s.once.Do(func() {
+		close(s.stop)
 		for _, q := range s.queues {
 			close(q)
 		}
@@ -315,6 +329,46 @@ func (s *Set) run(id string, q chan job) {
 	defer s.wg.Done()
 	for j := range q {
 		j.done <- s.execute(id, j.txn)
+	}
+}
+
+// ack is what client id puts in the Ack field of a request with timestamp ts:
+// its lowest timestamp whose outcome it does not know. That is ts itself
+// unless an older request it gave up on is still unanswered. Replicas keep the
+// replies at or above it and may drop the ones below.
+func (s *Set) ack(id string, ts int64) int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	low := ts
+	for t, a := range s.abandoned[id] {
+		if a.result == "" && t < low {
+			low = t
+		}
+	}
+	return low
+}
+
+// retryAbandoned re-broadcasts every abandoned request whose outcome is still
+// unknown, every RetryEvery, until a reply for it arrives. This is the spec's
+// "if the client does not receive a reply ... it broadcasts the request"
+// carried on after the client has moved on to its next transaction: a replica
+// that has decided the request answers from its reply table, and one that has
+// not treats it as a retransmission, so the outcome is eventually learned
+// even when the one reply the leader sent was lost.
+func (s *Set) retryAbandoned() {
+	defer s.wg.Done()
+	t := time.NewTicker(s.cfg.RetryEvery)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.stop:
+			return
+		case <-t.C:
+		}
+		for _, a := range s.Unresolved() {
+			req := msg.Request{Client: a.Client, TS: a.TS, Txn: a.Txn, Ack: s.ack(a.Client, a.TS)}
+			s.broadcast(msg.Envelope{Kind: msg.KRequest, From: msg.ClientID, Req: req})
+		}
 	}
 }
 
@@ -389,6 +443,10 @@ func (s *Set) execute(id string, t msg.Txn) Outcome {
 	}
 
 	for sends := 1; ; sends++ {
+		// Ack is recomputed on every send: an older abandoned request may
+		// have been answered in the meantime.
+		req.Ack = s.ack(id, ts)
+		env.Req = req
 		if to := s.leaderOf(id); sends == 1 && to != "" {
 			s.cfg.Send(to, env)
 		} else {

@@ -119,11 +119,18 @@ func (t Txn) String() string {
 
 // Request is a client request message <REQUEST, t, tau, c>. NoOp marks the
 // filler value a new leader inserts for a gap in the sequence space.
+//
+// Ack is the lowest timestamp of this client whose outcome the client does not
+// know yet: every lower timestamp has been answered. Replicas keep the reply of
+// every executed request at or above it, so that a client which gave up on a
+// request can still ask for its outcome later, and drop the ones below it. It
+// is not part of the request's identity (Key) and is not printed.
 type Request struct {
 	Client string
 	TS     int64
 	Txn    Txn
 	NoOp   bool
+	Ack    int64
 }
 
 // Key uniquely identifies a client request (client id plus its timestamp).
@@ -221,7 +228,7 @@ const ClientID = "client"
 //
 //	CHECKPOINT     From, Seq, Digest
 //	STATE-REQUEST  From, Seq
-//	STATE-RESPONSE From, Ballot, Seq, Digest, Balances, Replies
+//	STATE-RESPONSE From, Ballot, Seq, Digest, Balances, Replies, Floors
 //
 // and a promise (ACK) and a new-view additionally carry ChkSeq, the sequence
 // number of the sender's latest checkpoint.
@@ -242,10 +249,11 @@ type Envelope struct {
 	Value int
 
 	// Checkpointing.
-	Digest   string         // CHECKPOINT, STATE-RESPONSE: SHA-256 of the state
-	ChkSeq   int            // ACK, NEW-VIEW: the sender's latest checkpoint
-	Balances map[string]int // STATE-RESPONSE: the datastore
-	Replies  []ReplyRecord  // STATE-RESPONSE: the last-reply table
+	Digest   string           // CHECKPOINT, STATE-RESPONSE: SHA-256 of the state
+	ChkSeq   int              // ACK, NEW-VIEW: the sender's latest checkpoint
+	Balances map[string]int   // STATE-RESPONSE: the datastore
+	Replies  []ReplyRecord    // STATE-RESPONSE: the reply table
+	Floors   map[string]int64 // STATE-RESPONSE: each client's acknowledged floor
 }
 
 func (e Envelope) String() string {
@@ -292,6 +300,10 @@ const (
 	// newer timestamp: the request can never take effect, and the client is
 	// told so instead of being left without an outcome.
 	ResultSuperseded = "superseded"
+	// ResultDuplicate is the outcome of an instance holding a request whose
+	// client has already been told its outcome: a second copy of a request
+	// that was decided earlier, executed as a no-op.
+	ResultDuplicate = "duplicate"
 )
 
 // Status codes reported by PrintStatus.
@@ -302,8 +314,9 @@ const (
 	StatusNone      = "X"
 )
 
-// ReplyRecord is one entry of a replica's per-client last-reply table, as
-// carried by a state transfer.
+// ReplyRecord is one entry of a replica's reply table, as carried by a state
+// transfer. A client can have several: its latest reply, plus the replies of
+// older requests whose outcome the client has not acknowledged yet.
 type ReplyRecord struct {
 	Client string
 	TS     int64

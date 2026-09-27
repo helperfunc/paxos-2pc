@@ -191,12 +191,19 @@ func TestSupersededRequestIsReportedLate(t *testing.T) {
 	// leader will propose A's next request. That keeps the new leader from
 	// executing it until n1 has relayed the abandoned one, which is what puts
 	// the two requests in the log in the opposite order to their timestamps.
+	// A keeps re-broadcasting the request it gave up on, and if one of those
+	// retries reached the new leader first, ts=k would simply be proposed
+	// ahead of ts=k+1 and execute for real; drop them, so that ts=k comes
+	// back only through n1's relay, after ts=k+1.
 	var mu sync.Mutex
 	var held []struct {
 		to string
 		e  msg.Envelope
 	}
 	net.SetHook(func(to string, e msg.Envelope) bool {
+		if e.Kind == msg.KRequest && e.From == msg.ClientID && e.Req.TS == abandonedTS {
+			return false
+		}
 		if e.Kind != msg.KAccepted || e.Seq != 2 {
 			return true
 		}
@@ -362,6 +369,92 @@ func TestAbandonedRequestCompletesLate(t *testing.T) {
 	if final := h.buf.String(); !strings.Contains(final, "ended in a reported state") {
 		t.Errorf("final report should say every request ended in a reported state:\n%s",
 			final[len(final)-400:])
+	}
+}
+
+// TestLostLateReplyIsRecovered is the case the leader's single reply cannot
+// cover on its own: a request abandoned in a set with no quorum executes once
+// the cluster comes back, but every reply about it is lost. The client has
+// already given up, so nothing the old code did would ever tell it the
+// outcome; once replies get through again, the client must learn it.
+func TestLostLateReplyIsRecovered(t *testing.T) { lostLateReply(t, false) }
+
+// TestLostLateReplyAfterClientMovedOn is the same with the client having
+// issued a newer request since. A replica then holds the newer request's
+// reply as the client's last one, and it must still be able to answer about
+// the older request - with that request's own outcome, whichever it was.
+func TestLostLateReplyAfterClientMovedOn(t *testing.T) { lostLateReply(t, true) }
+
+func lostLateReply(t *testing.T, moveOn bool) {
+	const timeout = 300 * time.Millisecond
+	h := newLateHarness(t, node.Config{
+		Tick:            10 * time.Millisecond,
+		ElectionTimeout: 150 * time.Millisecond,
+		PrepareQuiet:    80 * time.Millisecond,
+		Retransmit:      100 * time.Millisecond,
+		SyncEvery:       200 * time.Millisecond,
+	}, timeout, 3)
+	net := h.cluster.Net()
+
+	h.runner.RunSet(set(1, []string{"n1", "n2"}, msg.Txn{From: "A", To: "B", Amt: 2}))
+	out := h.runner.Outcomes()
+	if len(out) != 1 || out[0].Result != client.NoReply {
+		t.Fatalf("set 1 outcomes = %+v, want one %q", out, client.NoReply)
+	}
+	abandonedTS := out[0].TS
+
+	// Lose every reply about the abandoned request, from every replica.
+	net.SetHook(func(to string, e msg.Envelope) bool {
+		return !(to == msg.ClientID && e.Kind == msg.KReply && e.Client == "A" && e.TS == abandonedTS)
+	})
+	txns := []msg.Txn{{From: "C", To: "D", Amt: 1}}
+	if moveOn {
+		txns = append(txns, msg.Txn{From: "A", To: "B", Amt: 1})
+	}
+	h.runner.RunSet(set(2, nodeIDs, txns...))
+	if moveOn {
+		for _, o := range h.runner.Outcomes() {
+			if o.Client == "A" && (o.TS <= abandonedTS || o.Result != msg.ResultSuccess) {
+				t.Fatalf("A's next request = %+v, want a success with a newer timestamp", o)
+			}
+		}
+	}
+
+	// Wait until every replica has executed the instance holding the
+	// abandoned request, and a little longer, so that whatever reply the
+	// leader sent when it executed it has come and been dropped.
+	var decided string
+	waitFor(t, "every replica to execute the abandoned request", 10*time.Second, func() bool {
+		decided = ""
+		for _, id := range nodeIDs {
+			l, ok := h.findLine(t, id, "A", abandonedTS)
+			if !ok || l.Status != msg.StatusExecuted || (decided != "" && l.Result != decided) {
+				return false
+			}
+			decided = l.Result
+		}
+		return true
+	})
+	t.Logf("the replicas executed A's abandoned ts=%d as %q", abandonedTS, decided)
+	time.Sleep(3 * timeout)
+	if left := h.runner.Clients().Unresolved(); len(left) != 1 || left[0].TS != abandonedTS {
+		t.Fatalf("unresolved = %v, want the abandoned ts=%d while its replies are lost", left, abandonedTS)
+	}
+
+	// The symptom: with replies getting through again, does the client ever
+	// learn the outcome - and is it the one the replicas executed?
+	net.SetHook(nil)
+	waitFor(t, "the client to learn the outcome of the abandoned request", 10*time.Second, func() bool {
+		return len(h.runner.Clients().Unresolved()) == 0
+	})
+	var got []string
+	for _, l := range h.runner.Clients().TakeLate() {
+		if l.Client == "A" && l.TS == abandonedTS {
+			got = append(got, l.Result)
+		}
+	}
+	if len(got) != 1 || got[0] != decided {
+		t.Errorf("late outcome of ts=%d = %v, want exactly the replicas' result %q", abandonedTS, got, decided)
 	}
 }
 
