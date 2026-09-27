@@ -136,6 +136,12 @@ type Node struct {
 	pending    map[string]*pendingReq
 	arrivalCnt uint64
 	lastRep    map[string]msg.Envelope // exactly-once table: client -> last REPLY
+	// older holds, per client, the replies of requests older than lastRep
+	// that the client has not acknowledged yet, and floor is the client's
+	// acknowledged floor: every timestamp below it has been answered. See
+	// replies.go.
+	older map[string]map[int64]msg.Envelope
+	floor map[string]int64
 
 	// Application state.
 	balances map[string]int
@@ -180,6 +186,8 @@ func New(cfg Config) *Node {
 		nextSeq:  1,
 		pending:  make(map[string]*pendingReq),
 		lastRep:  make(map[string]msg.Envelope),
+		older:    make(map[string]map[int64]msg.Envelope),
+		floor:    make(map[string]int64),
 		balances: make(map[string]int),
 		acks:     make(map[string]ackInfo),
 		stop:     make(chan struct{}),

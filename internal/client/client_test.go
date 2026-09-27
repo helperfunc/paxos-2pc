@@ -1,6 +1,7 @@
 package client_test
 
 import (
+	"sync"
 	"testing"
 	"time"
 
@@ -133,5 +134,142 @@ func TestHintFollowsRedirect(t *testing.T) {
 	<-done2
 	if got := s.Hints()["A"]; got != "n4" {
 		t.Errorf("hint = %s, want n4: a stale ballot must not move the hint back", got)
+	}
+}
+
+// wire records every transmission of a client set, without ever blocking it.
+type wire struct {
+	mu  sync.Mutex
+	out []sent
+}
+
+func (w *wire) send(node string, e msg.Envelope) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.out = append(w.out, sent{node, e})
+}
+
+// requests returns the requests with timestamp ts sent from index from on.
+func (w *wire) requests(from int, ts int64) []msg.Request {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	var out []msg.Request
+	for _, s := range w.out[from:] {
+		if s.env.Kind == msg.KRequest && s.env.Req.TS == ts {
+			out = append(out, s.env.Req)
+		}
+	}
+	return out
+}
+
+func (w *wire) len() int {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return len(w.out)
+}
+
+// TestAckAndBackgroundRetry checks the client half of recovering a lost late
+// reply: a request the client gave up on keeps being re-broadcast until an
+// answer arrives, and every request carries Ack, the client's lowest
+// timestamp whose outcome it does not know, which is what lets the replicas
+// drop replies the client no longer needs.
+func TestAckAndBackgroundRetry(t *testing.T) {
+	const every = 50 * time.Millisecond
+	w := &wire{}
+	s := client.New(client.Config{
+		Clients:    []string{"A"},
+		Nodes:      []string{"n1", "n2", "n3", "n4", "n5"},
+		Timeout:    every,
+		MaxSends:   1,
+		RetryEvery: every,
+		Send:       w.send,
+	})
+	defer s.Close()
+	a := func(amt int) msg.Txn { return msg.Txn{From: "A", To: "B", Amt: amt} }
+
+	// Nobody answers the first request, so A gives up on it.
+	o1 := <-s.Submit(a(1))
+	if o1.Result != client.NoReply {
+		t.Fatalf("first outcome = %+v, want %q", o1, client.NoReply)
+	}
+	if reqs := w.requests(0, o1.TS); len(reqs) == 0 || reqs[0].Ack != o1.TS {
+		t.Fatalf("first request = %v, want Ack=%d (its own timestamp)", reqs, o1.TS)
+	}
+
+	// It keeps asking about it in the background, to every node.
+	mark := w.len()
+	time.Sleep(4 * every)
+	retries := w.requests(mark, o1.TS)
+	if len(retries) < 5 {
+		t.Fatalf("got %d retransmissions of the abandoned request, want at least one broadcast", len(retries))
+	}
+	for _, r := range retries {
+		if r.Ack != o1.TS || r.Txn != a(1) {
+			t.Fatalf("retry = %v, want the same request with Ack=%d", r, o1.TS)
+		}
+	}
+
+	// The next request still acknowledges nothing past the unanswered one.
+	done := s.Submit(a(2))
+	var ts2 int64
+	waitUntil(t, func() bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		for _, x := range w.out {
+			if x.env.Kind == msg.KRequest && x.env.Req.TS > o1.TS {
+				ts2 = x.env.Req.TS
+				return true
+			}
+		}
+		return false
+	})
+	if reqs := w.requests(0, ts2); reqs[0].Ack != o1.TS {
+		t.Fatalf("second request Ack = %d, want %d: the first outcome is still unknown", reqs[0].Ack, o1.TS)
+	}
+	s.Deliver(msg.Envelope{Kind: msg.KReply, TS: ts2, Client: "A", Result: msg.ResultSuccess})
+	<-done
+
+	// A late answer about the first request resolves it and stops the retries.
+	s.Deliver(msg.Envelope{Kind: msg.KReply, TS: o1.TS, Client: "A", Result: msg.ResultSuccess})
+	if left := s.Unresolved(); len(left) != 0 {
+		t.Fatalf("unresolved = %v after the late answer", left)
+	}
+	time.Sleep(every) // let a retry round that had already started finish
+	mark = w.len()
+	time.Sleep(4 * every)
+	if again := w.requests(mark, o1.TS); len(again) != 0 {
+		t.Errorf("the answered request was sent again %d times", len(again))
+	}
+
+	// With nothing outstanding, a request acknowledges up to itself.
+	done = s.Submit(a(3))
+	var ts3 int64
+	waitUntil(t, func() bool {
+		w.mu.Lock()
+		defer w.mu.Unlock()
+		for _, x := range w.out {
+			if x.env.Kind == msg.KRequest && x.env.Req.TS > ts2 {
+				ts3 = x.env.Req.TS
+				return true
+			}
+		}
+		return false
+	})
+	if reqs := w.requests(0, ts3); reqs[0].Ack != ts3 {
+		t.Errorf("third request Ack = %d, want %d", reqs[0].Ack, ts3)
+	}
+	s.Deliver(msg.Envelope{Kind: msg.KReply, TS: ts3, Client: "A", Result: msg.ResultSuccess})
+	<-done
+}
+
+// waitUntil polls cond for up to five seconds.
+func waitUntil(t *testing.T, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for !cond() {
+		if time.Now().After(deadline) {
+			t.Fatal("timed out")
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }

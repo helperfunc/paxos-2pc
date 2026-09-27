@@ -63,9 +63,12 @@ func (n *Node) onRequest(e msg.Envelope, now time.Time) {
 	}
 	// Exactly-once semantics: a request whose timestamp is not newer than the
 	// last reply we sent this client is answered from the reply table and is
-	// never executed again.
-	if last, ok := n.lastRep[req.Client]; ok && req.TS <= last.TS {
-		n.send(msg.ClientID, last)
+	// never executed again. The answer is the reply of that very request, so a
+	// client asking about a request it gave up on learns its real outcome.
+	if rep, send, decided := n.answer(req); decided {
+		if send {
+			n.send(msg.ClientID, rep)
+		}
 		return
 	}
 	if req.Txn.Op == msg.OpBalance {
@@ -575,22 +578,31 @@ func (n *Node) execute(inst *Instance) {
 		inst.Result = msg.ResultNoOp
 		return
 	}
+	// The client's acknowledged floor moves here, at a point of the log every
+	// replica agrees on, and never when a request merely arrives.
+	n.noteAck(r.Client, r.Ack)
 	if last, ok := n.lastRep[r.Client]; ok && r.TS <= last.TS {
-		// Already answered for this client: do not apply the transfer a
+		// Already decided for this client: do not apply the transfer a
 		// second time.
-		if r.TS == last.TS {
-			// The same request committed at two sequence numbers; the client
-			// already holds the reply this instance would produce.
-			inst.Result = last.Result
-			delete(n.pending, r.Key())
+		delete(n.pending, r.Key())
+		if prev, ok := n.replyFor(r.Client, r.TS); ok {
+			// The same request committed at two sequence numbers; the reply
+			// table already holds the outcome of the first one.
+			inst.Result = prev.Result
+			return
+		}
+		if r.TS < n.floor[r.Client] {
+			// A copy of a request whose outcome the client has already
+			// acknowledged.
+			inst.Result = msg.ResultDuplicate
 			return
 		}
 		// The client gave up on this request and moved on, and the newer
 		// request committed first, so this one can never take effect. Tell
 		// the client, so that no request ends without an outcome. The reply
-		// table is left alone: it must keep the newest reply.
+		// table is left alone: it must keep the newest reply, and answer
+		// derives superseded for this timestamp if the client asks again.
 		inst.Result = msg.ResultSuperseded
-		delete(n.pending, r.Key())
 		n.vlog("execute seq=%d %s -> %s", inst.Seq, r, msg.ResultSuperseded)
 		if n.isLeader {
 			n.send(msg.ClientID, msg.Envelope{
@@ -613,7 +625,7 @@ func (n *Node) execute(inst *Instance) {
 		Kind: msg.KReply, From: n.id, Ballot: n.view,
 		TS: r.TS, Client: r.Client, Result: res,
 	}
-	n.lastRep[r.Client] = rep
+	n.recordReply(rep)
 	delete(n.pending, r.Key())
 	n.vlog("execute seq=%d %s -> %s", inst.Seq, r, res)
 	if n.isLeader {
